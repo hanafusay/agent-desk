@@ -1,0 +1,809 @@
+(() => {
+  "use strict";
+
+  const ACTIVE_STATES = "open,decided,failed";
+  const HISTORY_STATES = "delivered,withdrawn";
+
+  const state = {
+    tab: "active",
+    cards: [],
+    selectedKey: null,
+    selectedOptionByKey: {},
+    noteByKey: {},
+    undoTarget: null,
+    undoRafId: null,
+    pollTimer: null,
+    pendingOutboundConfirm: null,
+    graceSeconds: 5,
+    issueLabel: "Issue",
+    renderedDetailSig: null,
+  };
+
+  const OTHER_OPTION_ID = "__other__";
+
+  const els = {
+    app: document.getElementById("app"),
+    mobileBackBtn: document.getElementById("mobile-back-btn"),
+    activeCountBadge: document.getElementById("active-count-badge"),
+    tabActive: document.getElementById("tab-active"),
+    tabHistory: document.getElementById("tab-history"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    cardList: document.getElementById("card-list"),
+    listEmpty: document.getElementById("list-empty"),
+    detailEmpty: document.getElementById("detail-empty"),
+    detailContent: document.getElementById("detail-content"),
+    undoBar: document.getElementById("undo-bar"),
+    undoMessage: document.getElementById("undo-message"),
+    undoSub: document.getElementById("undo-sub"),
+    undoBtn: document.getElementById("undo-btn"),
+    undoProgressFill: document.getElementById("undo-progress-fill"),
+    confirmModal: document.getElementById("confirm-modal"),
+    confirmModalBody: document.getElementById("confirm-modal-body"),
+    confirmCancelBtn: document.getElementById("confirm-cancel-btn"),
+    confirmSubmitBtn: document.getElementById("confirm-submit-btn"),
+    toast: document.getElementById("toast"),
+  };
+
+  let toastTimer = null;
+
+  function showToast(message) {
+    els.toast.textContent = message;
+    els.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      els.toast.hidden = true;
+    }, 2800);
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function linkify(str) {
+    return String(str ?? "")
+      .split(/(https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&*+,;=%]*[A-Za-z0-9\-_~/#[\]@$&*+=%])/)
+      .map((part, i) =>
+        i % 2 === 1
+          ? `<a href="${escapeHtml(part)}" target="_blank" rel="noopener noreferrer">${escapeHtml(part)}</a>`
+          : escapeHtml(part)
+      )
+      .join("");
+  }
+
+  function isMobile() {
+    return window.matchMedia("(max-width: 859px)").matches;
+  }
+
+  function setMobileView(view) {
+    els.app.dataset.view = view;
+    els.mobileBackBtn.hidden = !(isMobile() && view === "detail");
+  }
+
+  async function api(method, path, body) {
+    const opts = { method, headers: {} };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data.details ? data.details.join(" / ") : data.message || data.error || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function formatDeadline(deadline) {
+    if (!deadline) return "期限なし";
+    const parts = deadline.split("-");
+    if (parts.length === 3) {
+      return `${Number(parts[1])}/${Number(parts[2])}まで`;
+    }
+    return deadline;
+  }
+
+  function stateLabel(cardState) {
+    const map = {
+      open: "判断待ち",
+      decided: "返送中",
+      delivered: "返送済み",
+      failed: "返送失敗",
+      snoozed: "保留中",
+      withdrawn: "取り下げ",
+    };
+    return map[cardState] || cardState;
+  }
+
+  function renderBadges(card) {
+    const badges = [];
+    if (card.state === "failed") {
+      badges.push(`<span class="badge badge-danger">返送失敗</span>`);
+    } else if (card.state === "decided") {
+      badges.push(`<span class="badge badge-warning">返送中</span>`);
+    } else if (card.state === "delivered") {
+      badges.push(`<span class="badge badge-info">返送済み</span>`);
+    } else if (card.state === "withdrawn") {
+      badges.push(`<span class="badge badge-neutral">取り下げ</span>`);
+    }
+
+    if (card.priority === "high" && card.state === "open") {
+      badges.push(`<span class="badge badge-danger">高</span>`);
+    }
+    if (card.deadline && (card.state === "open" || card.state === "failed")) {
+      badges.push(`<span class="badge badge-neutral">${escapeHtml(formatDeadline(card.deadline))}</span>`);
+    }
+    return badges.join("");
+  }
+
+  function getSelectedCard() {
+    return state.cards.find((c) => c.key === state.selectedKey) || null;
+  }
+
+  function ensureSelection() {
+    if (state.cards.length === 0) {
+      state.selectedKey = null;
+      return;
+    }
+    const exists = state.cards.some((c) => c.key === state.selectedKey);
+    if (!exists) {
+      if (!isMobile()) {
+        state.selectedKey = state.cards[0].key;
+      } else {
+        state.selectedKey = null;
+        setMobileView("list");
+      }
+    }
+  }
+
+  function renderList() {
+    if (state.tab === "active") {
+      els.activeCountBadge.textContent = String(state.cards.length);
+    }
+
+    if (state.cards.length === 0) {
+      els.cardList.innerHTML = "";
+      els.listEmpty.hidden = false;
+      els.listEmpty.querySelector(".empty-title").textContent =
+        state.tab === "active" ? "私のボールは空です" : "履歴はまだありません";
+      els.listEmpty.querySelector(".empty-desc").textContent =
+        state.tab === "active"
+          ? "判断が必要な案件が登録されると、ここに並びます。"
+          : "返送済み・取り下げ済みのカードがここに表示されます。";
+      return;
+    }
+
+    els.listEmpty.hidden = true;
+    const html = state.cards
+      .map((card) => {
+        const isSelected = card.key === state.selectedKey;
+        const classes = ["card-item"];
+        if (isSelected) classes.push("is-selected");
+        if (card.state === "failed") classes.push("is-failed");
+
+        const summary =
+          card.state === "failed"
+            ? `失敗: ${card.last_error || "返送に失敗しました"}`
+            : card.state === "decided"
+              ? `判断済み: ${card.decision_label || ""}`
+              : `推奨: ${card.recommendation}`;
+
+        return `
+          <button type="button" class="${classes.join(" ")}" role="option"
+            aria-selected="${isSelected ? "true" : "false"}"
+            data-key="${escapeHtml(card.key)}">
+            <div class="card-item-meta">
+              <span class="card-item-project">${escapeHtml(card.project)}</span>
+              <span class="card-item-badges">${renderBadges(card)}</span>
+            </div>
+            <div class="card-item-title">${escapeHtml(card.title)}</div>
+            <div class="card-item-rec">${escapeHtml(summary)}</div>
+          </button>
+        `;
+      })
+      .join("");
+
+    els.cardList.innerHTML = html;
+  }
+
+  function renderSubIssue(sub) {
+    if (typeof sub === "string") {
+      return `<li>${escapeHtml(sub)}</li>`;
+    }
+    if (sub && typeof sub === "object") {
+      const title = sub.title || sub.label || sub.question || "";
+      const detail = sub.detail || sub.recommendation || "";
+      return `<li>${escapeHtml(title)}${detail ? ` — ${escapeHtml(detail)}` : ""}</li>`;
+    }
+    return "";
+  }
+
+  function noteRequirementLabel(optionId) {
+    return optionId === OTHER_OPTION_ID ? "（必須）" : "（任意）";
+  }
+
+  function sendHint(card) {
+    const secs = Math.round(state.graceSeconds);
+    const confirm =
+      card.outbound && card.outbound.length > 0 ? "送る前に外部送信案の全文を確認する画面が出ます。" : "";
+    return `${confirm}押すと${secs}秒間は取り消せます。${secs}秒たつと選んだ判断と補足を担当エージェントへ返します。`;
+  }
+
+  function detailSignature() {
+    return JSON.stringify(getSelectedCard());
+  }
+
+  function renderDetailKeepingNoteFocus() {
+    if (detailSignature() !== state.renderedDetailSig) {
+      renderDetail();
+    }
+  }
+
+  function renderDetail() {
+    const card = getSelectedCard();
+    state.renderedDetailSig = detailSignature();
+    if (!card) {
+      els.detailEmpty.hidden = false;
+      els.detailContent.hidden = true;
+      els.detailContent.innerHTML = "";
+      return;
+    }
+
+    els.detailEmpty.hidden = true;
+    els.detailContent.hidden = false;
+
+    const currentOpt =
+      state.selectedOptionByKey[card.key] ||
+      (card.options && card.options.length > 0 ? card.options[0].id : "");
+    if (currentOpt) {
+      state.selectedOptionByKey[card.key] = currentOpt;
+    }
+    const currentNote = state.noteByKey[card.key] || "";
+
+    const replyLabel =
+      card.reply_to.kind === "t3"
+        ? `T3: ${card.reply_to.thread_id}`
+        : card.reply_to.kind === "file"
+          ? `File: ${card.reply_to.path}`
+          : `tmux: ${card.reply_to.target}`;
+
+    const issueLinkHtml = card.issue_url
+      ? `<a href="${escapeHtml(card.issue_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(state.issueLabel)} を開く</a>`
+      : card.issue_id
+        ? `<span>${escapeHtml(state.issueLabel)}: ${escapeHtml(card.issue_id)}</span>`
+        : "";
+
+    const issuesHtml = (card.issues || [])
+      .map((issue, idx) => {
+        const subItems = (issue.sub_issues || []).map(renderSubIssue).join("");
+        const subOpts = (issue.options || [])
+          .map((o) => (typeof o === "string" ? `<li>${escapeHtml(o)}</li>` : `<li>${escapeHtml(o.label || "")}</li>`))
+          .join("");
+        return `
+          <li class="issue-item">
+            <p class="issue-question">${idx + 1}. ${linkify(issue.question)}</p>
+            ${issue.recommendation ? `<p class="issue-rec">推奨: ${linkify(issue.recommendation)}</p>` : ""}
+            ${subItems ? `<ul class="sub-issue-list">${subItems}</ul>` : ""}
+            ${subOpts ? `<ul class="sub-issue-list">${subOpts}</ul>` : ""}
+          </li>
+        `;
+      })
+      .join("");
+
+    const outboundHtml =
+      card.outbound && card.outbound.length > 0
+        ? `
+          <section class="surface-section">
+            <h3 class="section-label">外部送信案（下書き・全文）</h3>
+            ${card.outbound
+              .map(
+                (item) => `
+              <div class="outbound-card">
+                <div class="outbound-meta">${escapeHtml(item.channel)} / 宛先: ${escapeHtml(item.to)}</div>
+                <pre class="outbound-body">${escapeHtml(item.body)}</pre>
+              </div>
+            `
+              )
+              .join("")}
+          </section>
+        `
+        : "";
+
+    const sourcesHtml =
+      card.sources && card.sources.length > 0
+        ? `
+          <section class="surface-section">
+            <h3 class="section-label">出典</h3>
+            <ul class="source-list">
+              ${card.sources
+                .map(
+                  (src) =>
+                    `<li><a href="${escapeHtml(src.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(src.label || src.url)}</a></li>`
+                )
+                .join("")}
+            </ul>
+          </section>
+        `
+        : "";
+
+    let stateSectionHtml = "";
+    if (card.state === "failed") {
+      stateSectionHtml = `
+        <section class="error-banner" role="alert">
+          <p class="error-banner-title">返送に失敗しました（試行 ${card.retry_count} 回）</p>
+          <p class="error-banner-detail">${escapeHtml(card.last_error || "不明なエラー")}</p>
+          <div class="action-row">
+            <button type="button" id="retry-btn" class="btn btn-primary">再送する</button>
+          </div>
+        </section>
+      `;
+    } else if (card.state === "open") {
+      const optionsHtml = card.options
+        .map((opt, idx) => {
+          const selected = opt.id === currentOpt;
+          return `
+            <button type="button" class="option-btn ${selected ? "is-selected" : ""}"
+              data-option-id="${escapeHtml(opt.id)}" aria-pressed="${selected ? "true" : "false"}">
+              <span class="option-radio" aria-hidden="true"></span>
+              <span class="option-text">
+                <span class="option-label-row">
+                  <span class="option-label">${escapeHtml(opt.label)}</span>
+                  <span class="option-kbd">${idx + 1}</span>
+                </span>
+                <span class="option-effect">${escapeHtml(opt.effect)}</span>
+              </span>
+            </button>
+          `;
+        })
+        .join("");
+
+      stateSectionHtml = `
+        <section class="decision-panel" aria-label="判断入力">
+          <h3 class="section-label">判断を選ぶ</h3>
+          <div class="option-list">${optionsHtml}</div>
+          <label class="section-label" for="decision-note">補足<span id="note-requirement">${noteRequirementLabel(currentOpt)}</span></label>
+          <textarea id="decision-note" class="note-field" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(currentNote)}</textarea>
+          <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
+          <p class="send-hint">${escapeHtml(sendHint(card))}</p>
+        </section>
+        <div class="action-row decision-bar">
+          <button type="button" id="decide-submit-btn" class="btn btn-primary">この判断で返す</button>
+        </div>
+      `;
+    } else if (card.state === "decided") {
+      stateSectionHtml = `
+        <section class="surface-section">
+          <h3 class="section-label">判断済み（返送待機中）</h3>
+          <p class="section-body">選択: ${escapeHtml(card.decision_label || card.decision_option || "")}${
+            card.decision_note ? `\n補足: ${escapeHtml(card.decision_note)}` : ""
+          }</p>
+        </section>
+      `;
+    } else {
+      stateSectionHtml = `
+        <section class="surface-section">
+          <h3 class="section-label">処理結果（${escapeHtml(stateLabel(card.state))}）</h3>
+          <p class="section-body">${
+            card.decision_label
+              ? `選択: ${escapeHtml(card.decision_label)}${card.decision_note ? `\n補足: ${escapeHtml(card.decision_note)}` : ""}`
+              : "このカードは取り下げられました。"
+          }</p>
+        </section>
+      `;
+    }
+
+    els.detailContent.innerHTML = `
+      <header class="detail-header">
+        <div class="detail-meta-row">
+          <span>${escapeHtml(card.project)}</span>
+          ${renderBadges(card)}
+        </div>
+        <h2 class="detail-title">${escapeHtml(card.title)}</h2>
+        <div class="detail-submeta">
+          <span>起票: ${escapeHtml(card.created_by)}</span>
+          <span>返送先: ${escapeHtml(replyLabel)}</span>
+          ${issueLinkHtml}
+        </div>
+      </header>
+
+      ${card.state === "failed" ? stateSectionHtml : ""}
+
+      <section class="surface-section">
+        <h3 class="section-label">何の話か</h3>
+        <p class="section-body">${linkify(card.context)}</p>
+      </section>
+
+      <section class="info-section">
+        <h3 class="section-label">結論（推奨）</h3>
+        <p class="section-body">${linkify(card.recommendation)}</p>
+      </section>
+
+      <section class="surface-section">
+        <h3 class="section-label">論点・サブ論点</h3>
+        <ol class="issue-list">${issuesHtml}</ol>
+      </section>
+
+      ${outboundHtml}
+      ${sourcesHtml}
+      ${card.state !== "failed" ? stateSectionHtml : ""}
+    `;
+
+    bindDetailEvents(card);
+  }
+
+  function bindDetailEvents(card) {
+    els.detailContent.querySelectorAll(".option-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const optId = btn.dataset.optionId;
+        state.selectedOptionByKey[card.key] = optId;
+        els.detailContent.querySelectorAll(".option-btn").forEach((other) => {
+          const on = other.dataset.optionId === optId;
+          other.classList.toggle("is-selected", on);
+          other.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        document.getElementById("note-requirement").textContent = noteRequirementLabel(optId);
+        document.getElementById("note-error").hidden = true;
+        if (optId === OTHER_OPTION_ID) {
+          document.getElementById("decision-note").focus();
+        }
+      });
+    });
+
+    const noteEl = document.getElementById("decision-note");
+    if (noteEl) {
+      noteEl.addEventListener("input", () => {
+        state.noteByKey[card.key] = noteEl.value;
+        document.getElementById("note-error").hidden = true;
+      });
+    }
+
+    const submitBtn = document.getElementById("decide-submit-btn");
+    if (submitBtn) {
+      submitBtn.addEventListener("click", () => handleDecideRequest(card));
+    }
+
+    const retryBtn = document.getElementById("retry-btn");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => handleRetry(card));
+    }
+  }
+
+  function handleDecideRequest(card) {
+    const optionId = state.selectedOptionByKey[card.key];
+    if (!optionId) {
+      showToast("選択肢を選んでください");
+      return;
+    }
+    const note = (state.noteByKey[card.key] || "").trim();
+    if (optionId === OTHER_OPTION_ID && !note) {
+      const errorEl = document.getElementById("note-error");
+      if (errorEl) errorEl.hidden = false;
+      const noteEl = document.getElementById("decision-note");
+      if (noteEl) noteEl.focus();
+      return;
+    }
+
+    if (card.outbound && card.outbound.length > 0 && card.outbound_hash) {
+      openConfirmModal(card, optionId, note);
+      return;
+    }
+    executeDecide(card, optionId, note, null);
+  }
+
+  function openConfirmModal(card, optionId, note) {
+    state.pendingOutboundConfirm = { card, optionId, note };
+    const opt = card.options.find((o) => o.id === optionId);
+    const bodyHtml = `
+      <div class="outbound-meta">選択した判断: ${escapeHtml(opt ? opt.label : optionId)}</div>
+      ${card.outbound
+        .map(
+          (item) => `
+        <div class="outbound-card">
+          <div class="outbound-meta">${escapeHtml(item.channel)} / 宛先: ${escapeHtml(item.to)}</div>
+          <pre class="outbound-body">${escapeHtml(item.body)}</pre>
+        </div>
+      `
+        )
+        .join("")}
+    `;
+    els.confirmModalBody.innerHTML = bodyHtml;
+    els.confirmModal.hidden = false;
+    els.confirmSubmitBtn.focus();
+  }
+
+  function closeConfirmModal() {
+    els.confirmModal.hidden = true;
+    state.pendingOutboundConfirm = null;
+  }
+
+  async function executeDecide(card, optionId, note, confirmedHash) {
+    try {
+      const payload = { option: optionId, note };
+      if (confirmedHash) {
+        payload.confirmed_outbound_hash = confirmedHash;
+      }
+      const res = await api("POST", `/api/cards/${encodeURIComponent(card.key)}/decide`, payload);
+      const updated = res.card;
+      delete state.noteByKey[card.key];
+      startUndoBar(updated);
+      await loadCards({ advanceAfterKey: card.key });
+    } catch (err) {
+      showToast(`判断の確定に失敗しました: ${err.message}`);
+    }
+  }
+
+  async function handleRetry(card) {
+    try {
+      await api("POST", `/api/cards/${encodeURIComponent(card.key)}/retry`, {});
+      showToast("再送を開始しました");
+      await loadCards();
+      setTimeout(() => loadCards(), 1200);
+    } catch (err) {
+      showToast(`再送に失敗しました: ${err.message}`);
+    }
+  }
+
+  function startUndoBar(card) {
+    stopUndoBar();
+    const decidedMs = card.decided_at ? Date.parse(card.decided_at) : Date.now();
+    const graceUntilMs = card.grace_until ? Date.parse(card.grace_until) : Date.now() + 5000;
+    const graceTotalMs = Math.max(1000, graceUntilMs - decidedMs);
+
+    state.undoTarget = {
+      key: card.key,
+      title: card.title,
+      optionLabel: card.decision_label || card.decision_option,
+      graceUntilMs,
+      graceTotalMs,
+    };
+
+    els.undoSub.textContent = `${card.title}（${state.undoTarget.optionLabel}）`;
+    els.undoBar.hidden = false;
+
+    const tick = () => {
+      if (!state.undoTarget) return;
+      const remainingMs = state.undoTarget.graceUntilMs - Date.now();
+      if (remainingMs <= 0) {
+        stopUndoBar();
+        setTimeout(() => loadCards(), 500);
+        setTimeout(() => loadCards(), 2000);
+        return;
+      }
+      const secs = Math.ceil(remainingMs / 1000);
+      els.undoMessage.textContent = `返送まで ${secs}秒`;
+      const ratio = Math.max(0, Math.min(1, remainingMs / state.undoTarget.graceTotalMs));
+      els.undoProgressFill.style.transform = `scaleX(${ratio})`;
+      state.undoRafId = requestAnimationFrame(tick);
+    };
+    state.undoRafId = requestAnimationFrame(tick);
+  }
+
+  function stopUndoBar() {
+    if (state.undoRafId !== null) {
+      cancelAnimationFrame(state.undoRafId);
+      state.undoRafId = null;
+    }
+    state.undoTarget = null;
+    els.undoBar.hidden = true;
+  }
+
+  async function handleUndo() {
+    if (!state.undoTarget) return;
+    const key = state.undoTarget.key;
+    try {
+      await api("POST", `/api/cards/${encodeURIComponent(key)}/undo`, {});
+      stopUndoBar();
+      state.selectedKey = key;
+      await loadCards();
+      if (isMobile()) {
+        setMobileView("detail");
+      }
+      showToast("判断を取り消しました");
+    } catch (err) {
+      stopUndoBar();
+      showToast(`取り消しできませんでした: ${err.message}`);
+      await loadCards();
+    }
+  }
+
+  async function loadCards(options = {}) {
+    const queryStates = state.tab === "active" ? ACTIVE_STATES : HISTORY_STATES;
+    try {
+      const data = await api("GET", `/api/cards?state=${queryStates}`);
+      const prevIdx = options.advanceAfterKey
+        ? state.cards.findIndex((c) => c.key === options.advanceAfterKey)
+        : -1;
+      state.cards = data.cards || [];
+
+      if (options.advanceAfterKey) {
+        const nextOpen = state.cards.find((c) => c.state === "open" && c.key !== options.advanceAfterKey);
+        if (nextOpen && !isMobile()) {
+          state.selectedKey = nextOpen.key;
+        } else if (prevIdx >= 0 && state.cards[prevIdx] && !isMobile()) {
+          state.selectedKey = state.cards[prevIdx].key;
+        } else if (isMobile()) {
+          state.selectedKey = null;
+          setMobileView("list");
+        }
+      }
+
+      ensureSelection();
+      renderList();
+      renderDetailKeepingNoteFocus();
+
+      if (!state.undoTarget && state.tab === "active") {
+        const decidedCard = state.cards.find(
+          (c) => c.state === "decided" && !c.delivering && c.grace_until && Date.parse(c.grace_until) > Date.now()
+        );
+        if (decidedCard) {
+          startUndoBar(decidedCard);
+        }
+      }
+    } catch (err) {
+      showToast(`読み込みに失敗しました: ${err.message}`);
+    }
+  }
+
+  function selectCard(key) {
+    state.selectedKey = key;
+    renderList();
+    renderDetail();
+    if (isMobile()) {
+      setMobileView("detail");
+    }
+  }
+
+  function moveSelection(delta) {
+    if (state.cards.length === 0) return;
+    const idx = state.cards.findIndex((c) => c.key === state.selectedKey);
+    const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.cards.length - 1, idx + delta));
+    selectCard(state.cards[nextIdx].key);
+    const activeEl = els.cardList.querySelector(".card-item.is-selected");
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  els.cardList.addEventListener("click", (e) => {
+    const btn = e.target.closest(".card-item");
+    if (!btn) return;
+    selectCard(btn.dataset.key);
+  });
+
+  els.mobileBackBtn.addEventListener("click", () => {
+    setMobileView("list");
+  });
+
+  els.tabActive.addEventListener("click", () => {
+    if (state.tab === "active") return;
+    state.tab = "active";
+    els.tabActive.classList.add("is-active");
+    els.tabActive.setAttribute("aria-selected", "true");
+    els.tabHistory.classList.remove("is-active");
+    els.tabHistory.setAttribute("aria-selected", "false");
+    state.selectedKey = null;
+    setMobileView("list");
+    loadCards();
+  });
+
+  els.tabHistory.addEventListener("click", () => {
+    if (state.tab === "history") return;
+    state.tab = "history";
+    els.tabHistory.classList.add("is-active");
+    els.tabHistory.setAttribute("aria-selected", "true");
+    els.tabActive.classList.remove("is-active");
+    els.tabActive.setAttribute("aria-selected", "false");
+    state.selectedKey = null;
+    setMobileView("list");
+    loadCards();
+  });
+
+  els.refreshBtn.addEventListener("click", () => loadCards());
+  els.undoBtn.addEventListener("click", () => handleUndo());
+
+  els.confirmCancelBtn.addEventListener("click", () => closeConfirmModal());
+  els.confirmSubmitBtn.addEventListener("click", () => {
+    if (!state.pendingOutboundConfirm) return;
+    const { card, optionId, note } = state.pendingOutboundConfirm;
+    closeConfirmModal();
+    executeDecide(card, optionId, note, card.outbound_hash);
+  });
+
+  els.confirmModal.addEventListener("click", (e) => {
+    if (e.target === els.confirmModal) {
+      closeConfirmModal();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!els.confirmModal.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeConfirmModal();
+      }
+      return;
+    }
+
+    const activeTag = document.activeElement ? document.activeElement.tagName : "";
+    const inInput = activeTag === "TEXTAREA" || activeTag === "INPUT";
+
+    if (inInput) {
+      if (e.key === "Escape") {
+        document.activeElement.blur();
+      } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        const card = getSelectedCard();
+        if (card && card.state === "open") {
+          handleDecideRequest(card);
+        }
+      }
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (e.key === "j" || e.key === "ArrowDown") {
+      e.preventDefault();
+      moveSelection(1);
+    } else if (e.key === "k" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveSelection(-1);
+    } else if (e.key >= "1" && e.key <= "9") {
+      const card = getSelectedCard();
+      if (card && card.state === "open") {
+        const optIdx = Number(e.key) - 1;
+        if (card.options[optIdx]) {
+          e.preventDefault();
+          state.selectedOptionByKey[card.key] = card.options[optIdx].id;
+          renderDetail();
+        }
+      }
+    } else if (e.key === "Enter") {
+      const card = getSelectedCard();
+      if (card && card.state === "open") {
+        e.preventDefault();
+        handleDecideRequest(card);
+      } else if (card && card.state === "failed") {
+        e.preventDefault();
+        handleRetry(card);
+      }
+    } else if (e.key === "u" || e.key === "z") {
+      if (state.undoTarget) {
+        e.preventDefault();
+        handleUndo();
+      }
+    } else if (e.key === "r") {
+      e.preventDefault();
+      loadCards();
+    }
+  });
+
+  window.matchMedia("(max-width: 859px)").addEventListener("change", () => {
+    if (!isMobile()) {
+      els.mobileBackBtn.hidden = true;
+      ensureSelection();
+      renderList();
+      renderDetailKeepingNoteFocus();
+    } else {
+      els.mobileBackBtn.hidden = els.app.dataset.view !== "detail";
+    }
+  });
+
+  api("GET", "/api/health")
+    .then((health) => {
+      state.graceSeconds = health.grace_seconds;
+      state.issueLabel = health.issue_label || state.issueLabel;
+    })
+    .catch(() => {})
+    .finally(() => loadCards());
+  state.pollTimer = setInterval(() => {
+    if (document.visibilityState === "visible" && els.confirmModal.hidden) {
+      loadCards();
+    }
+  }, 5000);
+})();

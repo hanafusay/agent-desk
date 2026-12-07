@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+DEFAULT_URL = "http://127.0.0.1:18780"
+
+
+def api_request(base_url: str, method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
+    url = f"{base_url.rstrip('/')}{path}"
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json; charset=utf-8"} if data is not None else {},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = {"error": raw}
+        return exc.code, body
+
+
+def cmd_put(base_url: str, args: argparse.Namespace) -> int:
+    if args.file == "-":
+        raw = sys.stdin.read()
+    else:
+        raw = Path(args.file).read_text(encoding="utf-8")
+    payload = json.loads(raw)
+    key = args.key or payload.get("key")
+    if not key:
+        print("error: key を --key または JSON 内の key で指定してください", file=sys.stderr)
+        return 2
+    encoded_key = urllib.parse.quote(str(key), safe="")
+    status, res = api_request(base_url, "PUT", f"/api/cards/{encoded_key}", payload)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if 200 <= status < 300 else 1
+
+
+def cmd_ls(base_url: str, args: argparse.Namespace) -> int:
+    if args.all:
+        path = "/api/cards"
+    else:
+        state = args.state or "open,decided,failed"
+        path = f"/api/cards?state={urllib.parse.quote(state)}"
+    status, res = api_request(base_url, "GET", path)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if 200 <= status < 300 else 1
+
+
+def cmd_show(base_url: str, args: argparse.Namespace) -> int:
+    encoded_key = urllib.parse.quote(args.key, safe="")
+    status, res = api_request(base_url, "GET", f"/api/cards/{encoded_key}")
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if 200 <= status < 300 else 1
+
+
+def cmd_action(base_url: str, key: str, action: str) -> int:
+    encoded_key = urllib.parse.quote(key, safe="")
+    status, res = api_request(base_url, "POST", f"/api/cards/{encoded_key}/{action}", {})
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if 200 <= status < 300 else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="decision-inbox CLI")
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("DECISION_INBOX_URL", DEFAULT_URL),
+        help="decision-inbox サーバーURL（既定: http://127.0.0.1:18780）",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_put = sub.add_parser("put", help="カードを登録・上書きする")
+    p_put.add_argument("file", help="JSONファイルパス（'-' で標準入力）")
+    p_put.add_argument("--key", help="カードキー（省略時はJSON内の key）")
+
+    p_ls = sub.add_parser("ls", help="カード一覧を表示する")
+    p_ls.add_argument("--all", action="store_true", help="履歴も含めて全件表示")
+    p_ls.add_argument("--state", help="カンマ区切りの状態フィルタ")
+
+    p_show = sub.add_parser("show", help="1件のカードを表示する")
+    p_show.add_argument("key")
+
+    p_retry = sub.add_parser("retry", help="failed のカードを再送する")
+    p_retry.add_argument("key")
+
+    p_withdraw = sub.add_parser("withdraw", help="カードを取り下げる")
+    p_withdraw.add_argument("key")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "put":
+        return cmd_put(args.url, args)
+    if args.command == "ls":
+        return cmd_ls(args.url, args)
+    if args.command == "show":
+        return cmd_show(args.url, args)
+    if args.command == "retry":
+        return cmd_action(args.url, args.key, "retry")
+    if args.command == "withdraw":
+        return cmd_action(args.url, args.key, "withdraw")
+    parser.error(f"unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)

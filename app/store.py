@@ -1,0 +1,655 @@
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Iterator
+
+VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn")
+ACTIVE_STATES = ("open", "decided", "failed")
+VALID_PRIORITIES = ("high", "normal")
+VALID_REPLY_KINDS = ("t3", "tmux", "file")
+
+DEFAULT_DB_PATH = Path.home() / ".local" / "state" / "decision-inbox" / "decision_inbox.sqlite3"
+
+OTHER_OPTION_ID = "__other__"
+OTHER_OPTION = {
+    "id": OTHER_OPTION_ID,
+    "label": "その他（補足に書く）",
+    "effect": "選択肢にない判断を補足に書いて返す",
+}
+
+
+class ValidationError(Exception):
+    def __init__(self, details: list[str]) -> None:
+        super().__init__("; ".join(details))
+        self.details = details
+
+
+class NotFoundError(Exception):
+    pass
+
+
+class ConflictError(Exception):
+    pass
+
+
+def local_now() -> dt.datetime:
+    return dt.datetime.now().astimezone()
+
+
+def now_iso() -> str:
+    return local_now().isoformat(timespec="milliseconds")
+
+
+def parse_iso(value: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(value)
+
+
+def compute_outbound_hash(outbound: list[dict[str, Any]]) -> str | None:
+    if not outbound:
+        return None
+    canonical = json.dumps(outbound, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _non_empty_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if trimmed:
+            return trimmed
+    return None
+
+
+def _derive_title(context: str) -> str:
+    first_line = context.strip().splitlines()[0]
+    for sep in ("。", ".", "\n"):
+        if sep in first_line:
+            candidate = first_line.split(sep, 1)[0].strip()
+            if candidate:
+                first_line = candidate
+                break
+    return first_line[:60]
+
+
+def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
+    errors: list[str] = []
+
+    norm_key = _non_empty_str(key)
+    if not norm_key:
+        errors.append("key は空にできません")
+    elif len(norm_key) > 200:
+        errors.append("key は200文字以内で指定してください")
+
+    if not isinstance(payload, dict):
+        raise ValidationError(["リクエスト本文は JSON オブジェクトで指定してください"])
+
+    project = _non_empty_str(payload.get("project"))
+    if not project:
+        errors.append("project（プロダクト・案件名）は必須です")
+
+    context = _non_empty_str(payload.get("context"))
+    if not context:
+        errors.append("context（何の話か）は必須です")
+
+    recommendation = _non_empty_str(payload.get("recommendation"))
+    if not recommendation:
+        errors.append("recommendation（結論・推奨）は必須です")
+
+    created_by = _non_empty_str(payload.get("created_by"))
+    if not created_by:
+        errors.append("created_by（登録元エージェント名）は必須です")
+
+    raw_issues = payload.get("issues")
+    issues: list[dict[str, Any]] = []
+    if not isinstance(raw_issues, list) or len(raw_issues) == 0:
+        errors.append("issues（論点）は1件以上の配列で指定してください")
+    else:
+        for idx, item in enumerate(raw_issues):
+            if not isinstance(item, dict):
+                errors.append(f"issues[{idx}] はオブジェクトで指定してください")
+                continue
+            question = _non_empty_str(item.get("question"))
+            if not question:
+                errors.append(f"issues[{idx}].question は必須です")
+                continue
+            issue_rec = item.get("recommendation")
+            if issue_rec is not None and not isinstance(issue_rec, str):
+                errors.append(f"issues[{idx}].recommendation は文字列で指定してください")
+                continue
+            sub_issues = item.get("sub_issues", [])
+            if not isinstance(sub_issues, list):
+                errors.append(f"issues[{idx}].sub_issues は配列で指定してください")
+                continue
+            issue_opts = item.get("options", [])
+            if not isinstance(issue_opts, list):
+                errors.append(f"issues[{idx}].options は配列で指定してください")
+                continue
+            issues.append(
+                {
+                    "question": question,
+                    "recommendation": issue_rec.strip() if isinstance(issue_rec, str) else "",
+                    "sub_issues": sub_issues,
+                    "options": issue_opts,
+                }
+            )
+
+    raw_options = payload.get("options")
+    options: list[dict[str, str]] = []
+    seen_opt_ids: set[str] = set()
+    if not isinstance(raw_options, list) or len(raw_options) == 0:
+        errors.append("options（選択肢）は1件以上の配列で指定してください")
+    else:
+        for idx, opt in enumerate(raw_options):
+            if not isinstance(opt, dict):
+                errors.append(f"options[{idx}] はオブジェクトで指定してください")
+                continue
+            opt_id = _non_empty_str(opt.get("id"))
+            if opt_id == OTHER_OPTION_ID:
+                continue
+            opt_label = _non_empty_str(opt.get("label"))
+            opt_effect = _non_empty_str(opt.get("effect"))
+            if not opt_id:
+                errors.append(f"options[{idx}].id は必須です")
+            elif opt_id in seen_opt_ids:
+                errors.append(f"options[{idx}].id '{opt_id}' が重複しています")
+            if not opt_label:
+                errors.append(f"options[{idx}].label は必須です")
+            if not opt_effect:
+                errors.append(f"options[{idx}].effect（押した後の動作）は必須です")
+            if opt_id and opt_label and opt_effect and opt_id not in seen_opt_ids:
+                seen_opt_ids.add(opt_id)
+                options.append({"id": opt_id, "label": opt_label, "effect": opt_effect})
+
+    raw_reply = payload.get("reply_to")
+    reply_to: dict[str, str] = {}
+    if not isinstance(raw_reply, dict):
+        errors.append("reply_to（返送先）はオブジェクトで指定してください")
+    else:
+        kind = _non_empty_str(raw_reply.get("kind"))
+        if kind not in VALID_REPLY_KINDS:
+            errors.append(f"reply_to.kind は {', '.join(VALID_REPLY_KINDS)} のいずれかで指定してください")
+        elif kind == "t3":
+            thread_id = _non_empty_str(raw_reply.get("thread_id"))
+            if not thread_id:
+                errors.append("reply_to.thread_id は必須です（kind='t3'）")
+            else:
+                reply_to = {"kind": "t3", "thread_id": thread_id}
+        elif kind == "tmux":
+            target = _non_empty_str(raw_reply.get("target"))
+            if not target:
+                errors.append("reply_to.target は必須です（kind='tmux'）")
+            else:
+                reply_to = {"kind": "tmux", "target": target}
+        elif kind == "file":
+            path = _non_empty_str(raw_reply.get("path"))
+            if not path:
+                errors.append("reply_to.path は必須です（kind='file'）")
+            else:
+                reply_to = {"kind": "file", "path": path}
+
+    title = _non_empty_str(payload.get("title"))
+    if not title and context:
+        title = _derive_title(context)
+
+    priority = payload.get("priority", "normal")
+    if priority is None or priority == "":
+        priority = "normal"
+    if priority not in VALID_PRIORITIES:
+        errors.append(f"priority は {', '.join(VALID_PRIORITIES)} で指定してください")
+
+    deadline = payload.get("deadline")
+    if deadline is not None and deadline != "":
+        if not isinstance(deadline, str):
+            errors.append("deadline は YYYY-MM-DD 形式の文字列で指定してください")
+        else:
+            try:
+                dt.date.fromisoformat(deadline)
+            except ValueError:
+                errors.append(f"deadline は YYYY-MM-DD 形式で指定してください: {deadline}")
+    else:
+        deadline = None
+
+    issue_id = _non_empty_str(payload.get("issue_id"))
+    issue_url = _non_empty_str(payload.get("issue_url"))
+
+    raw_sources = payload.get("sources") or []
+    sources: list[dict[str, str]] = []
+    if not isinstance(raw_sources, list):
+        errors.append("sources は配列で指定してください")
+    else:
+        for idx, src in enumerate(raw_sources):
+            if isinstance(src, str) and src.strip():
+                sources.append({"label": src.strip(), "url": src.strip()})
+            elif isinstance(src, dict) and _non_empty_str(src.get("url")):
+                url = src["url"].strip()
+                label = _non_empty_str(src.get("label")) or url
+                sources.append({"label": label, "url": url})
+            else:
+                errors.append(f"sources[{idx}] は URL 文字列または {{url, label?}} で指定してください")
+
+    raw_outbound = payload.get("outbound") or []
+    outbound: list[dict[str, str]] = []
+    if not isinstance(raw_outbound, list):
+        errors.append("outbound は配列で指定してください")
+    else:
+        for idx, item in enumerate(raw_outbound):
+            if not isinstance(item, dict):
+                errors.append(f"outbound[{idx}] はオブジェクトで指定してください")
+                continue
+            ch = _non_empty_str(item.get("channel"))
+            to = _non_empty_str(item.get("to"))
+            body = _non_empty_str(item.get("body"))
+            if not ch or not to or not body:
+                errors.append(f"outbound[{idx}] は channel, to, body がすべて必須です")
+                continue
+            outbound.append({"channel": ch, "to": to, "body": body})
+
+    if errors:
+        raise ValidationError(errors)
+
+    return {
+        "key": norm_key,
+        "project": project,
+        "title": title or project,
+        "context": context,
+        "recommendation": recommendation,
+        "issues": issues,
+        "options": options,
+        "deadline": deadline,
+        "priority": priority,
+        "sources": sources,
+        "reply_to": reply_to,
+        "outbound": outbound,
+        "outbound_hash": compute_outbound_hash(outbound),
+        "created_by": created_by,
+        "issue_id": issue_id,
+        "issue_url": issue_url,
+    }
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS cards (
+    key TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    title TEXT NOT NULL,
+    context TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    issues_json TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    deadline TEXT,
+    priority TEXT NOT NULL DEFAULT 'normal',
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    reply_to_json TEXT NOT NULL,
+    outbound_json TEXT NOT NULL DEFAULT '[]',
+    outbound_hash TEXT,
+    created_by TEXT NOT NULL,
+    issue_id TEXT,
+    issue_url TEXT,
+    state TEXT NOT NULL DEFAULT 'open',
+    decision_option TEXT,
+    decision_label TEXT,
+    decision_note TEXT,
+    decided_at TEXT,
+    grace_until TEXT,
+    delivering INTEGER NOT NULL DEFAULT 0,
+    t3_delivered INTEGER NOT NULL DEFAULT 0,
+    delivered_at TEXT,
+    notion_sync_status TEXT,
+    last_error TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
+"""
+
+
+class CardStore:
+    def __init__(self, db_path: Path | str | None = None) -> None:
+        resolved = Path(db_path) if db_path is not None else Path(os.environ.get("DECISION_INBOX_DB", str(DEFAULT_DB_PATH)))
+        self.db_path = resolved
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_db()
+
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+
+    def _row_to_dict(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "key": row["key"],
+            "project": row["project"],
+            "title": row["title"],
+            "context": row["context"],
+            "recommendation": row["recommendation"],
+            "issues": json.loads(row["issues_json"]),
+            "options": [*json.loads(row["options_json"]), dict(OTHER_OPTION)],
+            "deadline": row["deadline"],
+            "priority": row["priority"],
+            "sources": json.loads(row["sources_json"]),
+            "reply_to": json.loads(row["reply_to_json"]),
+            "outbound": json.loads(row["outbound_json"]),
+            "outbound_hash": row["outbound_hash"],
+            "created_by": row["created_by"],
+            "issue_id": row["issue_id"],
+            "issue_url": row["issue_url"],
+            "state": row["state"],
+            "decision_option": row["decision_option"],
+            "decision_label": row["decision_label"],
+            "decision_note": row["decision_note"],
+            "decided_at": row["decided_at"],
+            "grace_until": row["grace_until"],
+            "delivering": bool(row["delivering"]),
+            "reply_delivered": bool(row["t3_delivered"]),
+            "delivered_at": row["delivered_at"],
+            "issue_sync_status": row["notion_sync_status"],
+            "last_error": row["last_error"],
+            "retry_count": row["retry_count"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def upsert_card(self, key: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        data = validate_card_payload(key, payload)
+        ts = now_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT state, created_at FROM cards WHERE key = ?", (data["key"],)).fetchone()
+            if existing and existing["state"] == "decided":
+                raise ConflictError("返送処理中（decided）のカードは上書きできません")
+            created = existing is None
+            created_at = existing["created_at"] if existing else ts
+            conn.execute(
+                """
+                INSERT INTO cards (
+                    key, project, title, context, recommendation,
+                    issues_json, options_json, deadline, priority, sources_json,
+                    reply_to_json, outbound_json, outbound_hash, created_by,
+                    issue_id, issue_url, state,
+                    decision_option, decision_label, decision_note,
+                    decided_at, grace_until, delivering, t3_delivered,
+                    delivered_at, notion_sync_status, last_error, retry_count,
+                    created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, 'open',
+                    NULL, NULL, NULL,
+                    NULL, NULL, 0, 0,
+                    NULL, NULL, NULL, 0,
+                    ?, ?
+                )
+                ON CONFLICT(key) DO UPDATE SET
+                    project = excluded.project,
+                    title = excluded.title,
+                    context = excluded.context,
+                    recommendation = excluded.recommendation,
+                    issues_json = excluded.issues_json,
+                    options_json = excluded.options_json,
+                    deadline = excluded.deadline,
+                    priority = excluded.priority,
+                    sources_json = excluded.sources_json,
+                    reply_to_json = excluded.reply_to_json,
+                    outbound_json = excluded.outbound_json,
+                    outbound_hash = excluded.outbound_hash,
+                    created_by = excluded.created_by,
+                    issue_id = excluded.issue_id,
+                    issue_url = excluded.issue_url,
+                    state = 'open',
+                    decision_option = NULL,
+                    decision_label = NULL,
+                    decision_note = NULL,
+                    decided_at = NULL,
+                    grace_until = NULL,
+                    delivering = 0,
+                    t3_delivered = 0,
+                    delivered_at = NULL,
+                    notion_sync_status = NULL,
+                    last_error = NULL,
+                    retry_count = 0,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    data["key"],
+                    data["project"],
+                    data["title"],
+                    data["context"],
+                    data["recommendation"],
+                    json.dumps(data["issues"], ensure_ascii=False),
+                    json.dumps(data["options"], ensure_ascii=False),
+                    data["deadline"],
+                    data["priority"],
+                    json.dumps(data["sources"], ensure_ascii=False),
+                    json.dumps(data["reply_to"], ensure_ascii=False),
+                    json.dumps(data["outbound"], ensure_ascii=False),
+                    data["outbound_hash"],
+                    data["created_by"],
+                    data["issue_id"],
+                    data["issue_url"],
+                    created_at,
+                    ts,
+                ),
+            )
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (data["key"],)).fetchone()
+            return self._row_to_dict(row), created
+
+    def get_card(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"card not found: {key}")
+            return self._row_to_dict(row)
+
+    def list_cards(self, states: list[str] | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if states:
+                filtered = [s for s in states if s in VALID_STATES]
+                if not filtered:
+                    return []
+                placeholders = ",".join("?" for _ in filtered)
+                rows = conn.execute(f"SELECT * FROM cards WHERE state IN ({placeholders})", filtered).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM cards").fetchall()
+        cards = [self._row_to_dict(r) for r in rows]
+
+        def sort_key(c: dict[str, Any]) -> tuple[int, int, str, str]:
+            state_rank = {"failed": 0, "decided": 1, "open": 2, "snoozed": 3, "delivered": 4, "withdrawn": 5}.get(c["state"], 9)
+            prio_rank = 0 if c["priority"] == "high" else 1
+            deadline_rank = c["deadline"] or "9999-12-31"
+            return (state_rank, prio_rank, deadline_rank, c["created_at"])
+
+        cards.sort(key=sort_key)
+        return cards
+
+    def decide_card(
+        self,
+        key: str,
+        option_id: str,
+        note: str = "",
+        grace_seconds: float = 5.0,
+        confirmed_outbound_hash: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"card not found: {key}")
+            card = self._row_to_dict(row)
+            if card["state"] != "open":
+                raise ConflictError(f"状態が '{card['state']}' のカードは判断できません（open のみ可能）")
+
+            matched = next((opt for opt in card["options"] if opt["id"] == option_id), None)
+            if matched is None:
+                raise ValidationError([f"option '{option_id}' はこのカードの選択肢に存在しません"])
+
+            clean_note = note.strip() if isinstance(note, str) else ""
+            if option_id == OTHER_OPTION_ID and not clean_note:
+                raise ValidationError(["「その他」を選んだときは補足を書いてください"])
+
+            if card["outbound_hash"] and confirmed_outbound_hash != card["outbound_hash"]:
+                raise ValidationError(["外部送信案（outbound）の確認ハッシュが一致しません。全文を確認してから確定してください"])
+
+            now = local_now()
+            decided_at = now.isoformat(timespec="milliseconds")
+            grace_until = (now + dt.timedelta(seconds=grace_seconds)).isoformat(timespec="milliseconds")
+
+            conn.execute(
+                """
+                UPDATE cards
+                SET state = 'decided',
+                    decision_option = ?,
+                    decision_label = ?,
+                    decision_note = ?,
+                    decided_at = ?,
+                    grace_until = ?,
+                    delivering = 0,
+                    last_error = NULL,
+                    updated_at = ?
+                WHERE key = ?
+                """,
+                (option_id, matched["label"], clean_note, decided_at, grace_until, decided_at, key),
+            )
+            updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(updated)
+
+    def undo_card(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"card not found: {key}")
+            if row["state"] != "decided":
+                raise ConflictError(f"取り消しは猶予中（decided）のカードのみ可能です（現在: {row['state']}）")
+            if row["delivering"]:
+                raise ConflictError("返送処理が既に開始されたため取り消せません")
+
+            ts = now_iso()
+            conn.execute(
+                """
+                UPDATE cards
+                SET state = 'open',
+                    decision_option = NULL,
+                    decision_label = NULL,
+                    decision_note = NULL,
+                    decided_at = NULL,
+                    grace_until = NULL,
+                    delivering = 0,
+                    updated_at = ?
+                WHERE key = ?
+                """,
+                (ts, key),
+            )
+            updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(updated)
+
+    def claim_for_delivery(self, key: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            if row is None or row["state"] != "decided" or row["delivering"]:
+                return None
+            ts = now_iso()
+            conn.execute("UPDATE cards SET delivering = 1, updated_at = ? WHERE key = ?", (ts, key))
+            claimed = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(claimed)
+
+    def mark_reply_delivered(self, key: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE cards SET t3_delivered = 1, updated_at = ? WHERE key = ?", (now_iso(), key))
+
+    def mark_delivered(self, key: str, issue_sync_status: str = "skipped") -> dict[str, Any]:
+        ts = now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE cards
+                SET state = 'delivered',
+                    delivering = 0,
+                    t3_delivered = 1,
+                    delivered_at = ?,
+                    notion_sync_status = ?,
+                    last_error = NULL,
+                    updated_at = ?
+                WHERE key = ?
+                """,
+                (ts, issue_sync_status, ts, key),
+            )
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(row)
+
+    def mark_failed(self, key: str, error_message: str, issue_sync_status: str | None = None) -> dict[str, Any]:
+        ts = now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE cards
+                SET state = 'failed',
+                    delivering = 0,
+                    notion_sync_status = COALESCE(?, notion_sync_status),
+                    last_error = ?,
+                    retry_count = retry_count + 1,
+                    updated_at = ?
+                WHERE key = ?
+                """,
+                (issue_sync_status, error_message[:1000], ts, key),
+            )
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(row)
+
+    def prepare_retry(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"card not found: {key}")
+            if row["state"] != "failed":
+                raise ConflictError(f"再送は failed 状態のカードのみ可能です（現在: {row['state']}）")
+            ts = now_iso()
+            conn.execute(
+                """
+                UPDATE cards
+                SET state = 'decided',
+                    delivering = 0,
+                    grace_until = ?,
+                    last_error = NULL,
+                    updated_at = ?
+                WHERE key = ?
+                """,
+                (ts, ts, key),
+            )
+            updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(updated)
+
+    def withdraw_card(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"card not found: {key}")
+            if row["state"] not in ("open", "failed", "snoozed"):
+                raise ConflictError(f"状態が '{row['state']}' のカードは取り下げできません")
+            ts = now_iso()
+            conn.execute("UPDATE cards SET state = 'withdrawn', updated_at = ? WHERE key = ?", (ts, key))
+            updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+            return self._row_to_dict(updated)
+
+    def delete_card(self, key: str) -> None:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM cards WHERE key = ?", (key,))
+            if cur.rowcount == 0:
+                raise NotFoundError(f"card not found: {key}")

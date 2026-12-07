@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>私のボール — decision-inbox</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="app" class="app-shell" data-view="list">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" id="mobile-back-btn" class="back-btn" aria-label="一覧に戻る" hidden>
+          <span aria-hidden="true">‹</span> 私のボール
+        </button>
+        <div class="brand-title-group">
+          <h1 class="app-title">私のボール</h1>
+          <span id="active-count-badge" class="count-badge" aria-live="polite">0</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="tab-group" role="tablist" aria-label="表示切替">
+          <button type="button" role="tab" id="tab-active" class="tab-btn is-active" aria-selected="true" data-tab="active">
+            判断待ち
+          </button>
+          <button type="button" role="tab" id="tab-history" class="tab-btn" aria-selected="false" data-tab="history">
+            履歴
+          </button>
+        </div>
+        <button type="button" id="refresh-btn" class="icon-btn" title="再読み込み (R)" aria-label="再読み込み">
+          更新
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="list-pane" aria-label="カード一覧">
+        <div id="card-list" class="card-list" role="listbox" aria-label="判断カード一覧"></div>
+        <div id="list-empty" class="empty-state" hidden>
+          <p class="empty-title">私のボールは空です</p>
+          <p class="empty-desc">判断が必要な案件が登録されると、ここに並びます。</p>
+        </div>
+        <div class="kbd-bar" aria-hidden="true">
+          <span><kbd>j</kbd><kbd>k</kbd> 移動</span>
+          <span><kbd>1</kbd>-<kbd>9</kbd> 選択</span>
+          <span><kbd>Enter</kbd> 確定</span>
+          <span><kbd>u</kbd> 取消</span>
+        </div>
+      </aside>
+
+      <main class="detail-pane" aria-label="カード詳細">
+        <div id="detail-empty" class="detail-empty">
+          <p class="empty-title">カードを選択してください</p>
+          <p class="empty-desc">左の一覧から判断する案件を選ぶと、結論・論点・選択肢が表示されます。</p>
+        </div>
+        <article id="detail-content" class="detail-content" hidden></article>
+      </main>
+    </div>
+  </div>
+
+  <div id="undo-bar" class="undo-bar" role="status" aria-live="assertive" hidden>
+    <div class="undo-bar-inner">
+      <div class="undo-copy">
+        <span id="undo-message" class="undo-message">返送まで 5秒</span>
+        <span id="undo-sub" class="undo-sub"></span>
+      </div>
+      <button type="button" id="undo-btn" class="undo-action-btn">取り消す</button>
+    </div>
+    <div class="undo-progress-track">
+      <div id="undo-progress-fill" class="undo-progress-fill"></div>
+    </div>
+  </div>
+
+  <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" hidden>
+    <div class="modal-panel">
+      <header class="modal-header">
+        <h2 id="confirm-modal-title" class="modal-title">外部送信案の全文を確認してください</h2>
+        <p class="modal-lead">この判断を返すと、担当エージェントへ以下の文面が承認済みとして返送されます。</p>
+      </header>
+      <div id="confirm-modal-body" class="modal-body"></div>
+      <footer class="modal-footer">
+        <button type="button" id="confirm-cancel-btn" class="btn btn-secondary">戻る</button>
+        <button type="button" id="confirm-submit-btn" class="btn btn-primary">全文を確認して判断を返す</button>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

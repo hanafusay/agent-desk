@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from app.store import CardStore, local_now, parse_iso
+
+DEFAULT_T3_BIN = "t3"
+DEFAULT_ISSUE_LABEL = "Issue"
+
+
+def format_reply_message(card: dict[str, Any]) -> str:
+    lines = [
+        f"[decision-inbox] key={card['key']}",
+        f"判断: {card['decision_label']}（option={card['decision_option']}）",
+    ]
+    if card.get("decision_note"):
+        lines.append(f"補足: {card['decision_note']}")
+    if card.get("outbound_hash"):
+        lines.append(f"承認文案ハッシュ: {card['outbound_hash']}")
+    return "\n".join(lines) + "\n"
+
+
+def _skip(*_args: Any) -> None:
+    return None
+
+
+class DeliveryService:
+    def __init__(
+        self,
+        store: CardStore,
+        *,
+        grace_seconds: float | None = None,
+        delivery_mode: str | None = None,
+        t3_bin: str | None = None,
+        issue_hook: str | None = None,
+        issue_label: str | None = None,
+        t3_sender: Callable[[str, str], None] | None = None,
+        issue_updater: Callable[[str], None] | None = None,
+    ) -> None:
+        self.store = store
+        self.grace_seconds = (
+            grace_seconds
+            if grace_seconds is not None
+            else float(os.environ.get("DECISION_INBOX_GRACE_SECONDS", "5.0"))
+        )
+        self.delivery_mode = (
+            delivery_mode or os.environ.get("DECISION_INBOX_DELIVERY_MODE", "live")
+        ).strip().lower()
+        self.t3_bin = t3_bin or os.environ.get("T3_BIN", DEFAULT_T3_BIN)
+        self.issue_hook = issue_hook or os.environ.get("DECISION_INBOX_ISSUE_HOOK") or None
+        self.issue_label = issue_label or os.environ.get("DECISION_INBOX_ISSUE_LABEL") or DEFAULT_ISSUE_LABEL
+        self.dry_run = self.delivery_mode in ("dry-run", "mock")
+        self._t3_sender = t3_sender or (_skip if self.dry_run else self._run_t3)
+        hook_updater = (_skip if self.dry_run else self._run_issue_hook) if self.issue_hook else None
+        self._issue_updater = issue_updater or hook_updater
+        self._timers: dict[str, threading.Timer] = {}
+        self._lock = threading.Lock()
+
+    def schedule_delivery(self, key: str, delay_seconds: float | None = None) -> None:
+        delay = self.grace_seconds if delay_seconds is None else max(0.0, delay_seconds)
+        with self._lock:
+            old = self._timers.pop(key, None)
+            if old is not None:
+                old.cancel()
+            timer = threading.Timer(delay, self._run_delivery_timer, args=(key,))
+            timer.daemon = True
+            self._timers[key] = timer
+            timer.start()
+
+    def cancel_scheduled(self, key: str) -> None:
+        with self._lock:
+            old = self._timers.pop(key, None)
+            if old is not None:
+                old.cancel()
+
+    def shutdown(self) -> None:
+        with self._lock:
+            for timer in self._timers.values():
+                timer.cancel()
+            self._timers.clear()
+
+    def recover_pending(self) -> int:
+        pending = self.store.list_cards(states=["decided"])
+        now = local_now()
+        count = 0
+        for card in pending:
+            if card["delivering"]:
+                self.store.mark_failed(card["key"], "サーバー再起動により返送が中断されました。再送してください")
+                continue
+            delay = 0.0
+            if card.get("grace_until"):
+                remaining = (parse_iso(card["grace_until"]) - now).total_seconds()
+                delay = max(0.0, remaining)
+            self.schedule_delivery(card["key"], delay_seconds=delay)
+            count += 1
+        return count
+
+    def _run_delivery_timer(self, key: str) -> None:
+        with self._lock:
+            self._timers.pop(key, None)
+        self.deliver_now(key)
+
+    def deliver_now(self, key: str) -> dict[str, Any] | None:
+        card = self.store.claim_for_delivery(key)
+        if card is None:
+            return None
+
+        message = format_reply_message(card)
+
+        if not card.get("reply_delivered"):
+            try:
+                self._send_reply(card, message)
+                self.store.mark_reply_delivered(key)
+            except Exception as exc:
+                return self.store.mark_failed(key, f"返送失敗: {exc}")
+
+        issue_id = card.get("issue_id")
+        if not issue_id or self._issue_updater is None:
+            return self.store.mark_delivered(key, issue_sync_status="skipped")
+        try:
+            self._issue_updater(issue_id)
+            return self.store.mark_delivered(key, issue_sync_status="ok")
+        except Exception as exc:
+            return self.store.mark_failed(
+                key,
+                f"返送済み・{self.issue_label}の更新に失敗（再送すると更新だけを再実行します）: {exc}",
+                issue_sync_status="failed",
+            )
+
+    def _send_reply(self, card: dict[str, Any], message: str) -> None:
+        reply_to = card["reply_to"]
+        kind = reply_to["kind"]
+
+        if kind == "t3":
+            self._t3_sender(reply_to["thread_id"], message)
+            return
+
+        if kind == "file":
+            out_path = Path(reply_to["path"]).expanduser()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "key": card["key"],
+                "option": card["decision_option"],
+                "label": card["decision_label"],
+                "note": card.get("decision_note", ""),
+                "outbound_hash": card.get("outbound_hash"),
+                "message": message,
+            }
+            out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            return
+
+        if kind == "tmux":
+            if self.dry_run:
+                return
+            raise RuntimeError("tmux への返送は未実装です（reply_to.kind='t3' または 'file' を使用してください）")
+
+        raise RuntimeError(f"未知の reply_to.kind: {kind}")
+
+    def _run_t3(self, thread_id: str, message: str) -> None:
+        proc = subprocess.run(
+            [self.t3_bin, "thread", "send", thread_id, "-"],
+            input=message,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+            raise RuntimeError(f"t3 thread send failed: {detail}")
+
+    def _run_issue_hook(self, issue_id: str) -> None:
+        proc = subprocess.run(
+            [self.issue_hook, issue_id],
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+            raise RuntimeError(f"issue hook failed: {detail}")
