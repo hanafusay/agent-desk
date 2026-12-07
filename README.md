@@ -54,7 +54,8 @@ Keep your own settings outside this repository, for example in the environment o
 There is no authentication. Anyone who can reach the port can read every card and decide on it.
 If you publish the port inside a private network, everyone on that network gets the same access.
 Requests whose `Host` header is not a loopback name or a name in `DECISION_INBOX_ALLOWED_HOSTS` are refused, which blocks DNS rebinding.
-Writes that carry an `Origin` header from another host are refused, so other web pages cannot decide on cards.
+Writes that carry an `Origin` header are accepted only from the page's own origin or a host in `DECISION_INBOX_ALLOWED_HOSTS`, so pages served by other sites or other local ports cannot decide on cards.
+Requests without an `Origin` header, such as those from `curl` or the CLI, are accepted.
 Links whose scheme can run script (`javascript:`, `data:`, `vbscript:`) are shown as text.
 A `file` reply writes to whatever path the registering agent names.
 Run it only on a machine and network where you trust every user and every agent.

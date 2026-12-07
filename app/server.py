@@ -49,7 +49,8 @@ class DecisionInboxServer(ThreadingHTTPServer):
             raise ValueError(f"セキュリティ制約により 127.0.0.1 のみ待ち受け可能です（指定: {host}）")
         self.store = store
         self.delivery = delivery
-        self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
+        self.extra_allowed_hosts = {h.strip().lower() for h in allowed_hosts if h.strip()}
+        self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *self.extra_allowed_hosts}
         super().__init__(server_address, RequestHandler)
 
 
@@ -57,11 +58,14 @@ class RequestHandler(BaseHTTPRequestHandler):
     server: DecisionInboxServer
 
     def _reject_untrusted(self, *, check_origin: bool) -> bool:
-        host = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        host_header = self.headers.get("Host", "")
+        trusted = urllib.parse.urlsplit(f"//{host_header}").hostname in self.server.allowed_hosts
         origin = self.headers.get("Origin")
-        trusted = host in self.server.allowed_hosts and (
-            not check_origin or origin is None or urllib.parse.urlsplit(origin).hostname in self.server.allowed_hosts
-        )
+        if trusted and check_origin and origin is not None:
+            parsed_origin = urllib.parse.urlsplit(origin)
+            trusted = parsed_origin.netloc.lower() == host_header.lower() or (
+                parsed_origin.hostname in self.server.extra_allowed_hosts
+            )
         if not trusted:
             self._send_json(403, {"error": "forbidden_host"})
         return not trusted

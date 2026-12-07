@@ -139,6 +139,8 @@ class DecisionInboxTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
         self.assertEqual(self.store.get_card("t3:mock:origin")["state"], "open")
+        other_port = {**headers, "Origin": "http://127.0.0.1:1"}
+        self.assertEqual(self.raw_request("POST", f"/api/cards/{key}/withdraw", other_port, b"{}"), 403)
         same_origin = {**headers, "Origin": f"http://127.0.0.1:{self.port}"}
         self.assertEqual(self.raw_request("POST", f"/api/cards/{key}/withdraw", same_origin, b"{}"), 200)
 
