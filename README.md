@@ -165,7 +165,7 @@ curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
 
 API は各カードの `last_activity_at` を返します。
 値はサーバーが時計から入れ、リクエストで渡した値は無視します。
-カードの作成時、`owner` か `next_action` の変更時、状態の変化（判断、取り消し、返送、失敗、再送、取り下げ、再登録）のときに更新します。
+カードの作成時、`owner`・`next_action`・`waiting_on` の変更時、状態の変化（判断、取り消し、返送、失敗、再送、取り下げ、再登録）のときに更新します。
 `context` などの文面だけを直した `PUT` では更新しません。
 画面の経過時間は、閲覧した時刻と `last_activity_at` の差です。
 この機能より前に作ったカードは、起動時に `owner = human`、`last_activity_at = updated_at` として扱います。
