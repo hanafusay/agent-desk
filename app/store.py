@@ -14,6 +14,8 @@ VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn"
 ACTIVE_STATES = ("open", "decided", "failed")
 VALID_PRIORITIES = ("high", "normal")
 VALID_REPLY_KINDS = ("t3", "tmux", "file")
+VALID_OWNERS = ("human", "agent", "external")
+DECISION_OWNER = "human"
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "state" / "decision-inbox" / "decision_inbox.sqlite3"
 
@@ -105,9 +107,24 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
     if not created_by:
         errors.append("created_by（登録元エージェント名）は必須です")
 
+    owner = payload.get("owner") or DECISION_OWNER
+    if owner not in VALID_OWNERS:
+        errors.append(f"owner は {', '.join(VALID_OWNERS)} のいずれかで指定してください")
+    is_decision = owner == DECISION_OWNER
+
+    waiting_on = _non_empty_str(payload.get("waiting_on")) if owner == "external" else None
+    if owner == "external" and not waiting_on:
+        errors.append("waiting_on（誰の返事待ちか）は owner='external' のとき必須です")
+
+    next_action = _non_empty_str(payload.get("next_action"))
+    if not is_decision and not next_action:
+        errors.append("next_action（次の一手）は owner が human 以外のとき必須です")
+
     raw_issues = payload.get("issues")
     issues: list[dict[str, Any]] = []
-    if not isinstance(raw_issues, list) or len(raw_issues) == 0:
+    if not is_decision and not raw_issues:
+        pass
+    elif not isinstance(raw_issues, list) or len(raw_issues) == 0:
         errors.append("issues（論点）は1件以上の配列で指定してください")
     else:
         for idx, item in enumerate(raw_issues):
@@ -142,7 +159,9 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
     raw_options = payload.get("options")
     options: list[dict[str, str]] = []
     seen_opt_ids: set[str] = set()
-    if not isinstance(raw_options, list) or len(raw_options) == 0:
+    if not is_decision and not raw_options:
+        pass
+    elif not isinstance(raw_options, list) or len(raw_options) == 0:
         errors.append("options（選択肢）は1件以上の配列で指定してください")
     else:
         for idx, opt in enumerate(raw_options):
@@ -270,6 +289,9 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
         "created_by": created_by,
         "issue_id": issue_id,
         "issue_url": issue_url,
+        "owner": owner,
+        "waiting_on": waiting_on,
+        "next_action": next_action,
     }
 
 
@@ -304,11 +326,22 @@ CREATE TABLE IF NOT EXISTS cards (
     last_error TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT 'human',
+    waiting_on TEXT,
+    next_action TEXT,
+    last_activity_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
 """
+
+ADDED_COLUMNS = (
+    ("owner", "TEXT NOT NULL DEFAULT 'human'"),
+    ("waiting_on", "TEXT"),
+    ("next_action", "TEXT"),
+    ("last_activity_at", "TEXT"),
+)
 
 
 class CardStore:
@@ -334,6 +367,11 @@ class CardStore:
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(cards)")}
+            for name, decl in ADDED_COLUMNS:
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE cards ADD COLUMN {name} {decl}")
+            conn.execute("UPDATE cards SET last_activity_at = updated_at WHERE last_activity_at IS NULL")
 
     def _row_to_dict(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -343,7 +381,7 @@ class CardStore:
             "context": row["context"],
             "recommendation": row["recommendation"],
             "issues": json.loads(row["issues_json"]),
-            "options": [*json.loads(row["options_json"]), dict(OTHER_OPTION)],
+            "options": [*json.loads(row["options_json"]), dict(OTHER_OPTION)] if row["owner"] == DECISION_OWNER else [],
             "deadline": row["deadline"],
             "priority": row["priority"],
             "sources": json.loads(row["sources_json"]),
@@ -367,17 +405,32 @@ class CardStore:
             "retry_count": row["retry_count"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "owner": row["owner"],
+            "waiting_on": row["waiting_on"],
+            "next_action": row["next_action"],
+            "last_activity_at": row["last_activity_at"],
         }
 
     def upsert_card(self, key: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         data = validate_card_payload(key, payload)
         ts = now_iso()
         with self._lock, self._connect() as conn:
-            existing = conn.execute("SELECT state, created_at FROM cards WHERE key = ?", (data["key"],)).fetchone()
+            existing = conn.execute(
+                "SELECT state, created_at, owner, waiting_on, next_action, last_activity_at FROM cards WHERE key = ?",
+                (data["key"],),
+            ).fetchone()
             if existing and existing["state"] == "decided":
                 raise ConflictError("返送処理中（decided）のカードは上書きできません")
             created = existing is None
             created_at = existing["created_at"] if existing else ts
+            unchanged = (
+                existing is not None
+                and existing["state"] == "open"
+                and existing["owner"] == data["owner"]
+                and existing["next_action"] == data["next_action"]
+                and existing["waiting_on"] == data["waiting_on"]
+            )
+            last_activity_at = existing["last_activity_at"] if unchanged else ts
             conn.execute(
                 """
                 INSERT INTO cards (
@@ -388,7 +441,8 @@ class CardStore:
                     decision_option, decision_label, decision_note,
                     decided_at, grace_until, delivering, t3_delivered,
                     delivered_at, notion_sync_status, last_error, retry_count,
-                    created_at, updated_at
+                    created_at, updated_at,
+                    owner, waiting_on, next_action, last_activity_at
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -397,7 +451,8 @@ class CardStore:
                     NULL, NULL, NULL,
                     NULL, NULL, 0, 0,
                     NULL, NULL, NULL, 0,
-                    ?, ?
+                    ?, ?,
+                    ?, ?, ?, ?
                 )
                 ON CONFLICT(key) DO UPDATE SET
                     project = excluded.project,
@@ -427,7 +482,11 @@ class CardStore:
                     notion_sync_status = NULL,
                     last_error = NULL,
                     retry_count = 0,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    owner = excluded.owner,
+                    waiting_on = excluded.waiting_on,
+                    next_action = excluded.next_action,
+                    last_activity_at = excluded.last_activity_at
                 """,
                 (
                     data["key"],
@@ -448,6 +507,10 @@ class CardStore:
                     data["issue_url"],
                     created_at,
                     ts,
+                    data["owner"],
+                    data["waiting_on"],
+                    data["next_action"],
+                    last_activity_at,
                 ),
             )
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (data["key"],)).fetchone()
@@ -472,11 +535,12 @@ class CardStore:
                 rows = conn.execute("SELECT * FROM cards").fetchall()
         cards = [self._row_to_dict(r) for r in rows]
 
-        def sort_key(c: dict[str, Any]) -> tuple[int, int, str, str]:
+        def sort_key(c: dict[str, Any]) -> tuple[int, int, int, str, str]:
+            owner_rank = 0 if c["owner"] == DECISION_OWNER else 1
             state_rank = {"failed": 0, "decided": 1, "open": 2, "snoozed": 3, "delivered": 4, "withdrawn": 5}.get(c["state"], 9)
             prio_rank = 0 if c["priority"] == "high" else 1
             deadline_rank = c["deadline"] or "9999-12-31"
-            return (state_rank, prio_rank, deadline_rank, c["created_at"])
+            return (owner_rank, state_rank, prio_rank, deadline_rank, c["created_at"])
 
         cards.sort(key=sort_key)
         return cards
@@ -494,6 +558,8 @@ class CardStore:
             if row is None:
                 raise NotFoundError(f"card not found: {key}")
             card = self._row_to_dict(row)
+            if card["owner"] != DECISION_OWNER:
+                raise ConflictError(f"owner が '{card['owner']}' のカードは作業の記録なので判断できません")
             if card["state"] != "open":
                 raise ConflictError(f"状態が '{card['state']}' のカードは判断できません（open のみ可能）")
 
@@ -523,10 +589,11 @@ class CardStore:
                     grace_until = ?,
                     delivering = 0,
                     last_error = NULL,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_activity_at = ?
                 WHERE key = ?
                 """,
-                (option_id, matched["label"], clean_note, decided_at, grace_until, decided_at, key),
+                (option_id, matched["label"], clean_note, decided_at, grace_until, decided_at, decided_at, key),
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
@@ -552,10 +619,11 @@ class CardStore:
                     decided_at = NULL,
                     grace_until = NULL,
                     delivering = 0,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_activity_at = ?
                 WHERE key = ?
                 """,
-                (ts, key),
+                (ts, ts, key),
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
@@ -586,10 +654,11 @@ class CardStore:
                     delivered_at = ?,
                     notion_sync_status = ?,
                     last_error = NULL,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_activity_at = ?
                 WHERE key = ?
                 """,
-                (ts, issue_sync_status, ts, key),
+                (ts, issue_sync_status, ts, ts, key),
             )
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(row)
@@ -605,10 +674,11 @@ class CardStore:
                     notion_sync_status = COALESCE(?, notion_sync_status),
                     last_error = ?,
                     retry_count = retry_count + 1,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_activity_at = ?
                 WHERE key = ?
                 """,
-                (issue_sync_status, error_message[:1000], ts, key),
+                (issue_sync_status, error_message[:1000], ts, ts, key),
             )
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(row)
@@ -628,10 +698,11 @@ class CardStore:
                     delivering = 0,
                     grace_until = ?,
                     last_error = NULL,
-                    updated_at = ?
+                    updated_at = ?,
+                    last_activity_at = ?
                 WHERE key = ?
                 """,
-                (ts, ts, key),
+                (ts, ts, ts, key),
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
@@ -644,7 +715,10 @@ class CardStore:
             if row["state"] not in ("open", "failed", "snoozed"):
                 raise ConflictError(f"状態が '{row['state']}' のカードは取り下げできません")
             ts = now_iso()
-            conn.execute("UPDATE cards SET state = 'withdrawn', updated_at = ? WHERE key = ?", (ts, key))
+            conn.execute(
+                "UPDATE cards SET state = 'withdrawn', updated_at = ?, last_activity_at = ? WHERE key = ?",
+                (ts, ts, key),
+            )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
 
