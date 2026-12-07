@@ -113,7 +113,8 @@
     return deadline;
   }
 
-  function stateLabel(cardState) {
+  function stateLabel(card) {
+    if (card.state === "withdrawn" && !isDecision(card)) return "完了";
     const map = {
       open: "判断待ち",
       decided: "返送中",
@@ -122,11 +123,41 @@
       snoozed: "保留中",
       withdrawn: "取り下げ",
     };
-    return map[cardState] || cardState;
+    return map[card.state] || card.state;
+  }
+
+  function isDecision(card) {
+    return (card.owner || "human") === "human";
+  }
+
+  function ownerLabel(card) {
+    if (card.owner === "agent") return "エージェント作業中";
+    if (card.owner === "external") return `${card.waiting_on}の返事待ち`;
+    return "判断待ち";
+  }
+
+  function formatElapsed(iso) {
+    const minutes = Math.max(0, (Date.now() - Date.parse(iso)) / 60000);
+    if (minutes < 60) return `${Math.floor(minutes)}分`;
+    if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}時間`;
+    return `${(minutes / (60 * 24)).toFixed(1)}日`;
+  }
+
+  const GROUPS = [
+    { id: "decision", label: "判断待ち", match: (c) => isDecision(c) },
+    { id: "work", label: "進行中", match: (c) => !isDecision(c) },
+  ];
+
+  function groupCards(cards) {
+    if (state.tab !== "active") return [{ id: "closed", label: null, cards }];
+    return GROUPS.map((g) => ({ ...g, cards: cards.filter(g.match) })).filter((g) => g.cards.length > 0);
   }
 
   function renderBadges(card) {
     const badges = [];
+    if (!isDecision(card) && card.state === "open") {
+      badges.push(`<span class="badge ${card.owner === "external" ? "badge-warning" : "badge-info"}">${escapeHtml(ownerLabel(card))}</span>`);
+    }
     if (card.state === "failed") {
       badges.push(`<span class="badge badge-danger">返送失敗</span>`);
     } else if (card.state === "decided") {
@@ -134,7 +165,7 @@
     } else if (card.state === "delivered") {
       badges.push(`<span class="badge badge-info">返送済み</span>`);
     } else if (card.state === "withdrawn") {
-      badges.push(`<span class="badge badge-neutral">取り下げ</span>`);
+      badges.push(`<span class="badge badge-neutral">${escapeHtml(stateLabel(card))}</span>`);
     }
 
     if (card.priority === "high" && card.state === "open") {
@@ -175,45 +206,55 @@
       els.cardList.innerHTML = "";
       els.listEmpty.hidden = false;
       els.listEmpty.querySelector(".empty-title").textContent =
-        state.tab === "active" ? "私のボールは空です" : "履歴はまだありません";
+        state.tab === "active" ? "私のボールは空です" : "閉じたカードはまだありません";
       els.listEmpty.querySelector(".empty-desc").textContent =
         state.tab === "active"
-          ? "判断が必要な案件が登録されると、ここに並びます。"
-          : "返送済み・取り下げ済みのカードがここに表示されます。";
+          ? "判断待ちと進行中の案件が登録されると、ここに並びます。"
+          : "返送済み・取り下げ済み・完了したカードがここに表示されます。";
       return;
     }
 
     els.listEmpty.hidden = true;
-    const html = state.cards
-      .map((card) => {
-        const isSelected = card.key === state.selectedKey;
-        const classes = ["card-item"];
-        if (isSelected) classes.push("is-selected");
-        if (card.state === "failed") classes.push("is-failed");
-
-        const summary =
-          card.state === "failed"
-            ? `失敗: ${card.last_error || "返送に失敗しました"}`
-            : card.state === "decided"
-              ? `判断済み: ${card.decision_label || ""}`
-              : `推奨: ${card.recommendation}`;
-
-        return `
-          <button type="button" class="${classes.join(" ")}" role="option"
-            aria-selected="${isSelected ? "true" : "false"}"
-            data-key="${escapeHtml(card.key)}">
-            <div class="card-item-meta">
-              <span class="card-item-project">${escapeHtml(card.project)}</span>
-              <span class="card-item-badges">${renderBadges(card)}</span>
-            </div>
-            <div class="card-item-title">${escapeHtml(card.title)}</div>
-            <div class="card-item-rec">${escapeHtml(summary)}</div>
-          </button>
-        `;
+    const html = groupCards(state.cards)
+      .map((group) => {
+        const heading = group.label
+          ? `<div class="list-group-heading" role="presentation">${escapeHtml(group.label)}<span class="list-group-count">${group.cards.length}</span></div>`
+          : "";
+        return heading + group.cards.map(renderCardItem).join("");
       })
       .join("");
 
     els.cardList.innerHTML = html;
+  }
+
+  function cardSummary(card) {
+    if (card.state === "failed") return `失敗: ${card.last_error || "返送に失敗しました"}`;
+    if (card.state === "decided") return `判断済み: ${card.decision_label || ""}`;
+    if (card.next_action) return `次: ${card.next_action}`;
+    return `推奨: ${card.recommendation}`;
+  }
+
+  function renderCardItem(card) {
+    const isSelected = card.key === state.selectedKey;
+    const classes = ["card-item"];
+    if (isSelected) classes.push("is-selected");
+    if (card.state === "failed") classes.push("is-failed");
+    const elapsed = card.last_activity_at
+      ? `<span class="card-item-elapsed">${escapeHtml(formatElapsed(card.last_activity_at))}</span>`
+      : "";
+
+    return `
+      <button type="button" class="${classes.join(" ")}" role="option"
+        aria-selected="${isSelected ? "true" : "false"}"
+        data-key="${escapeHtml(card.key)}">
+        <div class="card-item-meta">
+          <span class="card-item-project">${escapeHtml(card.project)}</span>
+          <span class="card-item-badges">${renderBadges(card)}${elapsed}</span>
+        </div>
+        <div class="card-item-title">${escapeHtml(card.title)}</div>
+        <div class="card-item-rec">${escapeHtml(cardSummary(card))}</div>
+      </button>
+    `;
   }
 
   function renderSubIssue(sub) {
@@ -349,6 +390,8 @@
           </div>
         </section>
       `;
+    } else if (card.state === "open" && !isDecision(card)) {
+      stateSectionHtml = "";
     } else if (card.state === "open") {
       const optionsHtml = card.options
         .map((opt, idx) => {
@@ -394,11 +437,13 @@
     } else {
       stateSectionHtml = `
         <section class="surface-section">
-          <h3 class="section-label">処理結果（${escapeHtml(stateLabel(card.state))}）</h3>
+          <h3 class="section-label">処理結果（${escapeHtml(stateLabel(card))}）</h3>
           <p class="section-body">${
             card.decision_label
               ? `選択: ${escapeHtml(card.decision_label)}${card.decision_note ? `\n補足: ${escapeHtml(card.decision_note)}` : ""}`
-              : "このカードは取り下げられました。"
+              : isDecision(card)
+                ? "このカードは取り下げられました。"
+                : "この作業は完了しました。"
           }</p>
         </section>
       `;
@@ -420,20 +465,33 @@
 
       ${card.state === "failed" ? stateSectionHtml : ""}
 
+      ${
+        card.next_action
+          ? `<section class="info-section">
+        <h3 class="section-label">次の一手${isDecision(card) ? "" : `（${escapeHtml(ownerLabel(card))}）`}</h3>
+        <p class="section-body">${linkify(card.next_action)}</p>
+      </section>`
+          : ""
+      }
+
       <section class="surface-section">
         <h3 class="section-label">何の話か</h3>
         <p class="section-body">${linkify(card.context)}</p>
       </section>
 
-      <section class="info-section">
-        <h3 class="section-label">結論（推奨）</h3>
+      <section class="${isDecision(card) ? "info-section" : "surface-section"}">
+        <h3 class="section-label">${isDecision(card) ? "結論（推奨）" : "方針"}</h3>
         <p class="section-body">${linkify(card.recommendation)}</p>
       </section>
 
-      <section class="surface-section">
+      ${
+        issuesHtml
+          ? `<section class="surface-section">
         <h3 class="section-label">論点・サブ論点</h3>
         <ol class="issue-list">${issuesHtml}</ol>
-      </section>
+      </section>`
+          : ""
+      }
 
       ${outboundHtml}
       ${sourcesHtml}
@@ -625,7 +683,7 @@
       const prevIdx = options.advanceAfterKey
         ? state.cards.findIndex((c) => c.key === options.advanceAfterKey)
         : -1;
-      state.cards = data.cards || [];
+      state.cards = groupCards(data.cards || []).flatMap((g) => g.cards);
 
       if (options.advanceAfterKey) {
         const nextOpen = state.cards.find((c) => c.state === "open" && c.key !== options.advanceAfterKey);
@@ -745,7 +803,7 @@
       } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         const card = getSelectedCard();
-        if (card && card.state === "open") {
+        if (card && card.state === "open" && isDecision(card)) {
           handleDecideRequest(card);
         }
       }
@@ -772,7 +830,7 @@
       }
     } else if (e.key === "Enter") {
       const card = getSelectedCard();
-      if (card && card.state === "open") {
+      if (card && card.state === "open" && isDecision(card)) {
         e.preventDefault();
         handleDecideRequest(card);
       } else if (card && card.state === "failed") {
