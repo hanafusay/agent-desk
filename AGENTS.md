@@ -1,16 +1,21 @@
-# decision-inbox development
+# decision-inbox の開発
 
-Read README.md first. Cards follow its "Writing good cards" section.
+最初に README.md を読む。
+カードは README.md の「よいカードの書き方」に従って書く。
 
-The server listens on the loopback address only. Do not add an option to bind elsewhere.
-Keep the card fields, the API field names and the reply text stable, because running agents depend on them.
-Rename a SQLite column only together with a migration that existing databases go through on startup.
-The columns `t3_delivered` and `notion_sync_status` keep their original names so that existing databases open unchanged. The API exposes them as `reply_delivered` and `issue_sync_status`.
+サーバーはループバックアドレスだけで待ち受ける。
+他のアドレスで bind するオプションを追加しない。
+動いているエージェントが依存しているため、カードのフィールド、API のフィールド名、返信の本文は変えない。
+SQLite のカラム名を変えるときは、既存のデータベースに起動時に適用するマイグレーションを同時に入れる。
+カラム `t3_delivered` と `notion_sync_status` は、既存のデータベースをそのまま開けるように元の名前のままにしている。
+API ではこの2つをそれぞれ `reply_delivered` と `issue_sync_status` として返す。
 
-Keep anything specific to one user out of this repository: paths, tokens, ticket systems and wrappers.
-Pass them in through environment variables or the issue hook.
-Tests and examples use fictional projects, people and IDs.
+特定の利用者に固有のもの（パス、トークン、チケット管理システム、ラッパー）は、このリポジトリに入れない。
+環境変数か issue hook で渡す。
+テストと例には、架空のプロジェクト、人物、ID を使う。
 
-Run the unit tests after every change. Tests inject the reply sender and the issue updater, so they never reach a real thread.
-Check UI changes on the real page at desktop width and at 390px.
-On phones, re-rendering the detail pane while someone types a note removes the textarea and closes the keyboard. The detail pane is rebuilt only when the selected card or its content changes.
+変更のたびにユニットテストを実行する。
+テストは返信の送信処理とチケットの更新処理を差し替えるので、実際のスレッドには送らない。
+UI を変えたら、実際のページをデスクトップの幅と 390px の幅で確認する。
+スマホでは、メモの入力中に詳細ペインを描画し直すと textarea が消え、キーボードが閉じる。
+そのため、詳細ペインは選択中のカードかその内容が変わったときだけ作り直す。

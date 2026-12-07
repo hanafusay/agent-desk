@@ -1,67 +1,72 @@
 # decision-inbox
 
-A local web app that collects the decisions your AI agents need from you in one queue.
-Agents register a card over HTTP. You pick an option on your PC or phone.
-Five seconds later the decision goes back to the agent that asked.
+AI エージェントが人に求める判断を、1つのキューに集めるローカルの Web アプリです。
+エージェントは HTTP でカードを登録し、人は PC かスマホで選択肢を選びます。
+選んでから5秒後に、判断を依頼元のエージェントへ返します。
 
-The app uses only the Python standard library and stores cards in SQLite.
-It listens on the loopback address only.
-The UI is in Japanese.
+Python の標準ライブラリだけで動き、カードは SQLite に保存します。
+待ち受けるのはループバックアドレスだけです。
+UI は日本語です。
 
-## Why
+## 作った理由
 
-When several agents work in parallel, each one stops and asks in its own chat.
-Questions get buried, and you answer the same kind of question in different places.
-decision-inbox gives every agent the same card format and gives you one list to work through.
+複数のエージェントを並行で動かすと、各エージェントがそれぞれのチャットで止まって質問してきます。
+質問が埋もれ、同じ種類の質問に別々の場所で答えることになります。
+decision-inbox では、どのエージェントも同じ形式のカードで質問し、人は1つの一覧から順に判断できます。
 
-## Run
+## 起動
 
-Python 3.10 or later is required. There are no dependencies to install.
+Python 3.10 以降が必要です。
+インストールが必要な依存パッケージはありません。
 
 ```sh
 python3 serve.py
 ```
 
-Open http://127.0.0.1:18780/.
-Binding to anything other than `127.0.0.1`, `localhost` or `::1` is refused at startup.
+http://127.0.0.1:18780/ を開きます。
+`127.0.0.1`、`localhost`、`::1` 以外のアドレスを bind しようとすると、起動時にエラーで止まります。
 
-To use the queue from your phone, publish the port inside your private network instead of binding to another address.
-With Tailscale, for example:
+スマホから使うときは、別のアドレスで bind せずに、プライベートネットワーク内にポートを公開します。
+Tailscale なら次のとおりです。
 
 ```sh
 tailscale serve --bg --https=18780 http://127.0.0.1:18780
 ```
 
-Add the host name you open it with to `DECISION_INBOX_ALLOWED_HOSTS`, without scheme or port, for example `my-mac.example.ts.net`.
-The startup log lists the accepted host names.
+開くときのホスト名を、スキームとポートを除いて `DECISION_INBOX_ALLOWED_HOSTS` に追加します（例: `my-mac.example.ts.net`）。
+受け付けるホスト名は起動時のログに出ます。
 
-| Environment variable | Default | Meaning |
+| 環境変数 | デフォルト | 意味 |
 |---|---|---|
-| `HOST` | `127.0.0.1` | Bind address (loopback only) |
-| `PORT` | `18780` | Bind port |
-| `DECISION_INBOX_DB` | `~/.local/state/decision-inbox/decision_inbox.sqlite3` | SQLite file |
-| `DECISION_INBOX_GRACE_SECONDS` | `5.0` | Undo window before a decision is sent |
-| `DECISION_INBOX_DELIVERY_MODE` | `live` | `live` sends replies. `dry-run` (or `mock`) skips `t3` and `tmux` replies and the issue hook. `file` replies are still written |
-| `DECISION_INBOX_ALLOWED_HOSTS` | unset | Comma-separated host names accepted in addition to the loopback names |
-| `DECISION_INBOX_ISSUE_HOOK` | unset | Command to run after a reply for cards that carry `issue_id` |
-| `DECISION_INBOX_ISSUE_LABEL` | `Issue` | Name shown in the UI for the linked issue |
-| `T3_BIN` | `t3` | `t3` CLI used for `reply_to.kind = "t3"` |
-| `DECISION_INBOX_QUIET` | unset | `1` turns off request logs |
+| `HOST` | `127.0.0.1` | bind するアドレス（ループバックのみ） |
+| `PORT` | `18780` | bind するポート |
+| `DECISION_INBOX_DB` | `~/.local/state/decision-inbox/decision_inbox.sqlite3` | SQLite ファイル |
+| `DECISION_INBOX_GRACE_SECONDS` | `5.0` | 判断を送るまでの、取り消しできる時間（秒） |
+| `DECISION_INBOX_DELIVERY_MODE` | `live` | `live` は返信を送る。`dry-run`（または `mock`）は `t3` と `tmux` の返信と issue hook を実行しない。`file` の返信は書き込む |
+| `DECISION_INBOX_ALLOWED_HOSTS` | 未設定 | ループバックの名前に加えて受け付けるホスト名（カンマ区切り） |
+| `DECISION_INBOX_ISSUE_HOOK` | 未設定 | `issue_id` を持つカードについて、返信の後に実行するコマンド |
+| `DECISION_INBOX_ISSUE_LABEL` | `Issue` | 紐づくチケットを UI で表示するときの名前 |
+| `T3_BIN` | `t3` | `reply_to.kind = "t3"` で使う `t3` CLI |
+| `DECISION_INBOX_QUIET` | 未設定 | `1` にするとリクエストログを出さない |
 
-Keep your own settings outside this repository, for example in the environment of the service manager that starts `serve.py`.
+自分用の設定はこのリポジトリに置かず、`serve.py` を起動するサービスマネージャーの環境変数などで渡します。
 
-## Security
+## セキュリティ
 
-There is no authentication. Anyone who can reach the port can read every card and decide on it.
-If you publish the port inside a private network, everyone on that network gets the same access.
-Requests whose `Host` header is not a loopback name or a name in `DECISION_INBOX_ALLOWED_HOSTS` are refused, which blocks DNS rebinding.
-Writes that carry an `Origin` header are accepted only when the origin matches the `Host` header, so pages served by other sites or other ports cannot decide on cards.
-Requests without an `Origin` header, such as those from `curl` or the CLI, are accepted.
-Links whose scheme can run script (`javascript:`, `data:`, `vbscript:`) are shown as text.
-A `file` reply writes to whatever path the registering agent names.
-Run it only on a machine and network where you trust every user and every agent.
+認証はありません。
+ポートに到達できる人は誰でも、すべてのカードを読み、判断できます。
+プライベートネットワーク内にポートを公開した場合、そのネットワークにいる全員が同じ権限を持ちます。
 
-## Register a card
+`Host` ヘッダーがループバックの名前でも `DECISION_INBOX_ALLOWED_HOSTS` の名前でもないリクエストは拒否し、DNS rebinding を防ぎます。
+書き込みのリクエストに `Origin` ヘッダーがある場合は、origin が `Host` ヘッダーと一致するときだけ受け付けます。
+そのため、他のサイトや別のポートから配信したページはカードを判断できません。
+`curl` や CLI など、`Origin` ヘッダーのないリクエストは受け付けます。
+スクリプトを実行できるスキーム（`javascript:`、`data:`、`vbscript:`）のリンクは、テキストとして表示します。
+
+`file` の返信は、カードを登録したエージェントが指定したパスにそのまま書き込みます。
+すべての利用者とすべてのエージェントを信頼できるマシンとネットワークでだけ動かしてください。
+
+## カードの登録
 
 ```sh
 curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
@@ -93,38 +98,41 @@ curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
 }
 ```
 
-| Field | Required | Meaning |
+| フィールド | 必須 | 意味 |
 |---|---|---|
-| `project` | yes | Product or project name |
-| `context` | yes | What this is about, in words the decider knows |
-| `recommendation` | yes | The agent's conclusion and the reason |
-| `issues[]` | yes | The question, with an optional `recommendation`, `sub_issues[]` and `options[]` |
-| `options[]` | yes | `{id, label, effect}`. `effect` says what the agent does after this choice |
-| `reply_to` | yes | Where the decision goes. See below |
-| `created_by` | yes | Name of the agent that registered the card |
-| `title` | no | Defaults to the first sentence of `context` |
-| `deadline` | no | `YYYY-MM-DD` |
-| `priority` | no | `high` or `normal` |
-| `sources[]` | no | URL strings or `{label, url}` |
-| `outbound[]` | no | `{channel, to, body}` for anything that will be sent to a third party. The decider must confirm the full text |
-| `issue_id`, `issue_url` | no | A linked ticket. `issue_url` is shown as a link, and `issue_id` is passed to the issue hook |
+| `project` | はい | プロダクト名またはプロジェクト名 |
+| `context` | はい | 何についての判断か。判断する人が知っている言葉で書く |
+| `recommendation` | はい | エージェントの結論と理由 |
+| `issues[]` | はい | 問い。任意で `recommendation`、`sub_issues[]`、`options[]` を付ける |
+| `options[]` | はい | `{id, label, effect}`。`effect` には、その選択肢が選ばれた後にエージェントが何をするかを書く |
+| `reply_to` | はい | 判断の送り先。後述 |
+| `created_by` | はい | カードを登録したエージェントの名前 |
+| `title` | いいえ | 省略すると `context` の最初の1文になる |
+| `deadline` | いいえ | `YYYY-MM-DD` |
+| `priority` | いいえ | `high` または `normal` |
+| `sources[]` | いいえ | URL の文字列、または `{label, url}` |
+| `outbound[]` | いいえ | 第三者に送るものを `{channel, to, body}` で書く。判断する人が全文を確認する必要がある |
+| `issue_id`, `issue_url` | いいえ | 紐づくチケット。`issue_url` はリンクとして表示し、`issue_id` は issue hook に渡す |
 
-Every card also gets a last option, `__other__`, which requires a note.
-A `PUT` with the same key replaces the card and reopens it, unless a decision on the card is waiting to be sent.
+どのカードにも最後の選択肢として `__other__` が付きます。
+`__other__` を選ぶときはメモの入力が必須です。
+同じキーで `PUT` すると、カードを置き換えて未判断の状態に戻します。
+ただし、そのカードに送信待ちの判断がある場合は置き換えません。
 
-## Writing good cards
+## よいカードの書き方
 
-- Ask for one decision per card. When there are two questions, register two cards so each can be answered on its own.
-- Put the recommendation first and say why. The decider should be able to answer from the card alone.
-- Give every option an `effect` that says what will happen next.
-- Link materials with URLs the decider can open on a phone. A local file path cannot be opened from another device.
-- Put anything that will be sent to another person in `outbound`, with the recipient and the full text.
-- Only ask for decisions that belong to the person. Choices the agent can make and undo by itself do not belong in the queue.
-- Use a stable key per decision so that an update replaces the card instead of adding a duplicate.
+- 1枚のカードで聞く判断は1つにする。問いが2つあるときは、それぞれ単独で答えられるように2枚に分けて登録する。
+- 推奨案を先に書き、理由を添える。判断する人がカードだけを読んで答えられるようにする。
+- すべての選択肢に `effect` を付け、次に何が起きるかを書く。
+- 資料は、判断する人がスマホで開ける URL でリンクする。ローカルのファイルパスは別の端末から開けない。
+- 他の人に送るものは宛先と全文を付けて `outbound` に入れる。
+- 判断する人本人が決めるべきことだけを聞く。エージェントが自分で決めて取り消せる選択は、キューに入れない。
+- 判断ごとに変わらないキーを使い、更新したときにカードが重複せず置き換わるようにする。
 
-## Replies
+## 返信
 
-A decision is sent when the undo window ends. The reply text is:
+取り消しできる時間が過ぎると、判断を送ります。
+返信の本文は次のとおりです。
 
 ```text
 [decision-inbox] key=release-date
@@ -133,44 +141,46 @@ A decision is sent when the undo window ends. The reply text is:
 承認文案ハッシュ: <sha256 of outbound, when present>
 ```
 
-| `reply_to.kind` | Fields | Delivery |
+| `reply_to.kind` | フィールド | 送り方 |
 |---|---|---|
-| `t3` | `thread_id` | `t3 thread send <thread_id> -` with the reply on stdin |
-| `file` | `path` | Writes the decision as JSON to `path` |
-| `tmux` | `target` | Accepted, but live delivery is not implemented yet. In `live` mode the card fails with an error |
+| `t3` | `thread_id` | 返信を stdin に渡して `t3 thread send <thread_id> -` を実行する |
+| `file` | `path` | 判断を JSON で `path` に書き込む |
+| `tmux` | `target` | 登録は受け付けるが、`live` での送信はまだ実装していない。`live` モードではカードがエラーで失敗する |
 
-A failed reply leaves the card in `failed` with the error. Retry it from the UI or the CLI.
+返信に失敗したカードはエラーの内容とともに `failed` の状態になります。
+UI か CLI から再送してください。
 
 ### Issue hook
 
-Set `DECISION_INBOX_ISSUE_HOOK` to an executable to update a linked ticket after the reply is sent.
-The hook runs as `<hook> <issue_id>` only for cards that carry `issue_id`.
-A non-zero exit marks the card `failed`. A retry then reruns only the hook, so the agent does not get the reply twice.
-Without a hook, the linked ticket is shown in the UI and left as it is.
-`GET /api/health` reports `issue_hook: true` when a hook is set, and the startup log prints its path.
+`DECISION_INBOX_ISSUE_HOOK` に実行ファイルを設定すると、返信を送った後に紐づくチケットを更新できます。
+hook は `issue_id` を持つカードについてだけ、`<hook> <issue_id>` の形で実行します。
+終了コードが0以外のとき、カードは `failed` になります。
+再送すると hook だけを再実行するので、エージェントが同じ返信を2回受け取ることはありません。
+hook を設定しない場合、紐づくチケットは UI に表示するだけで、変更しません。
+hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、起動時のログに hook のパスが出ます。
 
-## API and CLI
+## API と CLI
 
-| Action | HTTP | CLI |
+| 操作 | HTTP | CLI |
 |---|---|---|
-| Create or replace | `PUT /api/cards/{key}` | `bin/decision-inbox put card.json --key <key>` |
-| List | `GET /api/cards?state=open,decided,failed` | `bin/decision-inbox ls` |
-| Show | `GET /api/cards/{key}` | `bin/decision-inbox show <key>` |
-| Decide | `POST /api/cards/{key}/decide` | (from the UI) |
-| Undo within the window | `POST /api/cards/{key}/undo` | |
-| Retry a failed reply | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
-| Withdraw | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
-| Delete | `DELETE /api/cards/{key}` | |
-| Health | `GET /api/health` | |
+| 作成・置き換え | `PUT /api/cards/{key}` | `bin/decision-inbox put card.json --key <key>` |
+| 一覧 | `GET /api/cards?state=open,decided,failed` | `bin/decision-inbox ls` |
+| 詳細 | `GET /api/cards/{key}` | `bin/decision-inbox show <key>` |
+| 判断 | `POST /api/cards/{key}/decide` | （UI から行う） |
+| 取り消し（取り消しできる時間内） | `POST /api/cards/{key}/undo` | |
+| 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
+| 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
+| 削除 | `DELETE /api/cards/{key}` | |
+| ヘルスチェック | `GET /api/health` | |
 
-The CLI reads `DECISION_INBOX_URL` or `--url` for the server address.
+CLI はサーバーのアドレスを `DECISION_INBOX_URL` または `--url` から読みます。
 
-## Tests
+## テスト
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-## License
+## ライセンス
 
 MIT
