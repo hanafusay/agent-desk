@@ -49,8 +49,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
             raise ValueError(f"セキュリティ制約により 127.0.0.1 のみ待ち受け可能です（指定: {host}）")
         self.store = store
         self.delivery = delivery
-        self.extra_allowed_hosts = {h.strip().lower() for h in allowed_hosts if h.strip()}
-        self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *self.extra_allowed_hosts}
+        self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
         super().__init__(server_address, RequestHandler)
 
 
@@ -59,16 +58,14 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _reject_untrusted(self, *, check_origin: bool) -> bool:
         host_header = self.headers.get("Host", "")
-        trusted = urllib.parse.urlsplit(f"//{host_header}").hostname in self.server.allowed_hosts
+        if urllib.parse.urlsplit(f"//{host_header}").hostname not in self.server.allowed_hosts:
+            self._send_json(403, {"error": "forbidden_host", "host": host_header})
+            return True
         origin = self.headers.get("Origin")
-        if trusted and check_origin and origin is not None:
-            parsed_origin = urllib.parse.urlsplit(origin)
-            trusted = parsed_origin.netloc.lower() == host_header.lower() or (
-                parsed_origin.hostname in self.server.extra_allowed_hosts
-            )
-        if not trusted:
-            self._send_json(403, {"error": "forbidden_host"})
-        return not trusted
+        if check_origin and origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != host_header.lower():
+            self._send_json(403, {"error": "forbidden_origin", "origin": origin})
+            return True
+        return False
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if os.environ.get("DECISION_INBOX_QUIET") == "1":
@@ -289,7 +286,7 @@ def main() -> int:
 
     sys.stderr.write(
         f"[decision-inbox] listening on http://{host}:{port} db={server.store.db_path} mode={server.delivery.delivery_mode}"
-        f" issue_hook={server.delivery.issue_hook or 'none'}\n"
+        f" issue_hook={server.delivery.issue_hook or 'none'} allowed_hosts={','.join(sorted(server.allowed_hosts))}\n"
     )
     try:
         server.serve_forever()
