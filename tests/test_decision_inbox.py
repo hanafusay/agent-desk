@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import tempfile
@@ -116,6 +117,43 @@ class DecisionInboxTest(unittest.TestCase):
     def test_rejects_non_loopback_bind(self) -> None:
         with self.assertRaises(ValueError):
             DecisionInboxServer(("0.0.0.0", 0), self.store, self.delivery)
+
+    def raw_request(self, method: str, path: str, headers: dict[str, str], body: bytes | None = None) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            return conn.getresponse().status
+        finally:
+            conn.close()
+
+    def test_rejects_foreign_host_header(self) -> None:
+        self.assertEqual(self.raw_request("GET", "/api/cards", {"Host": "attacker.example"}), 403)
+        self.assertEqual(self.raw_request("GET", "/api/cards", {"Host": f"localhost:{self.port}"}), 200)
+
+    def test_rejects_cross_origin_writes(self) -> None:
+        key = urllib.parse.quote("t3:mock:origin", safe="")
+        self.request("PUT", f"/api/cards/{key}", sample_card())
+        headers = {"Host": f"127.0.0.1:{self.port}", "Content-Type": "text/plain"}
+        status = self.raw_request(
+            "POST", f"/api/cards/{key}/withdraw", {**headers, "Origin": "https://attacker.example"}, b"{}"
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(self.store.get_card("t3:mock:origin")["state"], "open")
+        same_origin = {**headers, "Origin": f"http://127.0.0.1:{self.port}"}
+        self.assertEqual(self.raw_request("POST", f"/api/cards/{key}/withdraw", same_origin, b"{}"), 200)
+
+    def test_extra_allowed_host_is_accepted(self) -> None:
+        server = DecisionInboxServer(("127.0.0.1", 0), self.store, self.delivery, allowed_hosts=("Inbox.Example.TS.net",))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            conn.request("GET", "/api/health", headers={"Host": "inbox.example.ts.net:443"})
+            self.assertEqual(conn.getresponse().status, 200)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_put_validation_rejects_missing_required_fields(self) -> None:
         key = urllib.parse.quote("t3:mock:missing", safe="")

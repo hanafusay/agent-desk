@@ -75,6 +75,11 @@
       .join("");
   }
 
+  function isSafeHref(url) {
+    const scheme = String(url ?? "").replace(/[\s\u0000-\u001f]/g, "").toLowerCase().split(":")[0];
+    return !["javascript", "data", "vbscript"].includes(scheme);
+  }
+
   function isMobile() {
     return window.matchMedia("(max-width: 859px)").matches;
   }
@@ -272,7 +277,7 @@
           ? `File: ${card.reply_to.path}`
           : `tmux: ${card.reply_to.target}`;
 
-    const issueLinkHtml = card.issue_url
+    const issueLinkHtml = card.issue_url && isSafeHref(card.issue_url)
       ? `<a href="${escapeHtml(card.issue_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(state.issueLabel)} を開く</a>`
       : card.issue_id
         ? `<span>${escapeHtml(state.issueLabel)}: ${escapeHtml(card.issue_id)}</span>`
@@ -323,7 +328,9 @@
               ${card.sources
                 .map(
                   (src) =>
-                    `<li><a href="${escapeHtml(src.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(src.label || src.url)}</a></li>`
+                    isSafeHref(src.url)
+                      ? `<li><a href="${escapeHtml(src.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(src.label || src.url)}</a></li>`
+                      : `<li>${escapeHtml(src.label || src.url)}</li>`
                 )
                 .join("")}
             </ul>

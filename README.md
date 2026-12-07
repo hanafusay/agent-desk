@@ -32,6 +32,8 @@ With Tailscale, for example:
 tailscale serve --bg --https=18780 http://127.0.0.1:18780
 ```
 
+Add the name you open it with to `DECISION_INBOX_ALLOWED_HOSTS`, for example `my-mac.example.ts.net`.
+
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `HOST` | `127.0.0.1` | Bind address (loopback only) |
@@ -39,6 +41,7 @@ tailscale serve --bg --https=18780 http://127.0.0.1:18780
 | `DECISION_INBOX_DB` | `~/.local/state/decision-inbox/decision_inbox.sqlite3` | SQLite file |
 | `DECISION_INBOX_GRACE_SECONDS` | `5.0` | Undo window before a decision is sent |
 | `DECISION_INBOX_DELIVERY_MODE` | `live` | `live` sends replies. `dry-run` (or `mock`) skips `t3` and `tmux` replies and the issue hook. `file` replies are still written |
+| `DECISION_INBOX_ALLOWED_HOSTS` | unset | Comma-separated host names accepted in addition to the loopback names |
 | `DECISION_INBOX_ISSUE_HOOK` | unset | Command to run after a reply for cards that carry `issue_id` |
 | `DECISION_INBOX_ISSUE_LABEL` | `Issue` | Name shown in the UI for the linked issue |
 | `T3_BIN` | `t3` | `t3` CLI used for `reply_to.kind = "t3"` |
@@ -50,7 +53,9 @@ Keep your own settings outside this repository, for example in the environment o
 
 There is no authentication. Anyone who can reach the port can read every card and decide on it.
 If you publish the port inside a private network, everyone on that network gets the same access.
-Requests are not checked for their origin, so a web page open in a browser on the same machine can also send requests to the port.
+Requests whose `Host` header is not a loopback name or a name in `DECISION_INBOX_ALLOWED_HOSTS` are refused, which blocks DNS rebinding.
+Writes that carry an `Origin` header from another host are refused, so other web pages cannot decide on cards.
+Links whose scheme can run script (`javascript:`, `data:`, `vbscript:`) are shown as text.
 A `file` reply writes to whatever path the registering agent names.
 Run it only on a machine and network where you trust every user and every agent.
 

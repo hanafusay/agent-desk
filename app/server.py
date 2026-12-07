@@ -42,17 +42,29 @@ class DecisionInboxServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         store: CardStore,
         delivery: DeliveryService,
+        allowed_hosts: tuple[str, ...] = (),
     ) -> None:
         host, _ = server_address
         if host not in ALLOWED_LOOPBACK_HOSTS:
             raise ValueError(f"セキュリティ制約により 127.0.0.1 のみ待ち受け可能です（指定: {host}）")
         self.store = store
         self.delivery = delivery
+        self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
         super().__init__(server_address, RequestHandler)
 
 
 class RequestHandler(BaseHTTPRequestHandler):
     server: DecisionInboxServer
+
+    def _reject_untrusted(self, *, check_origin: bool) -> bool:
+        host = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        origin = self.headers.get("Origin")
+        trusted = host in self.server.allowed_hosts and (
+            not check_origin or origin is None or urllib.parse.urlsplit(origin).hostname in self.server.allowed_hosts
+        )
+        if not trusted:
+            self._send_json(403, {"error": "forbidden_host"})
+        return not trusted
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if os.environ.get("DECISION_INBOX_QUIET") == "1":
@@ -104,6 +116,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise ValidationError([f"JSON の解析に失敗しました: {exc}"]) from exc
 
     def do_GET(self) -> None:
+        if self._reject_untrusted(check_origin=False):
+            return
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
 
@@ -155,6 +169,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found"})
 
     def do_PUT(self) -> None:
+        if self._reject_untrusted(check_origin=True):
+            return
         parsed = urllib.parse.urlsplit(self.path)
         key, action = _extract_card_key(parsed.path)
         if not key or action is not None:
@@ -170,6 +186,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(409, {"error": "conflict", "message": str(exc)})
 
     def do_POST(self) -> None:
+        if self._reject_untrusted(check_origin=True):
+            return
         parsed = urllib.parse.urlsplit(self.path)
         key, action = _extract_card_key(parsed.path)
         if not key or not action:
@@ -224,6 +242,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(409, {"error": "conflict", "message": str(exc)})
 
     def do_DELETE(self) -> None:
+        if self._reject_untrusted(check_origin=True):
+            return
         parsed = urllib.parse.urlsplit(self.path)
         key, action = _extract_card_key(parsed.path)
         if not key or action is not None:
@@ -247,7 +267,8 @@ def create_server(
     store = CardStore(db_path=db_path)
     delivery = DeliveryService(store, grace_seconds=grace_seconds, delivery_mode=delivery_mode)
     delivery.recover_pending()
-    return DecisionInboxServer((host, port), store, delivery)
+    allowed_hosts = tuple(os.environ.get("DECISION_INBOX_ALLOWED_HOSTS", "").split(","))
+    return DecisionInboxServer((host, port), store, delivery, allowed_hosts=allowed_hosts)
 
 
 def main() -> int:
