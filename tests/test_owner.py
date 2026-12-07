@@ -99,6 +99,17 @@ class OwnerTest(unittest.TestCase):
         handed, _ = self.store.upsert_card("work", work_card(next_action="本実行する", owner="external", waiting_on="架空商事"))
         self.assertGreater(handed["last_activity_at"], moved["last_activity_at"])
 
+    def test_changing_who_we_wait_on_moves_last_activity(self) -> None:
+        first, _ = self.store.upsert_card("work", work_card(owner="external", waiting_on="架空商事"))
+        time.sleep(0.01)
+        moved, _ = self.store.upsert_card("work", work_card(owner="external", waiting_on="架空工業"))
+        self.assertGreater(moved["last_activity_at"], first["last_activity_at"])
+
+    def test_list_puts_decisions_before_work(self) -> None:
+        self.store.upsert_card("work", work_card(priority="high"))
+        self.store.upsert_card("decision", decision_card())
+        self.assertEqual([c["key"] for c in self.store.list_cards(["open"])], ["decision", "work"])
+
     def test_state_changes_move_last_activity(self) -> None:
         created, _ = self.store.upsert_card("work", work_card())
         time.sleep(0.01)

@@ -113,27 +113,52 @@
     return deadline;
   }
 
+  const DECISION_KIND = {
+    decidable: true,
+    group: "判断待ち",
+    ownerBadge: null,
+    recLabel: "結論（推奨）",
+    recClass: "info-section",
+    withdrawnLabel: "取り下げ",
+    withdrawnText: "このカードは取り下げられました。",
+  };
+  const WORK_KIND = {
+    decidable: false,
+    group: "進行中",
+    recLabel: "方針",
+    recClass: "surface-section",
+    withdrawnLabel: "完了",
+    withdrawnText: "この作業は完了しました。",
+  };
+  const KINDS = {
+    human: DECISION_KIND,
+    agent: { ...WORK_KIND, ownerBadge: { className: "badge-info", label: () => "エージェント作業中" } },
+    external: { ...WORK_KIND, ownerBadge: { className: "badge-warning", label: (card) => `${card.waiting_on}の返事待ち` } },
+  };
+
+  function kindOf(card) {
+    return KINDS[card.owner] || DECISION_KIND;
+  }
+
+  function isDecision(card) {
+    return kindOf(card).decidable;
+  }
+
+  function ownerLabel(card) {
+    const badge = kindOf(card).ownerBadge;
+    return badge ? badge.label(card) : "";
+  }
+
   function stateLabel(card) {
-    if (card.state === "withdrawn" && !isDecision(card)) return "完了";
     const map = {
       open: "判断待ち",
       decided: "返送中",
       delivered: "返送済み",
       failed: "返送失敗",
       snoozed: "保留中",
-      withdrawn: "取り下げ",
+      withdrawn: kindOf(card).withdrawnLabel,
     };
     return map[card.state] || card.state;
-  }
-
-  function isDecision(card) {
-    return (card.owner || "human") === "human";
-  }
-
-  function ownerLabel(card) {
-    if (card.owner === "agent") return "エージェント作業中";
-    if (card.owner === "external") return `${card.waiting_on}の返事待ち`;
-    return "判断待ち";
   }
 
   function formatElapsed(iso) {
@@ -143,20 +168,22 @@
     return `${(minutes / (60 * 24)).toFixed(1)}日`;
   }
 
-  const GROUPS = [
-    { id: "decision", label: "判断待ち", match: (c) => isDecision(c) },
-    { id: "work", label: "進行中", match: (c) => !isDecision(c) },
-  ];
-
   function groupCards(cards) {
-    if (state.tab !== "active") return [{ id: "closed", label: null, cards }];
-    return GROUPS.map((g) => ({ ...g, cards: cards.filter(g.match) })).filter((g) => g.cards.length > 0);
+    if (state.tab !== "active") return [{ label: null, cards }];
+    const groups = [];
+    for (const card of cards) {
+      const label = kindOf(card).group;
+      if (groups.length === 0 || groups[groups.length - 1].label !== label) groups.push({ label, cards: [] });
+      groups[groups.length - 1].cards.push(card);
+    }
+    return groups;
   }
 
   function renderBadges(card) {
     const badges = [];
-    if (!isDecision(card) && card.state === "open") {
-      badges.push(`<span class="badge ${card.owner === "external" ? "badge-warning" : "badge-info"}">${escapeHtml(ownerLabel(card))}</span>`);
+    const ownerBadge = kindOf(card).ownerBadge;
+    if (ownerBadge && card.state === "open") {
+      badges.push(`<span class="badge ${ownerBadge.className}">${escapeHtml(ownerBadge.label(card))}</span>`);
     }
     if (card.state === "failed") {
       badges.push(`<span class="badge badge-danger">返送失敗</span>`);
@@ -199,7 +226,7 @@
 
   function renderList() {
     if (state.tab === "active") {
-      els.activeCountBadge.textContent = String(state.cards.length);
+      els.activeCountBadge.textContent = String(state.cards.filter(isDecision).length);
     }
 
     if (state.cards.length === 0) {
@@ -441,9 +468,7 @@
           <p class="section-body">${
             card.decision_label
               ? `選択: ${escapeHtml(card.decision_label)}${card.decision_note ? `\n補足: ${escapeHtml(card.decision_note)}` : ""}`
-              : isDecision(card)
-                ? "このカードは取り下げられました。"
-                : "この作業は完了しました。"
+              : kindOf(card).withdrawnText
           }</p>
         </section>
       `;
@@ -468,7 +493,7 @@
       ${
         card.next_action
           ? `<section class="info-section">
-        <h3 class="section-label">次の一手${isDecision(card) ? "" : `（${escapeHtml(ownerLabel(card))}）`}</h3>
+        <h3 class="section-label">次の一手${ownerLabel(card) ? `（${escapeHtml(ownerLabel(card))}）` : ""}</h3>
         <p class="section-body">${linkify(card.next_action)}</p>
       </section>`
           : ""
@@ -479,8 +504,8 @@
         <p class="section-body">${linkify(card.context)}</p>
       </section>
 
-      <section class="${isDecision(card) ? "info-section" : "surface-section"}">
-        <h3 class="section-label">${isDecision(card) ? "結論（推奨）" : "方針"}</h3>
+      <section class="${kindOf(card).recClass}">
+        <h3 class="section-label">${kindOf(card).recLabel}</h3>
         <p class="section-body">${linkify(card.recommendation)}</p>
       </section>
 
@@ -683,10 +708,10 @@
       const prevIdx = options.advanceAfterKey
         ? state.cards.findIndex((c) => c.key === options.advanceAfterKey)
         : -1;
-      state.cards = groupCards(data.cards || []).flatMap((g) => g.cards);
+      state.cards = data.cards || [];
 
       if (options.advanceAfterKey) {
-        const nextOpen = state.cards.find((c) => c.state === "open" && c.key !== options.advanceAfterKey);
+        const nextOpen = state.cards.find((c) => c.state === "open" && isDecision(c) && c.key !== options.advanceAfterKey);
         if (nextOpen && !isMobile()) {
           state.selectedKey = nextOpen.key;
         } else if (prevIdx >= 0 && state.cards[prevIdx] && !isMobile()) {

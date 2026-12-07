@@ -416,7 +416,7 @@ class CardStore:
         ts = now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT state, created_at, owner, next_action, last_activity_at FROM cards WHERE key = ?",
+                "SELECT state, created_at, owner, waiting_on, next_action, last_activity_at FROM cards WHERE key = ?",
                 (data["key"],),
             ).fetchone()
             if existing and existing["state"] == "decided":
@@ -428,6 +428,7 @@ class CardStore:
                 and existing["state"] == "open"
                 and existing["owner"] == data["owner"]
                 and existing["next_action"] == data["next_action"]
+                and existing["waiting_on"] == data["waiting_on"]
             )
             last_activity_at = existing["last_activity_at"] if unchanged else ts
             conn.execute(
@@ -534,11 +535,12 @@ class CardStore:
                 rows = conn.execute("SELECT * FROM cards").fetchall()
         cards = [self._row_to_dict(r) for r in rows]
 
-        def sort_key(c: dict[str, Any]) -> tuple[int, int, str, str]:
+        def sort_key(c: dict[str, Any]) -> tuple[int, int, int, str, str]:
+            owner_rank = 0 if c["owner"] == DECISION_OWNER else 1
             state_rank = {"failed": 0, "decided": 1, "open": 2, "snoozed": 3, "delivered": 4, "withdrawn": 5}.get(c["state"], 9)
             prio_rank = 0 if c["priority"] == "high" else 1
             deadline_rank = c["deadline"] or "9999-12-31"
-            return (state_rank, prio_rank, deadline_rank, c["created_at"])
+            return (owner_rank, state_rank, prio_rank, deadline_rank, c["created_at"])
 
         cards.sort(key=sort_key)
         return cards
