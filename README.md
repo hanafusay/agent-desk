@@ -93,23 +93,23 @@ curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
 
 ```json
 {
-  "project": "Example App",
-  "context": "The weekly release is paused until the login bug fix is merged.",
-  "recommendation": "Merge the fix first and resume the release on 2026-12-10.",
+  "project": "サンプルアプリ",
+  "context": "ログインの不具合の修正がマージされるまで、週次リリースを止めている。",
+  "recommendation": "先に修正をマージし、2026-12-10 にリリースを再開する。",
   "issues": [
     {
-      "question": "When should the weekly release resume?",
+      "question": "週次リリースをいつ再開するか？",
       "recommendation": "2026-12-10",
-      "sub_issues": ["The fix is verified by 2026-12-09"]
+      "sub_issues": ["2026-12-09 までに修正を確かめ終える"]
     }
   ],
   "options": [
-    {"id": "approve", "label": "As recommended", "effect": "Merge the fix and resume on 2026-12-10"},
-    {"id": "hold", "label": "Hold", "effect": "Stop and wait for further instructions"}
+    {"id": "approve", "label": "推奨どおり", "effect": "修正をマージし、2026-12-10 に再開する"},
+    {"id": "hold", "label": "保留", "effect": "止めたまま、次の指示を待つ"}
   ],
   "deadline": "2026-12-10",
   "priority": "high",
-  "sources": [{"label": "Bug report", "url": "https://example.com/issues/42"}],
+  "sources": [{"label": "不具合の報告", "url": "https://example.com/issues/42"}],
   "reply_to": {"kind": "t3", "thread_id": "your-thread-id"},
   "created_by": "release-agent"
 }
