@@ -207,6 +207,9 @@ class AgentDeskTest(unittest.TestCase):
             self.assertIsNone(self.hook("other", "pre-tool", {"tool_name": "Edit"}))
         finally:
             db.chmod(0o600)
+        db.unlink()  # DB を消しても、一員のスレッドは止まったまま
+        out = self.hook("front", "pre-tool", {"tool_name": "Read"})
+        self.assertEqual(out["permissionDecision"], "deny")
 
     def test_role_guards(self):
         self.open_desk()

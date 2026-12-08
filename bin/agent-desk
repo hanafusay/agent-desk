@@ -311,13 +311,26 @@ def me(conn):
     if not sess:
         raise SystemExit("このスレッドは agent-desk に登録されていない（T3CODE_THREAD_ID で探した）。")
     sub = sys.argv[1] if len(sys.argv) > 1 else ""
-    row = conn.execute("SELECT rowid FROM bash_calls WHERE thread_id=? AND at>=? AND instr(command, ?)>0 "
+    row = conn.execute("SELECT rowid FROM bash_calls WHERE thread_id=? AND at>=? AND command=? "
                        "ORDER BY at DESC LIMIT 1", (thread_id, time.time() - CALL_TTL_SECONDS, sub)).fetchone()
     if not row:
         raise SystemExit("このスレッドが Bash から agent-desk を呼んだ記録が無い。"
                          "agent-desk は Bash ツールから直接呼ぶ（スクリプトや環境変数の書き換えでは呼べない）。")
     conn.execute("DELETE FROM bash_calls WHERE rowid=?", (row["rowid"],))
     return sess
+
+
+def agent_desk_subcommands(command: str) -> list[str]:
+    """Bash のコマンドの中で agent-desk を呼んでいる箇所の、サブコマンドの一覧。"""
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return []
+    names = {"agent-desk", str(Path(__file__).resolve())}
+    return [tokens[i + 1] for i, t in enumerate(tokens[:-1])
+            if (t in names or t.endswith("/bin/agent-desk")) and tokens[i + 1] not in ("&&", "||", ";", "|")]
 
 
 def mark_member(thread_id: str) -> None:
@@ -604,6 +617,9 @@ def hook_pre_tool(payload: dict) -> None:
         with connect(timeout=2) as conn:
             sess = session_of(conn, thread_id)
             if not sess:
+                if is_member_file(thread_id):
+                    deny("このスレッドは agent-desk の一員だが、DB に登録が無い（DB が消えたか差し替えられた）。"
+                         "ツールを止めた。利用者に伝えて待つ。")
                 return
             if not is_member_file(thread_id):
                 mark_member(thread_id)
@@ -611,12 +627,13 @@ def hook_pre_tool(payload: dict) -> None:
             command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
             if not isinstance(command, str):
                 command = ""
-            if "agent-desk" in command:
+            subs = agent_desk_subcommands(command)
+            if subs:
                 now = time.time()
                 conn.execute("DELETE FROM bash_calls WHERE at<?", (now - CALL_TTL_SECONDS,))
-                # 1つのコマンドで agent-desk を何回か呼ぶ場合に備え、呼ぶ回数だけ記録を置く（CLI が1回ごとに消す）
+                # 1つのコマンドで agent-desk を何回か呼ぶ場合に備え、呼び出しごとにサブコマンドを記録する（CLI が1回ごとに消す）
                 conn.executemany("INSERT INTO bash_calls(thread_id,command,at) VALUES(?,?,?)",
-                                 [(thread_id, command, now)] * command.count("agent-desk"))
+                                 [(thread_id, sub, now) for sub in subs])
     except Exception as e:  # noqa: BLE001 — DB の障害でも desk のスレッドだけは止める
         if is_member_file(thread_id):
             deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
