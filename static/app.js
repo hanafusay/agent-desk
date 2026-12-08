@@ -6,6 +6,7 @@
 
   const state = {
     tab: "active",
+    lane: "decision",
     cards: [],
     selectedKey: null,
     selectedOptionByKey: {},
@@ -27,6 +28,7 @@
     activeCountBadge: document.getElementById("active-count-badge"),
     tabActive: document.getElementById("tab-active"),
     tabHistory: document.getElementById("tab-history"),
+    laneTabs: document.getElementById("lane-tabs"),
     refreshBtn: document.getElementById("refresh-btn"),
     cardList: document.getElementById("card-list"),
     listEmpty: document.getElementById("list-empty"),
@@ -115,7 +117,7 @@
 
   const DECISION_KIND = {
     decidable: true,
-    group: "判断待ち",
+    lane: "decision",
     ownerBadge: null,
     recLabel: "結論（推奨）",
     recClass: "info-section",
@@ -124,7 +126,7 @@
   };
   const WORK_KIND = {
     decidable: false,
-    group: "進行中",
+    lane: "work",
     recLabel: "方針",
     recClass: "surface-section",
     withdrawnLabel: "完了",
@@ -168,15 +170,21 @@
     return `${(minutes / (60 * 24)).toFixed(1)}日`;
   }
 
-  function groupCards(cards) {
-    if (state.tab !== "active") return [{ label: null, cards }];
-    const groups = [];
-    for (const card of cards) {
-      const label = kindOf(card).group;
-      if (groups.length === 0 || groups[groups.length - 1].label !== label) groups.push({ label, cards: [] });
-      groups[groups.length - 1].cards.push(card);
+  function visibleCards() {
+    if (state.tab !== "active") return state.cards;
+    return state.cards.filter((card) => kindOf(card).lane === state.lane);
+  }
+
+  function renderLaneTabs() {
+    els.laneTabs.hidden = state.tab !== "active";
+    for (const tab of els.laneTabs.querySelectorAll(".lane-tab")) {
+      const isActive = tab.dataset.lane === state.lane;
+      tab.classList.toggle("is-active", isActive);
+      tab.setAttribute("aria-selected", isActive ? "true" : "false");
     }
-    return groups;
+    for (const count of els.laneTabs.querySelectorAll("[data-lane-count]")) {
+      count.textContent = String(state.cards.filter((card) => kindOf(card).lane === count.dataset.laneCount).length);
+    }
   }
 
   function renderBadges(card) {
@@ -209,14 +217,15 @@
   }
 
   function ensureSelection() {
-    if (state.cards.length === 0) {
+    const cards = visibleCards();
+    if (cards.length === 0) {
       state.selectedKey = null;
       return;
     }
-    const exists = state.cards.some((c) => c.key === state.selectedKey);
+    const exists = cards.some((c) => c.key === state.selectedKey);
     if (!exists) {
       if (!isMobile()) {
-        state.selectedKey = state.cards[0].key;
+        state.selectedKey = cards[0].key;
       } else {
         state.selectedKey = null;
         setMobileView("list");
@@ -224,34 +233,30 @@
     }
   }
 
+  const EMPTY_TEXT = {
+    decision: ["判断待ちはありません", "エージェントが判断を求めると、ここに並びます。"],
+    work: ["進行中の作業はありません", "エージェントの作業と外部の返事待ちが、ここに並びます。"],
+    history: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
+  };
+
   function renderList() {
     if (state.tab === "active") {
       els.activeCountBadge.textContent = String(state.cards.filter(isDecision).length);
     }
+    renderLaneTabs();
 
-    if (state.cards.length === 0) {
+    const cards = visibleCards();
+    if (cards.length === 0) {
       els.cardList.innerHTML = "";
       els.listEmpty.hidden = false;
-      els.listEmpty.querySelector(".empty-title").textContent =
-        state.tab === "active" ? "私のボールは空です" : "閉じたカードはまだありません";
-      els.listEmpty.querySelector(".empty-desc").textContent =
-        state.tab === "active"
-          ? "判断待ちと進行中の案件が登録されると、ここに並びます。"
-          : "返送済み・取り下げ済み・完了したカードがここに表示されます。";
+      const [title, desc] = EMPTY_TEXT[state.tab === "active" ? state.lane : "history"];
+      els.listEmpty.querySelector(".empty-title").textContent = title;
+      els.listEmpty.querySelector(".empty-desc").textContent = desc;
       return;
     }
 
     els.listEmpty.hidden = true;
-    const html = groupCards(state.cards)
-      .map((group) => {
-        const heading = group.label
-          ? `<div class="list-group-heading" role="presentation">${escapeHtml(group.label)}<span class="list-group-count">${group.cards.length}</span></div>`
-          : "";
-        return heading + group.cards.map(renderCardItem).join("");
-      })
-      .join("");
-
-    els.cardList.innerHTML = html;
+    els.cardList.innerHTML = cards.map(renderCardItem).join("");
   }
 
   function cardSummary(card) {
@@ -706,16 +711,17 @@
     try {
       const data = await api("GET", `/api/cards?state=${queryStates}`);
       const prevIdx = options.advanceAfterKey
-        ? state.cards.findIndex((c) => c.key === options.advanceAfterKey)
+        ? visibleCards().findIndex((c) => c.key === options.advanceAfterKey)
         : -1;
       state.cards = data.cards || [];
+      const cards = visibleCards();
 
       if (options.advanceAfterKey) {
-        const nextOpen = state.cards.find((c) => c.state === "open" && isDecision(c) && c.key !== options.advanceAfterKey);
+        const nextOpen = cards.find((c) => c.state === "open" && isDecision(c) && c.key !== options.advanceAfterKey);
         if (nextOpen && !isMobile()) {
           state.selectedKey = nextOpen.key;
-        } else if (prevIdx >= 0 && state.cards[prevIdx] && !isMobile()) {
-          state.selectedKey = state.cards[prevIdx].key;
+        } else if (prevIdx >= 0 && cards[prevIdx] && !isMobile()) {
+          state.selectedKey = cards[prevIdx].key;
         } else if (isMobile()) {
           state.selectedKey = null;
           setMobileView("list");
@@ -749,10 +755,11 @@
   }
 
   function moveSelection(delta) {
-    if (state.cards.length === 0) return;
-    const idx = state.cards.findIndex((c) => c.key === state.selectedKey);
-    const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(state.cards.length - 1, idx + delta));
-    selectCard(state.cards[nextIdx].key);
+    const cards = visibleCards();
+    if (cards.length === 0) return;
+    const idx = cards.findIndex((c) => c.key === state.selectedKey);
+    const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, idx + delta));
+    selectCard(cards[nextIdx].key);
     const activeEl = els.cardList.querySelector(".card-item.is-selected");
     if (activeEl) {
       activeEl.scrollIntoView({ block: "nearest" });
@@ -763,6 +770,17 @@
     const btn = e.target.closest(".card-item");
     if (!btn) return;
     selectCard(btn.dataset.key);
+  });
+
+  els.laneTabs.addEventListener("click", (e) => {
+    const tab = e.target.closest(".lane-tab");
+    if (!tab || tab.dataset.lane === state.lane) return;
+    state.lane = tab.dataset.lane;
+    state.selectedKey = null;
+    els.cardList.scrollTop = 0;
+    ensureSelection();
+    renderList();
+    renderDetail();
   });
 
   els.mobileBackBtn.addEventListener("click", () => {

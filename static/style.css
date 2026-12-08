@@ -81,6 +81,7 @@ textarea {
 
 .app-title {
   margin: 0;
+  white-space: nowrap;
   font-size: 18px;
   font-weight: 500;
   line-height: 1.3;
@@ -119,6 +120,7 @@ textarea {
 
 .tab-btn {
   appearance: none;
+  white-space: nowrap;
   border: none;
   background: transparent;
   padding: 6px 12px;
@@ -142,6 +144,7 @@ textarea {
 
 .icon-btn {
   appearance: none;
+  white-space: nowrap;
   border: 1px solid var(--border);
   background-color: var(--surface);
   color: var(--text-primary);
@@ -276,23 +279,56 @@ textarea {
   text-overflow: ellipsis;
 }
 
-.list-group-heading {
+.lane-tabs {
   display: flex;
+  gap: 4px;
+  padding: 8px 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.lane-tabs[hidden] {
+  display: none;
+}
+
+.lane-tab {
+  appearance: none;
+  flex: 1;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 10px 4px 2px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.list-group-heading:first-child {
-  padding-top: 2px;
-}
-
-.list-group-count {
-  font-variant-numeric: tabular-nums;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  font-size: 14px;
   font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.lane-tab.is-active {
+  color: var(--brand-primary);
+  border-bottom-color: var(--brand-primary);
+}
+
+.lane-tab:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: -2px;
+}
+
+.lane-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background-color: var(--canvas);
+}
+
+.lane-tab.is-active .lane-count {
+  background-color: var(--selected-bg);
 }
 
 .card-item-badges {
@@ -975,6 +1011,10 @@ textarea {
 
   .list-pane {
     border-right: none;
+  }
+
+  .lane-tabs {
+    padding: 4px 16px 0;
   }
 
   .card-list {
