@@ -281,6 +281,20 @@ done の後に別件の delivered が書かれることがあり、機械では�
 orchestrator は `t3_thread_organize` で archive して `agent-desk archived <名前>` を書く。t3 CLI には archive が無い。
 閉じた worker の blocked は、未解決として front に渡さない。閉じた worker が report を書くと、閉じた状態を戻す。
 
+### 受付（intake）
+
+jobd の `agent-desk:intake` が平日7〜19時に5分ごと、受付の新着を desk の依頼にして orchestrator へ渡す。
+受付は hanafusa-plugins の `intake.py`（出どころの実行と、重複を除く台帳）をそのまま使う。
+
+- `intake.py poll` で出どころ（GitHub、jobd の失敗、メール巡回、Notion の Issue Queue）を見る。
+- 台帳で new・routed のまま desk に渡していない件を、1件ずつ依頼（actor は `intake`）にする。
+- 期限・再確認・出どころの失敗の知らせも依頼にする。
+- 30分ごとに `intake sweep` を送り、コネクタでしか読めない出どころ（Slack など）を orchestrator に見に行かせる。orchestrator が台帳へ `add` した件は、次の回に依頼になる。
+
+Slack のスタンプ依頼は、reaction-intake が Issue Queue へ積み、Issue Queue の出どころから届く。
+見極めと任せ先は orchestrator が決め、front は他の依頼と同じく status と未解決の一覧で見る。
+open の desk が無いあいだは何もしない。
+
 ### 呼び出し元の確認
 
 CLI は環境変数 `T3CODE_THREAD_ID` でスレッドを知るが、この値はコマンド側で書き換えられる。

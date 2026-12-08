@@ -27,6 +27,11 @@ CLEANUP_IDLE_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_IDLE_SECONDS", "18
 STALE_BLOCKED_SECONDS = int(os.environ.get("AGENT_DESK_STALE_BLOCKED_SECONDS", "7200"))
 CLEANUP_INTERVAL_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_INTERVAL_SECONDS", "600"))
 CLEANUP_RESEND_SECONDS = 6 * 3600
+INTAKE_SCRIPT = os.path.expanduser(os.environ.get(
+    "AGENT_DESK_INTAKE_SCRIPT", "~/Repositories/hanafusa-plugins/plugins/intake/skills/watch/scripts/intake.py"))
+INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
+# intake.py の知らせのうち、orchestrator に見極めを頼むもの。source_ok と closed は頼まない
+INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
 WAKE_TEXT = "·"
 
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
@@ -46,7 +51,8 @@ CREATE TABLE IF NOT EXISTS desks (
   created_at REAL NOT NULL,
   closed_at REAL,
   woken_event_id INTEGER NOT NULL DEFAULT 0,
-  cleanup_at REAL NOT NULL DEFAULT 0
+  cleanup_at REAL NOT NULL DEFAULT 0,
+  sweep_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   thread_id TEXT PRIMARY KEY,
@@ -74,6 +80,10 @@ CREATE TABLE IF NOT EXISTS events (
   answered_by INTEGER,
   reminded_at REAL
 );
+CREATE TABLE IF NOT EXISTS intake_items (
+  key TEXT PRIMARY KEY,
+  event_id INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS bash_calls (
   thread_id TEXT NOT NULL,
   command TEXT NOT NULL,
@@ -95,7 +105,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     add_columns(conn, "desks", {"woken_event_id": "INTEGER NOT NULL DEFAULT 0",
-                                "cleanup_at": "REAL NOT NULL DEFAULT 0"})
+                                "cleanup_at": "REAL NOT NULL DEFAULT 0", "sweep_at": "REAL NOT NULL DEFAULT 0"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL"})
     add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
                                    "archived_at": "REAL", "stale_asked_event_id": "INTEGER NOT NULL DEFAULT 0"})
@@ -349,6 +359,17 @@ def cmd_role(args) -> None:
         print(role_text(sess["role"]))
 
 
+def to_orchestrator(conn, desk, line: str, first_task: str) -> None:
+    """orchestrator へ1行を送る。まだ起きていなければ first_task で起こす。"""
+    if desk["orchestrator_thread"]:
+        t3_send(desk["orchestrator_thread"], line)
+        return
+    tid = t3_start(desk["project"], f"orchestrator {desk['id']}", start_message("orchestrator", desk["id"], first_task))
+    conn.execute("UPDATE desks SET orchestrator_thread=? WHERE id=?", (tid, desk["id"]))
+    conn.execute("INSERT INTO sessions(thread_id,desk_id,role) VALUES(?,?,'orchestrator')", (tid, desk["id"]))
+    mark_member(tid)
+
+
 def cmd_ask(args) -> None:
     text = sys.stdin.read() if args.text == "-" else args.text
     with connect() as conn:
@@ -357,16 +378,70 @@ def cmd_ask(args) -> None:
             raise SystemExit("ask は front だけが使う。")
         desk = desk_of(conn, sess["desk_id"])
         eid = add_event(conn, desk["id"], "front", "request", text.splitlines()[0], body=text)
-        if desk["orchestrator_thread"]:
-            t3_send(desk["orchestrator_thread"],
-                    f"[agent-desk] front request: {text.splitlines()[0][:80]} (event {eid}、全文は agent-desk show {eid})")
-        else:
-            tid = t3_start(desk["project"], f"orchestrator {desk['id']}",
-                           start_message("orchestrator", desk["id"], text))
-            conn.execute("UPDATE desks SET orchestrator_thread=? WHERE id=?", (tid, desk["id"]))
-            conn.execute("INSERT INTO sessions(thread_id,desk_id,role) VALUES(?,?,'orchestrator')", (tid, desk["id"]))
-            mark_member(tid)
+        to_orchestrator(conn, desk,
+                        f"[agent-desk] front request: {text.splitlines()[0][:80]} (event {eid}、全文は agent-desk show {eid})",
+                        text)
         print(f"event {eid} として orchestrator へ渡した。")
+
+
+def intake_summary(ev: dict) -> str:
+    label = "引き継ぎ" if ev["event"] == "new" and ev.get("state") == "routed" else INTAKE_EVENTS[ev["event"]]
+    if ev["event"] == "source_error":
+        return f"[受付:{label}] {ev.get('source', '?')}: {ev.get('error', '')}"
+    where = "/".join(x for x in (ev.get("source"), ev.get("kind")) if x)
+    return f"[受付:{label}{' ' + where if where else ''}] {ev.get('title') or '(題名なし)'}"
+
+
+def run_intake(*args: str, timeout: int) -> list[dict]:
+    proc = subprocess.run([sys.executable, INTAKE_SCRIPT, *args], text=True, capture_output=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise SystemExit(f"intake.py {args[0]} に失敗: {(proc.stderr or proc.stdout).strip()[-500:]}")
+    rows = []
+    for line in proc.stdout.splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def cmd_intake(args) -> None:
+    """jobd から5分ごと: 受付の台帳の新着を desk の依頼にして orchestrator へ渡す。
+
+    intake.py poll が出どころを見て台帳へ入れ、期限と再確認の知らせを出す。
+    依頼にするのは、台帳で new・routed のまま desk にまだ渡していない件（orchestrator が Slack などから add した件も含む）と、
+    期限・再確認・出どころの失敗の知らせ。見極め（要るか、誰に任せるか）は orchestrator がする。
+    """
+    with connect() as conn:
+        desk = conn.execute("SELECT * FROM desks WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 1").fetchone()
+    if not desk:
+        return  # desk が無いあいだは拾わない。拾うと台帳で受付済みになり、渡し先が無くなる
+    notices = [ev for ev in run_intake("poll", timeout=args.timeout)
+               if ev.get("event") in INTAKE_EVENTS and ev["event"] != "new"]
+    items = [{"event": "new", **row} for row in run_intake("list", "--state", "new,routed", timeout=60) if row.get("key")]
+    now = time.time()
+    with connect() as conn:
+        desk = desk_of(conn, desk["id"])
+        known = {r["key"] for r in conn.execute("SELECT key FROM intake_items")}
+        ids = []
+        for ev in [*(i for i in items if i["key"] not in known), *notices]:
+            eid = add_event(conn, desk["id"], "intake", "request", intake_summary(ev),
+                            body=json.dumps(ev, ensure_ascii=False, indent=1), link=ev.get("url") or None)
+            if ev["event"] == "new":
+                conn.execute("INSERT OR IGNORE INTO intake_items(key,event_id) VALUES(?,?)", (ev["key"], eid))
+            ids.append(eid)
+        lines = []
+        if ids:
+            lines.append(f"[agent-desk] intake: 受付から {len(ids)} 件 (event {', '.join(map(str, ids))})。"
+                         "`agent-desk show <event>` で読み、見極める。")
+        if now - desk["sweep_at"] >= INTAKE_SWEEP_SECONDS:
+            conn.execute("UPDATE desks SET sweep_at=? WHERE id=?", (now, desk["id"]))
+            lines.append("[agent-desk] intake sweep: コネクタでしか読めない出どころ（Slack など）の新着を確かめる。")
+        if lines:
+            to_orchestrator(conn, desk, "\n".join(lines), "受付（intake）からの依頼を受け持つ。\n" + "\n".join(lines))
+    print(f"受付から {len(ids)} 件を desk {desk['id']} に渡した。")
 
 
 def cmd_spawn(args) -> None:
@@ -703,6 +778,9 @@ def main(argv=None) -> None:
     sh.add_argument("id", type=int)
     sh.set_defaults(fn=cmd_show)
     sub.add_parser("tick", help="jobd から毎分: 待たせていた起こしと、worker の片付けを判定する").set_defaults(fn=cmd_tick)
+    i = sub.add_parser("intake", help="jobd から5分ごと: 受付の新着を desk の依頼にして orchestrator へ渡す")
+    i.add_argument("--timeout", type=int, default=280)
+    i.set_defaults(fn=cmd_intake)
     h = sub.add_parser("hook")
     h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])
     h.set_defaults(fn=cmd_hook)

@@ -211,6 +211,37 @@ class AgentDeskTest(unittest.TestCase):
         out = self.hook("front", "pre-tool", {"tool_name": "Read"})
         self.assertEqual(out["permissionDecision"], "deny")
 
+    def test_intake_items_become_requests_once(self):
+        ledger = self.tmp / "ledger.jsonl"
+        fake = self.tmp / "intake.py"
+        fake.write_text(
+            "import sys, pathlib\n"
+            f"rows = pathlib.Path({str(ledger)!r}).read_text().splitlines()\n"
+            f"done = pathlib.Path({str(ledger)!r} + '.due')\n"
+            "if sys.argv[1] == 'poll':\n"
+            "    if not done.exists():  # 本物と同じく、期限の知らせは1回だけ出す\n"
+            "        done.touch()\n"
+            "        print('{\"event\": \"due\", \"key\": \"k1\", \"title\": \"見積もりの期限\", \"url\": \"https://example.com/1\"}')\n"
+            "    print('{\"event\": \"closed\"}')\n"
+            "else:\n"
+            "    print('\\n'.join(rows))\n")
+        ledger.write_text('{"key": "k1", "source": "github", "kind": "review", "title": "PR を見て", "url": "https://example.com/1"}\n')
+        self.env["AGENT_DESK_INTAKE_SCRIPT"] = str(fake)
+        self.env["AGENT_DESK_INTAKE_SWEEP_SECONDS"] = "3600"
+        self.run_cli("x", "intake")  # desk が無いあいだは何もしない
+        self.assertEqual(self.sends(), [])
+        self.open_desk()
+        self.run_cli("x", "intake")
+        with ledger.open("a") as f:  # orchestrator が Slack から add した件
+            f.write('{"key": "k2", "source": "slack", "kind": "mention", "title": "資料の確認", "url": "https://example.com/2"}\n')
+        self.run_cli("x", "intake")
+        notes = [s for s in self.sends() if "intake:" in s]
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(len([s for s in self.sends() if "intake sweep" in s]), 1)  # sweep は間隔ごとに1回
+        ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+        for text in ("[受付:新着 github/review] PR を見て", "[受付:期限] 見積もりの期限", "[受付:新着 slack/mention] 資料の確認"):
+            self.assertEqual(ctx.count(text), 1, text)  # 同じ件を2度渡さない
+
     def test_role_guards(self):
         self.open_desk()
         deny = lambda out: out and out["permissionDecision"] == "deny"
