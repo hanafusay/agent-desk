@@ -32,6 +32,7 @@
     refreshBtn: document.getElementById("refresh-btn"),
     cardList: document.getElementById("card-list"),
     listEmpty: document.getElementById("list-empty"),
+    detailPane: document.querySelector(".detail-pane"),
     detailEmpty: document.getElementById("detail-empty"),
     detailContent: document.getElementById("detail-content"),
     undoBar: document.getElementById("undo-bar"),
@@ -706,31 +707,40 @@
     }
   }
 
+  // 判断前の並びで、判断したカードの下にあったカードを選ぶ。最後なら上のカードを選ぶ。
+  // 再取得で並びが変わっても、判断前の並びを基準にする。判断待ちのカードを優先する。
+  function neighborKey(prevKeys, decidedKey, cards) {
+    const idx = prevKeys.indexOf(decidedKey);
+    if (idx < 0) return null;
+    const byKey = new Map(cards.map((c) => [c.key, c]));
+    const order = [...prevKeys.slice(idx + 1), ...prevKeys.slice(0, idx).reverse()];
+    const present = order.map((key) => byKey.get(key)).filter(Boolean);
+    const open = present.find((c) => c.state === "open");
+    return (open || present[0] || {}).key || null;
+  }
+
   async function loadCards(options = {}) {
     const queryStates = state.tab === "active" ? ACTIVE_STATES : HISTORY_STATES;
     try {
       const data = await api("GET", `/api/cards?state=${queryStates}`);
-      const prevIdx = options.advanceAfterKey
-        ? visibleCards().findIndex((c) => c.key === options.advanceAfterKey)
-        : -1;
+      const prevKeys = visibleCards().map((c) => c.key);
       state.cards = data.cards || [];
-      const cards = visibleCards();
 
       if (options.advanceAfterKey) {
-        const nextOpen = cards.find((c) => c.state === "open" && isDecision(c) && c.key !== options.advanceAfterKey);
-        if (nextOpen && !isMobile()) {
-          state.selectedKey = nextOpen.key;
-        } else if (prevIdx >= 0 && cards[prevIdx] && !isMobile()) {
-          state.selectedKey = cards[prevIdx].key;
-        } else if (isMobile()) {
-          state.selectedKey = null;
-          setMobileView("list");
+        state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
+        els.detailPane.scrollTop = 0;
+        if (isMobile()) {
+          setMobileView(state.selectedKey ? "detail" : "list");
         }
       }
 
       ensureSelection();
       renderList();
       renderDetailKeepingNoteFocus();
+      if (options.advanceAfterKey) {
+        const selectedEl = els.cardList.querySelector(".card-item.is-selected");
+        if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
+      }
 
       if (!state.undoTarget && state.tab === "active") {
         const decidedCard = state.cards.find(
