@@ -18,12 +18,18 @@ front へは通知を送らない。利用者が話しかけたとき、hook が
 
 ## worker の片付け
 
-jobd の `agent-desk:tick` が10分ごとに worker を見る。
+jobd の `agent-desk:tick` が10分ごとに、次のものを orchestrator へ `[agent-desk] cleanup` で知らせる。
+同じ event について知らせるのは1回だけ。
 
-- worker が done を書き、その後に orchestrator が delivered を書き、30分動きが無く、スレッドが実行中でなければ、その worker を閉じる。
-- blocked・failed のまま2時間動きの無い worker は、続けるかを orchestrator に1回だけ聞く。
-- 閉じた worker は、orchestrator に `[agent-desk] cleanup` で archive を頼む。t3 CLI に archive が無いため、orchestrator が `t3_thread_organize` で片付けて `agent-desk archived` を書く。片付けが済まなければ6時間後にもう一度頼む。
-- 閉じた worker の blocked は、未解決として front に渡さない。閉じた worker が report を書くと、閉じた状態を戻す。
+- done を書いて30分動きが無く、スレッドが実行中でない worker
+- blocked・failed のまま2時間動きの無い worker
+- 閉じたが archive されていない worker（6時間ごとに知らせ直す）
+- 答えた記録（`--answers`・`answered`）の無い、30分以上前の front の依頼
+
+worker を閉じるかは orchestrator が決める。
+done の後に別件の delivered が書かれることがあり、機械では仕事の終わりを決められないため。
+orchestrator は `t3_thread_organize` で archive して `agent-desk archived <名前>` を書く。t3 CLI には archive が無い。
+閉じた worker の blocked は、未解決として front に渡さない。閉じた worker が report を書くと、閉じた状態を戻す。
 
 ## 使い方
 

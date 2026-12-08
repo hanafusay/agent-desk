@@ -127,23 +127,31 @@ class AgentDeskTest(unittest.TestCase):
     def cleanup_sends(self):
         return [s for s in self.sends() if s.startswith("send t-1 [agent-desk] cleanup")]
 
-    def test_done_and_delivered_worker_is_closed_and_archive_requested(self):
+    def test_done_worker_is_offered_for_cleanup_once_and_never_closed_automatically(self):
         self.open_desk()
         self.run_cli("t-2", "report", "done", "一覧を作成")
-        self.run_cli("x", "tick")
-        self.assertEqual(self.cleanup_sends(), [])  # orchestrator が確かめる前は閉じない
-        self.run_cli("t-1", "report", "delivered", "一覧を納品")
+        self.run_cli("t-1", "report", "delivered", "別件を納品")
         self.env["FAKE_T3_BUSY"] = "1"
         self.run_cli("x", "tick")
-        self.assertEqual(self.cleanup_sends(), [])  # スレッドが動いている間は閉じない
+        self.assertFalse([s for s in self.cleanup_sends() if "エンジニア1" in s])  # 動いている間は聞かない
         del self.env["FAKE_T3_BUSY"]
         self.run_cli("x", "tick")
-        self.assertEqual(len(self.cleanup_sends()), 1)
-        self.assertIn("エンジニア1: t-2", self.cleanup_sends()[0])
         self.run_cli("x", "tick")
-        self.assertEqual(len(self.cleanup_sends()), 1)  # 同じ依頼を繰り返さない
+        self.assertEqual(len([s for s in self.cleanup_sends() if "エンジニア1: event" in s]), 1)
+        self.run_cli("t-1", "tell", "エンジニア1", "続きもやって")  # 自動では閉じない
         self.run_cli("t-1", "archived", "エンジニア1")
         self.assertIn("閉じた worker 1 件", self.run_cli("t-1", "status").stdout)
+
+    def test_unanswered_request_is_reminded_once(self):
+        self.open_desk()
+        self.run_cli("front", "ask", "見積もりも出して")  # event 2
+        self.run_cli("t-1", "report", "delivered", "一覧を納品", "--answers", "1")
+        self.run_cli("x", "tick")
+        self.run_cli("x", "tick")
+        reminders = [s for s in self.cleanup_sends() if "答えた記録の無い" in s]
+        self.assertEqual(len(reminders), 1)
+        self.assertIn("event 2: 見積もりも出して", reminders[0])
+        self.assertNotIn("event 1:", reminders[0])
 
     def test_stale_blocked_worker_is_asked_once_and_close_resolves_it(self):
         self.open_desk()
