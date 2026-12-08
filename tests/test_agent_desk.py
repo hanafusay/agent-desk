@@ -38,7 +38,7 @@ class AgentDeskTest(unittest.TestCase):
         self.log.touch()
         self.env = {**os.environ, "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
-                    "AGENT_DESK_QUIET_SECONDS": "0", "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
+                    "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0"}
 
     def run_cli(self, thread, *args, stdin=None, check=True, via_hook=True):
@@ -99,25 +99,30 @@ class AgentDeskTest(unittest.TestCase):
         ctx = self.hook("front", "user-prompt", {"prompt": "次は？"})["additionalContext"]
         self.assertNotIn("DB の権限が無い", ctx.split("未解決")[1])
 
-    def test_no_wake_while_user_is_talking(self):
-        self.env["AGENT_DESK_QUIET_SECONDS"] = "600"
+    def test_wakes_right_after_user_spoke(self):
+        # 利用者が聞いた直後に答えの delivered が届いたら、待たずに起こす
         self.open_desk()
-        self.hook("front", "user-prompt", {"prompt": "いま話している"})
+        self.hook("front", "user-prompt", {"prompt": "明日の予定は？"})
+        self.run_cli("t-1", "report", "delivered", "明日は11時から")
+        self.assertIn("send front ·", self.sends())
+
+    def test_no_wake_while_front_is_replying(self):
+        self.open_desk()
+        self.env["FAKE_T3_BUSY"] = "1"
         self.run_cli("t-1", "report", "delivered", "一覧を納品")
         self.run_cli("x", "tick")
         self.assertNotIn("send front ·", self.sends())
-        self.env["AGENT_DESK_QUIET_SECONDS"] = "0"  # 5分たった扱い
+        del self.env["FAKE_T3_BUSY"]  # front の返事が終わった
         self.run_cli("x", "tick")
         self.assertIn("send front ·", self.sends())
 
     def test_no_wake_when_user_already_heard(self):
-        self.env["AGENT_DESK_QUIET_SECONDS"] = "600"
         self.open_desk()
-        self.hook("front", "user-prompt", {"prompt": "いま話している"})
+        self.env["FAKE_T3_BUSY"] = "1"
         self.run_cli("t-1", "report", "delivered", "一覧を納品")
         ctx = self.hook("front", "user-prompt", {"prompt": "続き"})["additionalContext"]
         self.assertIn("一覧を納品", ctx)
-        self.env["AGENT_DESK_QUIET_SECONDS"] = "0"
+        del self.env["FAKE_T3_BUSY"]
         self.run_cli("x", "tick")
         self.assertNotIn("send front ·", self.sends())
 

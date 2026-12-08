@@ -264,7 +264,8 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
 `blocked`・`failed`・`delivered` のときだけ、起こし文「·」で front を起こす。
-利用者が5分以内に話していれば起こさない。jobd の `agent-desk:tick` が毎分判定し直し、5分たってもまだ渡していなければ起こす。
+front が返事を書いている間は起こさない。jobd の `agent-desk:tick` が毎分判定し直し、返事が終わってもまだ渡していなければ起こす。
+利用者が直前に話していても待たない。利用者はその答えを待っていることが多いため。
 
 ### worker の片付け
 
@@ -333,7 +334,6 @@ python3 -m unittest tests/test_agent_desk.py
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数 |
-| `AGENT_DESK_QUIET_SECONDS` | `300` | 利用者が話してから front を起こさない秒数 |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |

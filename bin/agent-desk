@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
 T3_BIN = os.environ.get("AGENT_DESK_T3", "t3")
 T3_START_ARGS = os.environ.get("AGENT_DESK_T3_START_ARGS", "--provider claudeAgent --model claude-opus-5-5").split()
-QUIET_SECONDS = int(os.environ.get("AGENT_DESK_QUIET_SECONDS", "300"))
 CLEANUP_IDLE_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_IDLE_SECONDS", "1800"))
 STALE_BLOCKED_SECONDS = int(os.environ.get("AGENT_DESK_STALE_BLOCKED_SECONDS", "7200"))
 CLEANUP_INTERVAL_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_INTERVAL_SECONDS", "600"))
@@ -222,21 +221,22 @@ def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str) 
     if kind in NOTIFY_ORCHESTRATOR and desk["orchestrator_thread"] and actor != "orchestrator":
         t3_send(desk["orchestrator_thread"], f"[agent-desk] {actor} {kind}: {summary} (event {event_id})")
     if kind in WAKE_FRONT:
-        wake_if_due(conn, desk["id"], time.time())
+        wake_if_due(conn, desk["id"])
 
 
-def wake_if_due(conn, desk_id: str, now: float) -> bool:
-    """front がまだ受け取っていない急ぎの event があり、利用者が話していなければ「·」で起こす。
+def wake_if_due(conn, desk_id: str) -> bool:
+    """front がまだ受け取っていない急ぎの event があり、front が動いていなければ「·」で起こす。
 
     同じ event で2回起こさないよう、起こした event を desks.woken_event_id に残す。
-    利用者が話している間は起こさず、`agent-desk tick`（jobd から毎分）が後で判定し直す。
+    front が返事を書いている間は起こさず、`agent-desk tick`（jobd から毎分）が後で判定し直す。
+    利用者が直前に話していても待たない。利用者はその答えを待っていることが多いため。
     """
     desk = desk_of(conn, desk_id)
     front = session_of(conn, desk["front_thread"])
     urgent = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=? AND id>? AND id>? AND kind IN (%s)"
                           % ",".join("?" * len(WAKE_FRONT)),
                           (desk_id, front["seen_event_id"], desk["woken_event_id"], *WAKE_FRONT)).fetchone()[0]
-    if not urgent or (front["last_human_at"] or 0) + QUIET_SECONDS > now:
+    if not urgent or t3_busy(desk["front_thread"]):
         return False
     conn.execute("UPDATE desks SET woken_event_id=? WHERE id=?", (urgent, desk_id))
     t3_send(desk["front_thread"], WAKE_TEXT)
@@ -301,7 +301,7 @@ def cmd_tick(args) -> None:
     with connect() as conn:
         for d in conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall():
             now = time.time()
-            wake_if_due(conn, d["id"], now)
+            wake_if_due(conn, d["id"])
             try:
                 cleanup_if_due(conn, d["id"], now)
             except (SystemExit, subprocess.SubprocessError) as e:
