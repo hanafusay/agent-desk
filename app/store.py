@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import sqlite3
+import re
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -18,6 +20,9 @@ VALID_OWNERS = ("human", "agent", "external")
 DECISION_OWNER = "human"
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "state" / "decision-inbox" / "decision_inbox.sqlite3"
+
+MAX_LINE_WIDTH = 80
+_URL_ONLY_LINE = re.compile(r"^(?:[-*・]\s*)?<?https?://\S+>?$")
 
 OTHER_OPTION_ID = "__other__"
 OTHER_OPTION = {
@@ -68,6 +73,29 @@ def _non_empty_str(value: Any) -> str | None:
     return None
 
 
+def line_width(text: str) -> float:
+    """全角を1字、半角英数字・半角記号・半角スペースを0.5字として数える。"""
+    return sum(0.5 if unicodedata.east_asian_width(ch) in ("Na", "H") else 1.0 for ch in text)
+
+
+def long_line_errors(field: str, text: Any) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if _URL_ONLY_LINE.match(stripped):
+            continue
+        width = line_width(stripped)
+        if width > MAX_LINE_WIDTH:
+            head = stripped[:20]
+            errors.append(
+                f"{field} の{lineno}行目が長すぎます（{width:g}字、上限{MAX_LINE_WIDTH}字）。"
+                f"1文ごとに改行し、日付や項目が並ぶときは1件1行にしてください: 「{head}…」"
+            )
+    return errors
+
+
 def _derive_title(context: str) -> str:
     first_line = context.strip().splitlines()[0]
     for sep in ("。", ".", "\n"):
@@ -102,6 +130,9 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
     recommendation = _non_empty_str(payload.get("recommendation"))
     if not recommendation:
         errors.append("recommendation（結論・推奨）は必須です")
+
+    errors.extend(long_line_errors("context", context))
+    errors.extend(long_line_errors("recommendation", recommendation))
 
     created_by = _non_empty_str(payload.get("created_by"))
     if not created_by:
@@ -143,6 +174,10 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
             if not isinstance(sub_issues, list):
                 errors.append(f"issues[{idx}].sub_issues は配列で指定してください")
                 continue
+            errors.extend(long_line_errors(f"issues[{idx}].recommendation", issue_rec))
+            for sub_idx, sub in enumerate(sub_issues):
+                if isinstance(sub, dict):
+                    errors.extend(long_line_errors(f"issues[{idx}].sub_issues[{sub_idx}].detail", sub.get("detail")))
             issue_opts = item.get("options", [])
             if not isinstance(issue_opts, list):
                 errors.append(f"issues[{idx}].options は配列で指定してください")
