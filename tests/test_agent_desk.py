@@ -1,4 +1,4 @@
-"""agent-desk 試行版の動作テスト。t3 は偽物に置き換え、送った内容をファイルへ記録する。"""
+"""agent-desk の動作テスト。t3 は偽物に置き換え、送った内容をファイルへ記録する。"""
 import json
 import os
 import subprocess
@@ -12,6 +12,10 @@ BIN = Path(__file__).resolve().parent.parent / "bin" / "agent-desk"
 
 FAKE_T3 = """#!/bin/sh
 log="$FAKE_T3_LOG"
+if [ "$2" = "show" ]; then
+  if [ -n "$FAKE_T3_BUSY" ]; then echo '{"thread": {"activeRunId": "r1"}}'; else echo '{"thread": {"activeRunId": null}}'; fi
+  exit 0
+fi
 body=$(cat)
 if [ "$2" = "start" ]; then
   n=$(grep -c '^start' "$log")
@@ -33,7 +37,8 @@ class AgentDeskTest(unittest.TestCase):
         self.log.touch()
         self.env = {**os.environ, "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
-                    "AGENT_DESK_QUIET_SECONDS": "0"}
+                    "AGENT_DESK_QUIET_SECONDS": "0", "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
+                    "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0"}
 
     def run_cli(self, thread, *args, stdin=None, check=True):
         env = {**self.env, "T3CODE_THREAD_ID": thread}
@@ -118,6 +123,45 @@ class AgentDeskTest(unittest.TestCase):
         self.run_cli("t-1", "report", "decided", "社内だけ", "--card", "c1")
         ctx = self.hook("front", "user-prompt", {"prompt": "b"})["additionalContext"]
         self.assertNotIn("card c1", ctx.split("未解決")[1])
+
+    def cleanup_sends(self):
+        return [s for s in self.sends() if s.startswith("send t-1 [agent-desk] cleanup")]
+
+    def test_done_and_delivered_worker_is_closed_and_archive_requested(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "done", "一覧を作成")
+        self.run_cli("x", "tick")
+        self.assertEqual(self.cleanup_sends(), [])  # orchestrator が確かめる前は閉じない
+        self.run_cli("t-1", "report", "delivered", "一覧を納品")
+        self.env["FAKE_T3_BUSY"] = "1"
+        self.run_cli("x", "tick")
+        self.assertEqual(self.cleanup_sends(), [])  # スレッドが動いている間は閉じない
+        del self.env["FAKE_T3_BUSY"]
+        self.run_cli("x", "tick")
+        self.assertEqual(len(self.cleanup_sends()), 1)
+        self.assertIn("エンジニア1: t-2", self.cleanup_sends()[0])
+        self.run_cli("x", "tick")
+        self.assertEqual(len(self.cleanup_sends()), 1)  # 同じ依頼を繰り返さない
+        self.run_cli("t-1", "archived", "エンジニア1")
+        self.assertIn("閉じた worker 1 件", self.run_cli("t-1", "status").stdout)
+
+    def test_stale_blocked_worker_is_asked_once_and_close_resolves_it(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "blocked", "アカウントが無い")
+        self.run_cli("x", "tick")
+        self.run_cli("x", "tick")
+        asks = [s for s in self.cleanup_sends() if "アカウントが無い" in s]
+        self.assertEqual(len(asks), 1)
+        self.run_cli("t-1", "close", "エンジニア1", "--reason", "別の worker に替えた")
+        ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+        self.assertNotIn("アカウントが無い", ctx.split("未解決")[1])
+        self.assertNotEqual(self.run_cli("t-1", "tell", "エンジニア1", "続き", check=False).returncode, 0)
+
+    def test_tell_sends_to_worker_and_only_orchestrator_can_use_it(self):
+        self.open_desk()
+        self.run_cli("t-1", "tell", "エンジニア1", "続きもやって")
+        self.assertIn("send t-2 [agent-desk] orchestrator から: 続きもやって", self.sends())
+        self.assertNotEqual(self.run_cli("t-2", "tell", "エンジニア1", "x", check=False).returncode, 0)
 
     def test_role_guards(self):
         self.open_desk()
