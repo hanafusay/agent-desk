@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -370,6 +371,21 @@ def deny(reason: str) -> None:
                                              "permissionDecisionReason": reason}}, ensure_ascii=False))
 
 
+def is_plain_agent_desk(command: str) -> bool:
+    """agent-desk を1回だけ呼ぶコマンドか。; && | やコマンド置換で別のコマンドを続けたものは通さない。"""
+    if "`" in command or "$(" in command:
+        return False
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    if not tokens or Path(tokens[0]).name != "agent-desk":
+        return False
+    return not any(t and set(t) <= set("();<>|&") for t in tokens)
+
+
 def hook_pre_tool(payload: dict) -> None:
     with connect() as conn:
         sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
@@ -380,7 +396,7 @@ def hook_pre_tool(payload: dict) -> None:
     if sess["role"] == "front":
         if tool in FRONT_BLOCKED_TOOLS:
             deny("front は作業や他スレッドへの送信をしない。作業の依頼は `agent-desk ask` で orchestrator へ渡す。")
-        elif tool == "Bash" and not command.lstrip().startswith("agent-desk"):
+        elif tool == "Bash" and not is_plain_agent_desk(command):
             deny("front の Bash は `agent-desk` だけ。ファイルを読むなら Read を使う。作業は `agent-desk ask` で渡す。")
     elif sess["role"] == "worker":
         if tool in WORKER_BLOCKED_TOOLS or "t3 thread send" in command or "decision-inbox put" in command:
