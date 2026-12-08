@@ -281,6 +281,21 @@ done の後に別件の delivered が書かれることがあり、機械では�
 orchestrator は `t3_thread_organize` で archive して `agent-desk archived <名前>` を書く。t3 CLI には archive が無い。
 閉じた worker の blocked は、未解決として front に渡さない。閉じた worker が report を書くと、閉じた状態を戻す。
 
+### 呼び出し元の確認
+
+CLI は環境変数 `T3CODE_THREAD_ID` でスレッドを知るが、この値はコマンド側で書き換えられる。
+そのため pre-tool hook が、本物のスレッド ID で Bash の呼び出しを `bash_calls` に記録する。
+CLI は60秒以内の記録があるときだけ、そのスレッドとして動く。
+例えば worker が `T3CODE_THREAD_ID=<orchestrator> agent-desk tell ...` と打っても、記録は worker のものなので断る。
+worker の Bash は、`T3CODE_THREAD_ID`・`AGENT_DESK_`・`desk.sqlite3` を含むコマンドも hook が止める。
+
+DB を開けずに pre-tool hook が失敗したときは、desk のスレッドだけツールを止める。
+desk のスレッドかどうかは、DB とは別の `~/.local/state/agent-desk/members/` のファイルで見分ける。
+desk に関係ないスレッドは、DB の障害でも止めない。
+
+同じユーザーで動くプロセスは DB を直接書けるため、悪意のあるエージェントまでは防げない。
+エージェントの取り違えと、指示に紛れた書き換えの指示を止めるための仕組みとして使う。
+
 ### 使い方
 
 1. T3 Code で新しいスレッドを作り、`agent-desk front` とだけ送る。

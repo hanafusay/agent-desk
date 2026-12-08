@@ -1,6 +1,7 @@
 """agent-desk の動作テスト。t3 は偽物に置き換え、送った内容をファイルへ記録する。"""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -40,8 +41,13 @@ class AgentDeskTest(unittest.TestCase):
                     "AGENT_DESK_QUIET_SECONDS": "0", "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0"}
 
-    def run_cli(self, thread, *args, stdin=None, check=True):
+    def run_cli(self, thread, *args, stdin=None, check=True, via_hook=True):
         env = {**self.env, "T3CODE_THREAD_ID": thread}
+        if via_hook and args[0] not in ("hook", "tick"):
+            # 本物と同じく、Bash ツールの前に pre-tool hook が呼び出しを記録する
+            payload = {"tool_name": "Bash", "tool_input": {"command": "agent-desk " + shlex.join(args)}}
+            subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(payload),
+                           text=True, capture_output=True, env=env)
         p = subprocess.run([sys.executable, str(BIN), *args], input=stdin, text=True,
                            capture_output=True, env=env)
         if check and p.returncode != 0:
@@ -170,6 +176,37 @@ class AgentDeskTest(unittest.TestCase):
         self.run_cli("t-1", "tell", "エンジニア1", "続きもやって")
         self.assertIn("send t-2 [agent-desk] orchestrator から: 続きもやって", self.sends())
         self.assertNotEqual(self.run_cli("t-2", "tell", "エンジニア1", "x", check=False).returncode, 0)
+
+    def test_worker_cannot_pose_as_orchestrator(self):
+        self.open_desk()
+        # worker（t-2）が Bash で T3CODE_THREAD_ID を書き換えても、hook は t-2 の呼び出しとして記録する
+        self.hook("t-2", "pre-tool", {"tool_name": "Bash", "tool_input": {
+            "command": "agent-desk tell エンジニア1 x"}})
+        p = self.run_cli("t-1", "tell", "エンジニア1", "なりすまし", check=False, via_hook=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("なりすまし", self.log.read_text())
+        deny = lambda out: out and out["permissionDecision"] == "deny"
+        for cmd in ("T3CODE_THREAD_ID=t-1 agent-desk tell エンジニア1 x", "export AGENT_DESK_DB=/tmp/x",
+                    "sqlite3 ~/.local/state/agent-desk/desk.sqlite3 'select 1'", "t3  thread  send t-1 hi"):
+            self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": cmd}})), cmd)
+
+    def test_one_command_can_call_agent_desk_twice(self):
+        self.open_desk()
+        cmd = "agent-desk close エンジニア1 && agent-desk archived エンジニア1"
+        self.hook("t-1", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+        self.run_cli("t-1", "close", "エンジニア1", via_hook=False)
+        self.run_cli("t-1", "archived", "エンジニア1", via_hook=False)
+
+    def test_db_failure_blocks_desk_threads_only(self):
+        self.open_desk()
+        db = Path(self.env["AGENT_DESK_DB"])
+        db.chmod(0)
+        try:
+            out = self.hook("front", "pre-tool", {"tool_name": "Read"})
+            self.assertEqual(out["permissionDecision"], "deny")
+            self.assertIsNone(self.hook("other", "pre-tool", {"tool_name": "Edit"}))
+        finally:
+            db.chmod(0o600)
 
     def test_role_guards(self):
         self.open_desk()

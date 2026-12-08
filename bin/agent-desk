@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -73,7 +74,16 @@ CREATE TABLE IF NOT EXISTS events (
   answered_by INTEGER,
   reminded_at REAL
 );
+CREATE TABLE IF NOT EXISTS bash_calls (
+  thread_id TEXT NOT NULL,
+  command TEXT NOT NULL,
+  at REAL NOT NULL
+);
 """
+# pre-tool hook が Bash の呼び出しを書き、CLI はこの秒数以内の記録で呼び出し元のスレッドを確かめる
+CALL_TTL_SECONDS = 60
+# DB を開けないとき、ここにファイルがあるスレッドは desk の一員として pre-tool hook でツールを止める
+MEMBERS_DIR = DB_PATH.parent / "members"
 
 
 # ---------- 保存 ----------
@@ -291,10 +301,32 @@ def cmd_tick(args) -> None:
 # ---------- コマンド ----------
 
 def me(conn):
-    sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
+    """呼び出し元のセッション。
+
+    T3CODE_THREAD_ID はコマンド側で書き換えられるので、それだけでは信じない。
+    pre-tool hook が本物のスレッド ID で書いた Bash の記録があるときだけ、そのスレッドとして扱う。
+    """
+    thread_id = os.environ.get("T3CODE_THREAD_ID")
+    sess = session_of(conn, thread_id)
     if not sess:
         raise SystemExit("このスレッドは agent-desk に登録されていない（T3CODE_THREAD_ID で探した）。")
+    sub = sys.argv[1] if len(sys.argv) > 1 else ""
+    row = conn.execute("SELECT rowid FROM bash_calls WHERE thread_id=? AND at>=? AND instr(command, ?)>0 "
+                       "ORDER BY at DESC LIMIT 1", (thread_id, time.time() - CALL_TTL_SECONDS, sub)).fetchone()
+    if not row:
+        raise SystemExit("このスレッドが Bash から agent-desk を呼んだ記録が無い。"
+                         "agent-desk は Bash ツールから直接呼ぶ（スクリプトや環境変数の書き換えでは呼べない）。")
+    conn.execute("DELETE FROM bash_calls WHERE rowid=?", (row["rowid"],))
     return sess
+
+
+def mark_member(thread_id: str) -> None:
+    MEMBERS_DIR.mkdir(parents=True, exist_ok=True)
+    (MEMBERS_DIR / thread_id.replace("/", "_")).touch()
+
+
+def is_member_file(thread_id: str | None) -> bool:
+    return bool(thread_id) and (MEMBERS_DIR / thread_id.replace("/", "_")).exists()
 
 
 def cmd_role(args) -> None:
@@ -320,6 +352,7 @@ def cmd_ask(args) -> None:
                            start_message("orchestrator", desk["id"], text))
             conn.execute("UPDATE desks SET orchestrator_thread=? WHERE id=?", (tid, desk["id"]))
             conn.execute("INSERT INTO sessions(thread_id,desk_id,role) VALUES(?,?,'orchestrator')", (tid, desk["id"]))
+            mark_member(tid)
         print(f"event {eid} として orchestrator へ渡した。")
 
 
@@ -335,6 +368,7 @@ def cmd_spawn(args) -> None:
         tid = t3_start(args.project or desk["project"], args.name, start_message("worker", desk["id"], text))
         conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name) VALUES(?,?,'worker',?)",
                      (tid, desk["id"], args.name))
+        mark_member(tid)
         print(f"{args.name} を起こした: thread {tid}")
 
 
@@ -484,6 +518,7 @@ def hook_user_prompt(payload: dict) -> None:
                          (desk_id, thread_id, payload.get("cwd") or os.getcwd(), time.time()))
             conn.execute("INSERT INTO sessions(thread_id,desk_id,role,last_human_at) VALUES(?,?,'front',?)",
                          (thread_id, desk_id, time.time()))
+            mark_member(thread_id)
             sess = session_of(conn, thread_id)
             hook_output("UserPromptSubmit", f"このスレッドを agent-desk の front として登録した（desk {desk_id}）。"
                         "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"))
@@ -559,22 +594,45 @@ def is_plain_agent_desk(command: str) -> bool:
     return bool(tokens) and tokens[0] in ("agent-desk", str(Path(__file__).resolve()))
 
 
+WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "decision-inbox put")
+
+
 def hook_pre_tool(payload: dict) -> None:
-    # 毎回のツール呼び出しで走るため、DB が詰まっていても hook の timeout（10秒）より先に返す
-    with connect(timeout=2) as conn:
-        sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
-    if not sess:
+    thread_id = os.environ.get("T3CODE_THREAD_ID")
+    try:
+        # 毎回のツール呼び出しで走るため、DB が詰まっていても hook の timeout（10秒）より先に返す
+        with connect(timeout=2) as conn:
+            sess = session_of(conn, thread_id)
+            if not sess:
+                return
+            if not is_member_file(thread_id):
+                mark_member(thread_id)
+            tool = payload.get("tool_name", "")
+            command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
+            if not isinstance(command, str):
+                command = ""
+            if "agent-desk" in command:
+                now = time.time()
+                conn.execute("DELETE FROM bash_calls WHERE at<?", (now - CALL_TTL_SECONDS,))
+                # 1つのコマンドで agent-desk を何回か呼ぶ場合に備え、呼ぶ回数だけ記録を置く（CLI が1回ごとに消す）
+                conn.executemany("INSERT INTO bash_calls(thread_id,command,at) VALUES(?,?,?)",
+                                 [(thread_id, command, now)] * command.count("agent-desk"))
+    except Exception as e:  # noqa: BLE001 — DB の障害でも desk のスレッドだけは止める
+        if is_member_file(thread_id):
+            deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
+                 "利用者に伝えて待つ。")
         return
-    tool = payload.get("tool_name", "")
-    command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
     if sess["role"] == "front":
         if tool in FRONT_BLOCKED_TOOLS:
             deny("front は作業や他スレッドへの送信をしない。作業の依頼は `agent-desk ask` で orchestrator へ渡す。")
         elif tool == "Bash" and not is_plain_agent_desk(command):
             deny("front の Bash は `agent-desk` だけ。ファイルを読むなら Read を使う。作業は `agent-desk ask` で渡す。")
     elif sess["role"] == "worker":
-        if tool in WORKER_BLOCKED_TOOLS or "t3 thread send" in command or "decision-inbox put" in command:
-            deny("worker は他のスレッドへ送らず、判断カードも作らない。`agent-desk report <kind> \"<1行>\"` で記録する。")
+        flat = " ".join(command.split())
+        if (tool in WORKER_BLOCKED_TOOLS or re.search(r"\bt3\b.*\bthread\b.*\bsend\b", flat)
+                or any(w in flat for w in WORKER_FORBIDDEN_WORDS)):
+            deny("worker は他のスレッドへ送らず、判断カードも作らず、agent-desk の記録や"
+                 "スレッド ID を直接触らない。`agent-desk report <kind> \"<1行>\"` で記録する。")
 
 
 def cmd_hook(args) -> None:
