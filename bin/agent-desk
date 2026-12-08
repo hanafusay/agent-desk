@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,9 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -32,10 +36,11 @@ INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "18
 # intake.py の知らせのうち、orchestrator に見極めを頼むもの。source_ok と closed は頼まない
 INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
 WAKE_TEXT = "·"
+BOARD_URL = os.environ.get("DECISION_INBOX_URL", "http://127.0.0.1:18780").rstrip("/")
 
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
 NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
-WAKE_FRONT = {"blocked", "failed", "delivered"}
+WAKE_FRONT = {"blocked", "failed", "delivered", "needs_decision"}
 FRONT_BLOCKED_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit",
                        "mcp__t3-code__t3_thread_send", "mcp__t3-code__t3_thread_launch",
                        "mcp__t3-code__delegate_task"}
@@ -82,6 +87,16 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS intake_items (
   key TEXT PRIMARY KEY,
   event_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decision_cards (
+  desk_id TEXT NOT NULL REFERENCES desks(id),
+  card_key TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  snapshot TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  outbound_hash TEXT,
+  presented_at REAL,
+  PRIMARY KEY (desk_id, card_key)
 );
 CREATE TABLE IF NOT EXISTS bash_calls (
   thread_id TEXT NOT NULL,
@@ -213,6 +228,94 @@ def role_text(role: str) -> str:
 def start_message(role: str, desk_id: str, task: str) -> str:
     return (f"{task}\n\n---\nこのスレッドは agent-desk の {role}（desk {desk_id}）。"
             f"最初に `agent-desk role` を実行して、役割の指示を読んでから作業する。")
+
+
+# ---------- 判断ボード ----------
+
+# front に渡すカードの項目。ここが変わったら、渡した後に書き換えられたと見なす
+SNAPSHOT_FIELDS = ("title", "project", "context", "recommendation", "issues", "options", "deadline", "outbound")
+
+
+def board_request(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+    """判断ボードの API を呼ぶ。プロキシは使わない（ボードはループバックだけで待ち受ける）。"""
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(f"{BOARD_URL}{path}", data=data, method=method,
+                                 headers={"Content-Type": "application/json; charset=utf-8"} if data else {})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        with e:
+            try:
+                return e.code, json.loads(e.read().decode("utf-8"))
+            except ValueError:
+                return e.code, {}
+    except (urllib.error.URLError, OSError) as e:
+        raise SystemExit(f"判断ボード（{BOARD_URL}）に届かない: {e}")
+
+
+def board_card(key: str) -> dict | None:
+    status, res = board_request("GET", "/api/cards/" + urllib.parse.quote(key, safe=""))
+    if status == 404:
+        return None
+    if status != 200:
+        raise SystemExit(f"判断ボードからカード {key} を読めない（HTTP {status}）: {res}")
+    return res["card"]
+
+
+def card_snapshot(card: dict) -> tuple[str, str]:
+    snap = json.dumps({f: card.get(f) for f in SNAPSHOT_FIELDS}, ensure_ascii=False, sort_keys=True)
+    return snap, hashlib.sha256(snap.encode("utf-8")).hexdigest()
+
+
+def save_snapshot(conn, desk_id: str, key: str, event_id: int, card: dict) -> None:
+    snap, fp = card_snapshot(card)
+    conn.execute("INSERT OR REPLACE INTO decision_cards(desk_id,card_key,event_id,snapshot,fingerprint,outbound_hash,"
+                 "presented_at) VALUES(?,?,?,?,?,?,NULL)", (desk_id, key, event_id, snap, fp, card.get("outbound_hash")))
+
+
+def render_card(key: str, snapshot: str) -> str:
+    c = json.loads(snapshot)
+    lines = [f"■ 判断待ち: {c.get('title') or ''}（card {key}）", f"プロジェクト: {c.get('project') or ''}"]
+    if c.get("deadline"):
+        lines.append(f"期限: {c['deadline']}")
+    lines += ["", "背景:", c.get("context") or "", "", "推奨:", c.get("recommendation") or ""]
+    for i, issue in enumerate(c.get("issues") or [], 1):
+        lines += ["", f"論点{i}: {issue.get('question', '')}"]
+        if issue.get("recommendation"):
+            lines.append(f"推奨: {issue['recommendation']}")
+        for sub in issue.get("sub_issues") or []:
+            text = sub if isinstance(sub, str) else " ".join(str(v) for v in sub.values() if v)
+            lines.append(f"・{text}")
+    lines += ["", "選択肢:"]
+    lines += [f"・{o['id']}: {o['label']}（{o.get('effect', '')}）" for o in c.get("options") or []]
+    for i, ob in enumerate(c.get("outbound") or [], 1):
+        lines += ["", f"送信{i}: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}", "本文（全文）:", ob.get("body", "")]
+    return "\n".join(lines)
+
+
+def open_card_keys(conn, desk_id: str) -> set[str]:
+    return {r["card_key"] for r in unresolved(conn, desk_id) if r["kind"] == "needs_decision"}
+
+
+def present_cards(conn, desk_id: str, only_new: bool) -> list[str]:
+    """判断待ちのカードの全文を front に渡し、渡した時刻を残す。only_new なら、まだ渡していないカードだけ。"""
+    keys = open_card_keys(conn, desk_id)
+    rows = conn.execute("SELECT * FROM decision_cards WHERE desk_id=? ORDER BY event_id", (desk_id,)).fetchall()
+    out = []
+    for r in rows:
+        if r["card_key"] not in keys or (only_new and r["presented_at"] is not None):
+            continue
+        out.append(render_card(r["card_key"], r["snapshot"]))
+        conn.execute("UPDATE decision_cards SET presented_at=? WHERE desk_id=? AND card_key=?",
+                     (time.time(), desk_id, r["card_key"]))
+    return out
+
+
+PRESENT_GUIDE = ("判断待ちのカードの全文。利用者へ省略せず、改行を保ってそのまま出す。送信があるときは送り先と本文の全文も出す。"
+                 f"判断ボード（{BOARD_URL}/）でも答えられると添える。"
+                 "利用者が次の発言で選択肢をはっきり選んだら `agent-desk decide <card> <選択肢の id>` を呼ぶ。")
 
 
 # ---------- 通知と起こし ----------
@@ -541,14 +644,77 @@ def cmd_report(args) -> None:
             raise SystemExit("request は front の ask で書く。")
         desk = desk_of(conn, sess["desk_id"])
         actor = actor_of(sess)
+        card = None
+        if args.kind == "needs_decision":
+            card = needs_decision_card(args.card)
         if sess["closed_at"] and not sess["archived_at"]:
             conn.execute("UPDATE sessions SET closed_at=NULL, close_reason=NULL, archive_asked_at=NULL "
                          "WHERE thread_id=?", (sess["thread_id"],))
         eid = add_event(conn, desk["id"], actor, args.kind, args.summary,
                         body=args.body, link=args.link, card_key=args.card)
+        if card:
+            save_snapshot(conn, desk["id"], args.card, eid, card)
         mark_answered(conn, desk["id"], args.answers or [], eid)
         after_event(conn, desk, eid, args.kind, actor, " ".join(args.summary.split())[:120])
         print(f"event {eid} を記録した。")
+
+
+def needs_decision_card(key: str | None) -> dict:
+    """needs_decision に付けるカードを判断ボードから読む。front に全文を渡すため、判断を待つカードしか受けない。"""
+    if not key:
+        raise SystemExit("needs_decision には --card <key> を付ける。")
+    card = board_card(key)
+    if card is None:
+        raise SystemExit(f"判断ボードにカード {key} が無い。先にカードを作る。")
+    if card.get("owner") != "human" or card.get("state") != "open":
+        raise SystemExit(f"カード {key} は判断待ちではない（owner {card.get('owner')}、state {card.get('state')}）。")
+    return card
+
+
+def cmd_decide(args) -> None:
+    """front: 利用者が会話で答えた判断を、判断ボードの決定として送る。返送はボードが orchestrator へ行う。"""
+    with connect() as conn:
+        sess = me(conn)
+        if sess["role"] != "front":
+            raise SystemExit("decide は front だけが使う。")
+        desk_id = sess["desk_id"]
+        row = conn.execute("SELECT * FROM decision_cards WHERE desk_id=? AND card_key=?",
+                           (desk_id, args.key)).fetchone()
+        if not row or args.key not in open_card_keys(conn, desk_id):
+            raise SystemExit(f"カード {args.key} はこの desk の判断待ちに無い。")
+        if row["presented_at"] is None or not (sess["last_human_at"] or 0) > row["presented_at"]:
+            raise SystemExit("このカードの全文を利用者に渡した後の、利用者の発言がまだ無い。"
+                             "全文を利用者に出し、利用者の返事を待ってから decide を呼ぶ。")
+        card = board_card(args.key)
+        if card is None:
+            raise SystemExit(f"判断ボードにカード {args.key} が無い（取り下げられた）。")
+        if card["state"] != "open":
+            raise SystemExit(decided_elsewhere(card))
+        snap, fp = card_snapshot(card)
+        if fp != row["fingerprint"]:
+            conn.execute("UPDATE decision_cards SET snapshot=?, fingerprint=?, outbound_hash=?, presented_at=? "
+                         "WHERE desk_id=? AND card_key=?",
+                         (snap, fp, card.get("outbound_hash"), time.time(), desk_id, args.key))
+            raise SystemExit("カードの中身が書き換えられたので、決定していない。次の新しい全文を利用者に出し、"
+                             "もう一度答えてもらう。\n\n" + render_card(args.key, snap))
+        payload = {"option": args.option, "note": args.note or ""}
+        if row["outbound_hash"]:
+            payload["confirmed_outbound_hash"] = row["outbound_hash"]
+        status, res = board_request("POST", f"/api/cards/{urllib.parse.quote(args.key, safe='')}/decide", payload)
+        if status == 409:
+            latest = board_card(args.key)
+            raise SystemExit(decided_elsewhere(latest) if latest else f"カード {args.key} は判断できない: {res}")
+        if status != 200:
+            raise SystemExit(f"決定できなかった（HTTP {status}）: {'; '.join(res.get('details') or []) or res}")
+        c = res["card"]
+        print(f"カード {args.key} を「{c['decision_label']}」で決定した。"
+              "判断ボードにも決定として出て、数秒後に orchestrator へ返送される。")
+
+
+def decided_elsewhere(card: dict) -> str:
+    if card.get("decision_label") and card["state"] in ("decided", "delivered", "failed"):
+        return f"カード {card['key']} は判断ボードで「{card['decision_label']}」と回答済み（state {card['state']}）。"
+    return f"カード {card['key']} は判断待ちではない（state {card['state']}）。"
 
 
 def cmd_status(args) -> None:
@@ -601,6 +767,9 @@ def front_context(conn, sess, include_role: bool) -> str:
     parts += ["- " + fmt(r) for r in new] or ["- なし"]
     parts.append("未解決（止まった作業・判断待ちのカード）:")
     parts += ["- " + fmt(r) for r in open_items] or ["- なし"]
+    cards = present_cards(conn, desk_id, only_new=True)
+    if cards:
+        parts += ["", PRESENT_GUIDE, *cards]
     return "\n".join(parts)
 
 
@@ -635,9 +804,10 @@ def hook_user_prompt(payload: dict) -> None:
             ctx = front_context(conn, sess, include_role=False)
             if prompt == WAKE_TEXT:
                 ctx = ("この発言「·」は利用者ではなく agent-desk の起こし文。急ぎの events を、"
-                       "利用者へ1〜2行で伝える（link を添える）。起こし文には触れない。\n") + ctx
+                       "利用者へ1〜2行で伝える（link を添える）。判断待ちのカードの全文があれば、それは省略せずに出す。"
+                       "起こし文には触れない。\n") + ctx
             else:
-                ctx = ("急ぎ（blocked・failed・delivered）は返事の先頭で、それ以外は話題と関係なければ"
+                ctx = ("急ぎ（blocked・failed・delivered・needs_decision）は返事の先頭で、それ以外は話題と関係なければ"
                        "返事の最後に1行だけ添える。\n") + ctx
             hook_output("UserPromptSubmit", ctx)
         else:
@@ -658,6 +828,9 @@ def hook_session_start(payload: dict) -> None:
             lines += ["- " + fmt(r) for r in recent] or ["- なし"]
             lines.append("未解決（止まった作業・判断待ちのカード）:")
             lines += ["- " + fmt(r) for r in unresolved(conn, sess["desk_id"])] or ["- なし"]
+            cards = present_cards(conn, sess["desk_id"], only_new=False)
+            if cards:
+                lines += ["", PRESENT_GUIDE, *cards]
             hook_output("SessionStart", "\n".join(lines))
         else:
             hook_output("SessionStart", f"desk: {sess['desk_id']} / 役割: {actor_of(sess)}\n" + role_text(sess["role"]))
@@ -786,6 +959,11 @@ def main(argv=None) -> None:
     r.add_argument("--body")
     r.add_argument("--answers", type=int, action="append", help="この event で答えた front の依頼の event 番号")
     r.set_defaults(fn=cmd_report)
+    de = sub.add_parser("decide", help="front: 利用者が会話で答えた判断を判断ボードの決定にする")
+    de.add_argument("key", help="カードの key")
+    de.add_argument("option", help="選択肢の id。選択肢に無い答えは __other__ と --note")
+    de.add_argument("--note", help="利用者の言葉（補足）")
+    de.set_defaults(fn=cmd_decide)
     st = sub.add_parser("status", help="desk の状態")
     st.add_argument("--limit", type=int, default=15)
     st.add_argument("--all", action="store_true", help="閉じた worker も表示する")

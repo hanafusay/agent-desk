@@ -263,9 +263,25 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
-`blocked`・`failed`・`delivered` のときだけ、起こし文「·」で front を起こす。
+`blocked`・`failed`・`delivered`・`needs_decision` のときだけ、起こし文「·」で front を起こす。
 front が返事を書いている間は起こさない。jobd の `agent-desk:tick` が毎分判定し直し、返事が終わってもまだ渡していなければ起こす。
 利用者が直前に話していても待たない。利用者はその答えを待っていることが多いため。
+
+### 判断を会話でも答える
+
+判断待ちのカードは、判断ボードと front の会話の両方に出す。利用者はどちらで答えてもよい。
+
+- orchestrator が `report needs_decision --card <key>` を書くと、agent-desk は判断ボードからカードを読み、写しを desk の DB（`decision_cards`）に残す。カードが無い、または判断待ち（owner が human で state が open）でなければ report を断る。
+- front を起こし、次の hook でカードの全文（題・背景・推奨・論点・選択肢、送信を伴うなら送り先と本文）を渡す。全文を渡した時刻も残す。
+- 利用者が会話で答えたら、front が `agent-desk decide <key> <option> [--note]` を呼ぶ。agent-desk は判断ボードの `POST /api/cards/{key}/decide` を呼び、猶予・返送・`outbound_hash` の照合はボードが今までどおり行う。
+- decide は次のときに断る。
+  - 全文を渡した後に、利用者がまだ話していない（起こし文「·」のターンを含む）
+  - 渡した後にカードの中身が書き換えられた。新しい全文を返し、もう一度答えてもらう
+  - カードが判断ボードで回答済み。ボードでの回答を返す
+- 照合には、front に渡した時点の `outbound_hash` を送る。回答時に読み直した値は使わない。
+- ボードは open 以外のカードの決定を 409 で断るので、ボードと会話で二重に答えても、orchestrator への返送は1回だけ。
+
+判断ボードのアドレスは `DECISION_INBOX_URL`（既定 `http://127.0.0.1:18780`）から読む。
 
 ### worker の片付け
 

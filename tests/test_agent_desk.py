@@ -6,10 +6,21 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
-BIN = Path(__file__).resolve().parent.parent / "bin" / "agent-desk"
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "bin" / "agent-desk"
+sys.path.insert(0, str(ROOT))
+
+from app.delivery import DeliveryService  # noqa: E402
+from app.server import DecisionInboxServer  # noqa: E402
+from app.store import CardStore, compute_outbound_hash  # noqa: E402
 
 FAKE_T3 = """#!/bin/sh
 log="$FAKE_T3_LOG"
@@ -39,7 +50,70 @@ class AgentDeskTest(unittest.TestCase):
         self.env = {**os.environ, "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
                     "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
-                    "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0"}
+                    "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",
+                    # 本番の判断ボードに届かないよう、使わないポートを既定にする。判断のテストは start_board で差し替える
+                    "DECISION_INBOX_URL": "http://127.0.0.1:9"}
+        self.board = None
+
+    def tearDown(self):
+        if self.board:
+            self.board.shutdown()
+            self.board.delivery.shutdown()
+            self.board.server_close()
+
+    def start_board(self):
+        """一時 DB・空きポートの判断ボード。返送は偽の t3 のログに書く。"""
+        env = mock.patch.dict(os.environ, {"FAKE_T3_LOG": str(self.log), "DECISION_INBOX_QUIET": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        store = CardStore(db_path=self.tmp / "board.sqlite3")
+        delivery = DeliveryService(store, grace_seconds=0, delivery_mode="live", t3_bin=str(self.tmp / "t3"))
+        self.board = DecisionInboxServer(("127.0.0.1", 0), store, delivery)
+        threading.Thread(target=self.board.serve_forever, daemon=True).start()
+        self.env["DECISION_INBOX_URL"] = f"http://127.0.0.1:{self.board.server_address[1]}"
+
+    def board_call(self, method, key, action=None, payload=None):
+        path = "/api/cards/" + urllib.parse.quote(key, safe="") + (f"/{action}" if action else "")
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(self.env["DECISION_INBOX_URL"] + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"} if data else {})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def put_card(self, key, **overrides):
+        card = {"project": "架空プロダクトA", "title": "公開範囲を選ぶ", "context": "架空の資料の公開範囲を決める。",
+                "recommendation": "社内だけに公開する。", "issues": [{"question": "誰に見せるか"}],
+                "options": [{"id": "internal", "label": "社内だけ", "effect": "社内だけに公開する"},
+                            {"id": "public", "label": "一般公開", "effect": "誰でも見られるようにする"}],
+                "reply_to": {"kind": "t3", "thread_id": "t-1"}, "created_by": "orchestrator-test"}
+        card.update(overrides)
+        status, res = self.board_call("PUT", key, payload=card)
+        self.assertIn(status, (200, 201), res)
+        return res["card"]
+
+    def wait_state(self, key, state):
+        for _ in range(100):
+            card = self.board_call("GET", key)[1]["card"]
+            if card["state"] == state:
+                return card
+            time.sleep(0.05)
+        self.fail(f"{key} が {state} にならない: {card['state']}")
+
+    def replies(self, key):
+        return [s for s in self.sends() if s.startswith(f"send t-1 [decision-inbox] key={key}")]
+
+    def decision_open(self, key="c1", **card):
+        """ボードにカードを出し、orchestrator が needs_decision を書き、起こされた front が全文を受け取った状態にする。"""
+        self.start_board()
+        self.open_desk()
+        self.put_card(key, **card)
+        self.run_cli("t-1", "report", "needs_decision", "公開範囲を選ぶ", "--card", key)
+        return self.hook("front", "user-prompt", {"prompt": "·"})["additionalContext"]
 
     def run_cli(self, thread, *args, stdin=None, check=True, via_hook=True):
         env = {**self.env, "T3CODE_THREAD_ID": thread}
@@ -127,13 +201,105 @@ class AgentDeskTest(unittest.TestCase):
         self.assertNotIn("send front ·", self.sends())
 
     def test_decision_card_is_unresolved_until_decided(self):
+        self.start_board()
         self.open_desk()
+        self.put_card("c1")
         self.run_cli("t-1", "report", "needs_decision", "公開範囲を選ぶ", "--card", "c1")
         ctx = self.hook("front", "user-prompt", {"prompt": "a"})["additionalContext"]
         self.assertIn("card c1", ctx.split("未解決")[1])
         self.run_cli("t-1", "report", "decided", "社内だけ", "--card", "c1")
         ctx = self.hook("front", "user-prompt", {"prompt": "b"})["additionalContext"]
         self.assertNotIn("card c1", ctx.split("未解決")[1])
+
+    def test_needs_decision_wakes_front_with_full_card(self):
+        outbound = [{"channel": "Slack", "to": "#架空チャンネル", "body": "1行目の本文。\n2行目の本文。"}]
+        ctx = self.decision_open(outbound=outbound, deadline="2026-12-10")
+        self.assertIn("send front ·", self.sends())
+        for text in ("公開範囲を選ぶ（card c1）", "架空の資料の公開範囲を決める。", "社内だけに公開する。",
+                     "論点1: 誰に見せるか", "internal: 社内だけ", "public: 一般公開", "期限: 2026-12-10",
+                     "送り先 #架空チャンネル", "1行目の本文。\n2行目の本文。", "agent-desk decide"):
+            self.assertIn(text, ctx)
+        ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+        self.assertNotIn("1行目の本文。", ctx)  # 全文は1回だけ渡す
+        self.assertIn("card c1", ctx.split("未解決")[1])  # 未解決には残る
+
+    def test_needs_decision_requires_open_card(self):
+        self.start_board()
+        self.open_desk()
+        self.assertNotEqual(self.run_cli("t-1", "report", "needs_decision", "x", check=False).returncode, 0)
+        p = self.run_cli("t-1", "report", "needs_decision", "x", "--card", "none", check=False)
+        self.assertIn("カード none が無い", p.stderr)
+        self.put_card("w1", owner="agent", next_action="様子を見る")
+        p = self.run_cli("t-1", "report", "needs_decision", "x", "--card", "w1", check=False)
+        self.assertIn("判断待ちではない", p.stderr)
+        self.assertNotIn("send front ·", self.sends())  # 記録も起こしもしない
+
+    def test_decide_is_refused_in_the_wake_turn(self):
+        self.decision_open()
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("利用者の発言がまだ無い", p.stderr)
+        self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
+
+    def test_decide_after_user_answer_delivers_once(self):
+        self.decision_open()
+        self.hook("front", "user-prompt", {"prompt": "社内だけで"})
+        out = self.run_cli("front", "decide", "c1", "internal", "--note", "社内だけで").stdout
+        self.assertIn("「社内だけ」で決定した", out)
+        card = self.wait_state("c1", "delivered")
+        self.assertEqual(card["decision_note"], "社内だけで")
+        self.assertEqual(len(self.replies("c1")), 1)
+
+    def test_changed_outbound_is_refused_until_shown_again(self):
+        outbound = [{"channel": "Slack", "to": "#架空チャンネル", "body": "最初の本文。"}]
+        self.decision_open(outbound=outbound)
+        changed = [{"channel": "Slack", "to": "#架空チャンネル", "body": "書き換えた本文。"}]
+        self.put_card("c1", outbound=changed)
+        self.hook("front", "user-prompt", {"prompt": "それで送って"})
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("書き換えられた", p.stderr)
+        self.assertIn("書き換えた本文。", p.stderr)  # 新しい全文をその場で返す
+        self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("利用者の発言がまだ無い", p.stderr)  # 新しい全文を見た後の返事が要る
+        self.hook("front", "user-prompt", {"prompt": "新しい本文で送って"})
+        self.run_cli("front", "decide", "c1", "internal")
+        self.assertEqual(self.wait_state("c1", "delivered")["outbound_hash"], compute_outbound_hash(changed))
+
+    def test_changed_context_without_outbound_is_refused(self):
+        self.decision_open()
+        self.put_card("c1", context="公開範囲の前提が変わった。")
+        self.hook("front", "user-prompt", {"prompt": "社内だけで"})
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("公開範囲の前提が変わった。", p.stderr)
+        self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
+
+    def test_board_first_then_conversation(self):
+        self.decision_open()
+        self.assertEqual(self.board_call("POST", "c1", "decide", {"option": "public"})[0], 200)
+        self.wait_state("c1", "delivered")
+        self.hook("front", "user-prompt", {"prompt": "社内だけで"})
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("判断ボードで「一般公開」と回答済み", p.stderr)
+        self.assertEqual(len(self.replies("c1")), 1)
+
+    def test_conversation_first_then_board(self):
+        self.decision_open()
+        self.hook("front", "user-prompt", {"prompt": "社内だけで"})
+        self.run_cli("front", "decide", "c1", "internal")
+        self.wait_state("c1", "delivered")
+        self.assertEqual(self.board_call("POST", "c1", "decide", {"option": "public"})[0], 409)
+        self.assertEqual(len(self.replies("c1")), 1)
+
+    def test_only_front_decides_cards_of_its_desk(self):
+        self.decision_open()
+        self.hook("front", "user-prompt", {"prompt": "社内だけで"})
+        for thread in ("t-1", "t-2"):
+            p = self.run_cli(thread, "decide", "c1", "internal", check=False)
+            self.assertIn("front だけ", p.stderr)
+        self.put_card("other")  # この desk の needs_decision に載っていないカード
+        p = self.run_cli("front", "decide", "other", "internal", check=False)
+        self.assertIn("判断待ちに無い", p.stderr)
+        self.assertEqual(self.board_call("GET", "other")[1]["card"]["state"], "open")
 
     def cleanup_sends(self):
         return [s for s in self.sends() if s.startswith("send t-1 [agent-desk] cleanup")]
