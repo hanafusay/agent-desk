@@ -14,7 +14,7 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
 `blocked`・`failed`・`delivered` のときだけ、起こし文「·」で front を起こす。
-利用者が5分以内に話していれば起こさず、5分後に、まだ渡していなければ起こす。
+利用者が5分以内に話していれば起こさない。jobd の `agent-desk:tick` が毎分判定し直し、5分たってもまだ渡していなければ起こす。
 
 ## 試し方
 
@@ -26,6 +26,7 @@ front へは通知を送らない。利用者が話しかけたとき、hook が
 
 `~/.claude/settings.json` の hooks から、`agent-desk/bin/agent-desk hook` を含む3件を消す。
 `~/.local/bin/agent-desk` のリンクを消す。
+jobd の `agent-desk:tick` を止める。
 
 ## テスト
 

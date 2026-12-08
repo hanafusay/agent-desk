@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS desks (
   orchestrator_thread TEXT,
   project TEXT NOT NULL,
   created_at REAL NOT NULL,
-  closed_at REAL
+  closed_at REAL,
+  woken_event_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
   thread_id TEXT PRIMARY KEY,
@@ -71,6 +72,8 @@ def connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    if "woken_event_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(desks)")}:
+        conn.execute("ALTER TABLE desks ADD COLUMN woken_event_id INTEGER NOT NULL DEFAULT 0")
     return conn
 
 
@@ -163,37 +166,31 @@ def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str) 
     if kind in NOTIFY_ORCHESTRATOR and desk["orchestrator_thread"] and actor != "orchestrator":
         t3_send(desk["orchestrator_thread"], f"[agent-desk] {actor} {kind}: {summary} (event {event_id})")
     if kind in WAKE_FRONT:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "wake", desk["id"], str(event_id)],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        wake_if_due(conn, desk["id"], time.time())
 
 
-def should_wake(conn, desk_id: str, event_id: int, now: float) -> tuple[bool, float]:
-    """(起こすか, まだ待つ秒数)。待つ秒数が正なら、その後にもう一度判定する。"""
+def wake_if_due(conn, desk_id: str, now: float) -> bool:
+    """front がまだ受け取っていない急ぎの event があり、利用者が話していなければ「·」で起こす。
+
+    同じ event で2回起こさないよう、起こした event を desks.woken_event_id に残す。
+    利用者が話している間は起こさず、`agent-desk tick`（jobd から毎分）が後で判定し直す。
+    """
     desk = desk_of(conn, desk_id)
     front = session_of(conn, desk["front_thread"])
-    if front["seen_event_id"] >= event_id:
-        return False, 0  # 利用者が話しかけ、hook がもう渡した
-    newer = conn.execute("SELECT 1 FROM events WHERE desk_id=? AND id>? AND kind IN (%s)"
-                         % ",".join("?" * len(WAKE_FRONT)), (desk_id, event_id, *WAKE_FRONT)).fetchone()
-    if newer:
-        return False, 0  # 新しい急ぎの event の起こしに任せる
-    wait = (front["last_human_at"] or 0) + QUIET_SECONDS - now
-    if wait > 0:
-        return False, wait
-    return True, 0
+    urgent = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=? AND id>? AND id>? AND kind IN (%s)"
+                          % ",".join("?" * len(WAKE_FRONT)),
+                          (desk_id, front["seen_event_id"], desk["woken_event_id"], *WAKE_FRONT)).fetchone()[0]
+    if not urgent or (front["last_human_at"] or 0) + QUIET_SECONDS > now:
+        return False
+    conn.execute("UPDATE desks SET woken_event_id=? WHERE id=?", (urgent, desk_id))
+    t3_send(desk["front_thread"], WAKE_TEXT)
+    return True
 
 
-def cmd_wake(args) -> None:
-    while True:
-        with connect() as conn:
-            ok, wait = should_wake(conn, args.desk, int(args.event), time.time())
-            if ok:
-                t3_send(desk_of(conn, args.desk)["front_thread"], WAKE_TEXT)
-                return
-        if wait <= 0:
-            return
-        time.sleep(wait + 1)
+def cmd_tick(args) -> None:
+    with connect() as conn:
+        for d in conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall():
+            wake_if_due(conn, d["id"], time.time())
 
 
 # ---------- コマンド ----------
@@ -452,10 +449,7 @@ def main(argv=None) -> None:
     sh = sub.add_parser("show", help="event 1件の詳細")
     sh.add_argument("id", type=int)
     sh.set_defaults(fn=cmd_show)
-    w = sub.add_parser("wake")  # 内部用
-    w.add_argument("desk")
-    w.add_argument("event")
-    w.set_defaults(fn=cmd_wake)
+    sub.add_parser("tick", help="jobd から毎分: 待たせていた起こしを判定する").set_defaults(fn=cmd_tick)
     h = sub.add_parser("hook")
     h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])
     h.set_defaults(fn=cmd_hook)

@@ -50,12 +50,6 @@ class AgentDeskTest(unittest.TestCase):
     def sends(self):
         return [l.rstrip() for l in self.log.read_text().splitlines() if l.startswith("send")]
 
-    def wait_sends(self, n):
-        for _ in range(50):
-            if len(self.sends()) >= n:
-                return
-            time.sleep(0.1)
-
     def open_desk(self):
         out = self.hook("front", "user-prompt", {"prompt": "agent-desk front", "cwd": "/tmp"})
         self.assertIn("front として登録", out["additionalContext"])
@@ -83,8 +77,9 @@ class AgentDeskTest(unittest.TestCase):
     def test_blocked_wakes_front_and_stays_unresolved(self):
         self.open_desk()
         self.run_cli("t-2", "report", "blocked", "DB の権限が無い")
-        self.wait_sends(2)
         self.assertIn("send front ·", self.sends())
+        self.run_cli("x", "tick")
+        self.assertEqual(self.sends().count("send front ·"), 1)  # 同じ event で2回起こさない
         ctx = self.hook("front", "user-prompt", {"prompt": "·"})["additionalContext"]
         self.assertIn("起こし文", ctx)
         ctx = self.hook("front", "user-prompt", {"prompt": "次は？"})["additionalContext"]
@@ -98,10 +93,22 @@ class AgentDeskTest(unittest.TestCase):
         self.open_desk()
         self.hook("front", "user-prompt", {"prompt": "いま話している"})
         self.run_cli("t-1", "report", "delivered", "一覧を納品")
-        time.sleep(1)
+        self.run_cli("x", "tick")
         self.assertNotIn("send front ·", self.sends())
+        self.env["AGENT_DESK_QUIET_SECONDS"] = "0"  # 5分たった扱い
+        self.run_cli("x", "tick")
+        self.assertIn("send front ·", self.sends())
+
+    def test_no_wake_when_user_already_heard(self):
+        self.env["AGENT_DESK_QUIET_SECONDS"] = "600"
+        self.open_desk()
+        self.hook("front", "user-prompt", {"prompt": "いま話している"})
+        self.run_cli("t-1", "report", "delivered", "一覧を納品")
         ctx = self.hook("front", "user-prompt", {"prompt": "続き"})["additionalContext"]
         self.assertIn("一覧を納品", ctx)
+        self.env["AGENT_DESK_QUIET_SECONDS"] = "0"
+        self.run_cli("x", "tick")
+        self.assertNotIn("send front ·", self.sends())
 
     def test_decision_card_is_unresolved_until_decided(self):
         self.open_desk()
