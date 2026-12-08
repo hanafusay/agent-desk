@@ -1,4 +1,14 @@
-# decision-inbox
+# agent-desk
+
+AI エージェントに仕事を任せるときに、人が読むものを「会話担当（front）との会話」と「判断ボード」の2つに絞るための道具です。
+次の2つでできています。
+
+| 部分 | 中身 | 起動 |
+|---|---|---|
+| 判断ボード（旧 decision-inbox） | エージェントが人に求める判断をカードで集める Web アプリ | `python3 serve.py`、CLI は `bin/decision-inbox` |
+| desk | front・orchestrator・worker の連絡を SQLite の events で受け渡す CLI と hooks | `bin/agent-desk` |
+
+## 判断ボード
 
 AI エージェントが人に求める判断を、1つのキューに集めるローカルの Web アプリです。
 エージェントは HTTP でカードを登録し、人は PC かスマホで選択肢を選びます。
@@ -9,13 +19,13 @@ Python の標準ライブラリだけで動き、カードは SQLite に保存�
 待ち受けるのはループバックアドレスだけです。
 UI は日本語です。
 
-## 作った理由
+### 作った理由
 
 複数のエージェントを並行で動かすと、各エージェントがそれぞれのチャットで止まって質問してきます。
 質問が埋もれ、同じ種類の質問に別々の場所で答えることになります。
 decision-inbox では、どのエージェントも同じ形式のカードで質問し、人は1つの一覧から順に判断できます。
 
-## 動作環境と前提
+### 動作環境と前提
 
 T3 Code は必須ではありません。
 判断を T3 Code のスレッドへ返すカードにだけ、T3 Code の `t3` CLI が要ります。
@@ -35,7 +45,7 @@ T3 Code は必須ではありません。
 | `file` | 指定したパスに JSON を書き込むだけなので、T3 Code が無くても動く |
 | `tmux` | 登録は受け付けるが、返す処理はまだ作っていない |
 
-## 起動
+### 起動
 
 ```sh
 python3 serve.py
@@ -69,7 +79,7 @@ tailscale serve --bg --https=18780 http://127.0.0.1:18780
 
 自分用の設定はこのリポジトリに置かず、`serve.py` を起動するサービスマネージャーの環境変数などで渡します。
 
-## セキュリティ
+### セキュリティ
 
 認証はありません。
 ポートに到達できる人は誰でも、すべてのカードを読み、判断できます。
@@ -84,7 +94,7 @@ tailscale serve --bg --https=18780 http://127.0.0.1:18780
 `file` の返信は、カードを登録したエージェントが指定したパスにそのまま書き込みます。
 すべての利用者とすべてのエージェントを信頼できるマシンとネットワークでだけ動かしてください。
 
-## カードの登録
+### カードの登録
 
 ```sh
 curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
@@ -140,7 +150,7 @@ curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
 同じキーで `PUT` すると、カードを置き換えて未判断の状態に戻します。
 ただし、そのカードに送信待ちの判断がある場合は置き換えません。
 
-### 作業カード
+#### 作業カード
 
 `owner` が `agent` か `external` のカードは、人の判断ではなく作業を記録します。
 `options` と `issues` は省略でき、判断はできません（`decide` は 409 を返します）。
@@ -161,7 +171,7 @@ curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
 }
 ```
 
-### 最後の動き
+#### 最後の動き
 
 API は各カードの `last_activity_at` を返します。
 値はサーバーが時計から入れ、リクエストで渡した値は無視します。
@@ -170,7 +180,7 @@ API は各カードの `last_activity_at` を返します。
 画面の経過時間は、閲覧した時刻と `last_activity_at` の差です。
 この機能より前に作ったカードは、起動時に `owner = human`、`last_activity_at = updated_at` として扱います。
 
-## よいカードの書き方
+### よいカードの書き方
 
 - 1枚のカードで聞く判断は1つにする。問いが2つあるときは、それぞれ単独で答えられるように2枚に分けて登録する。
 - 推奨案を先に書き、理由を添える。判断する人がカードだけを読んで答えられるようにする。
@@ -183,7 +193,7 @@ API は各カードの `last_activity_at` を返します。
 - 判断する人本人が決めるべきことだけを聞く。エージェントが自分で決めて取り消せる選択は、キューに入れない。
 - 判断ごとに変わらないキーを使い、更新したときにカードが重複せず置き換わるようにする。
 
-## 返信
+### 返信
 
 取り消しできる時間が過ぎると、判断を送ります。
 返信の本文は次のとおりです。
@@ -204,7 +214,7 @@ API は各カードの `last_activity_at` を返します。
 返信に失敗したカードはエラーの内容とともに `failed` の状態になります。
 UI か CLI から再送してください。
 
-### Issue hook
+#### Issue hook
 
 `DECISION_INBOX_ISSUE_HOOK` に実行ファイルを設定すると、返信を送った後に紐づくチケットを更新できます。
 hook は `issue_id` を持つカードについてだけ、`<hook> <issue_id>` の形で実行します。
@@ -213,7 +223,7 @@ hook は `issue_id` を持つカードについてだけ、`<hook> <issue_id>` �
 hook を設定しない場合、紐づくチケットは UI に表示するだけで、変更しません。
 hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、起動時のログに hook のパスが出ます。
 
-## API と CLI
+### API と CLI
 
 | 操作 | HTTP | CLI |
 |---|---|---|
@@ -229,12 +239,72 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 
 CLI はサーバーのアドレスを `DECISION_INBOX_URL` または `--url` から読みます。
 
-## テスト
+### テスト
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-## ライセンス
+### ライセンス
 
 MIT
+
+## desk（bin/agent-desk）
+
+利用者が読むのを「front（会話担当）との会話」と「判断ボード」だけにする仕組み。
+
+decision-inbox と `dev:orchestrator-mode` は変えない。
+連絡は別の SQLite（`~/.local/state/agent-desk/desk.sqlite3`）の events に1行で書く。
+
+### 役割と流れ
+
+- front：利用者と話す。依頼は `agent-desk ask` で原文のまま渡す。作業とファイル編集は hook が止める。
+- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
+- worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
+
+front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
+`blocked`・`failed`・`delivered` のときだけ、起こし文「·」で front を起こす。
+利用者が5分以内に話していれば起こさない。jobd の `agent-desk:tick` が毎分判定し直し、5分たってもまだ渡していなければ起こす。
+
+### worker の片付け
+
+jobd の `agent-desk:tick` が10分ごとに、次のものを orchestrator へ `[agent-desk] cleanup` で知らせる。
+同じ event について知らせるのは1回だけ。
+
+- done を書いて30分動きが無く、スレッドが実行中でない worker
+- blocked・failed のまま2時間動きの無い worker
+- 閉じたが archive されていない worker（6時間ごとに知らせ直す）
+- 答えた記録（`--answers`・`answered`）の無い、30分以上前の front の依頼
+
+worker を閉じるかは orchestrator が決める。
+done の後に別件の delivered が書かれることがあり、機械では仕事の終わりを決められないため。
+orchestrator は `t3_thread_organize` で archive して `agent-desk archived <名前>` を書く。t3 CLI には archive が無い。
+閉じた worker の blocked は、未解決として front に渡さない。閉じた worker が report を書くと、閉じた状態を戻す。
+
+### 使い方
+
+1. T3 Code で新しいスレッドを作り、`agent-desk front` とだけ送る。
+2. そのスレッドに、普段 orchestrator に頼む作業を頼む。
+
+### 外し方
+
+`~/.claude/settings.json` の hooks から、`agent-desk/bin/agent-desk hook` を含む3件を消す。
+`~/.local/bin/agent-desk` のリンクを消す。
+jobd の `agent-desk:tick` を止める。
+
+### テスト
+
+```
+python3 -m unittest tests/test_agent_desk.py
+```
+
+### 環境変数
+
+| 名前 | 既定 | 内容 |
+|---|---|---|
+| `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
+| `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数 |
+| `AGENT_DESK_QUIET_SECONDS` | `300` | 利用者が話してから front を起こさない秒数 |
+| `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
+| `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
+| `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |

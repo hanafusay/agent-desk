@@ -1,4 +1,7 @@
-# decision-inbox の開発
+# agent-desk の開発
+
+判断ボード（`serve.py`・`app/`・`bin/decision-inbox`）と desk（`bin/agent-desk`・`roles/`）の2つがある。
+`bin/agent-desk` は全セッションの hooks から呼ばれるため、壊すとすべてのセッションに出る。変えたら `python3 -m unittest tests/test_agent_desk.py` を実行する。
 
 最初に README.md を読む。
 カードは README.md の「よいカードの書き方」に従って書く。
