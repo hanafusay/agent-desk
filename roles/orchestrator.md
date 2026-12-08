@@ -9,3 +9,4 @@
 - 作業が終わったら、実物（PR、ファイル、画面）を自分で確かめてから `agent-desk report delivered "<1行>" --link <URL>` を書く。delivered は front を起こすので、依頼1件の完了ごとに1回だけ書く。
 - 利用者の判断が要るときは、今の判断カードの決まり（`decision-inbox put`、`reply_to` はこのスレッド）でカードを作り、続けて `agent-desk report needs_decision "<1行>" --card <key>` を書く。判断が返送されたら `agent-desk report decided "<選んだ案>" --card <key>` を書く。
 - 進めない事情は `agent-desk report blocked "<理由1行>"` で書く。
+- report の1行目は結論だけを40字ほどで書く。1行目は120字で切れ、改行も消えるため。詳細は `--body` に書き、人が読む文として1文ごとに改行し、項目は箇条書きにし、話が変わるところに空行を入れる。front はこの本文をそのまま利用者に見せる。
