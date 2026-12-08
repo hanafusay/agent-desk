@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""agent-desk 試行版: front・orchestrator・worker の連絡を SQLite の events で受け渡す。
+
+利用者が読むのは front の会話だけにする。front へは通知を送らず、
+利用者が話しかけたときに hook が events を渡す。急ぎのときだけ「·」で front を起こす。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
+T3_BIN = os.environ.get("AGENT_DESK_T3", "t3")
+T3_START_ARGS = os.environ.get("AGENT_DESK_T3_START_ARGS", "--provider claudeAgent --model claude-opus-5-5").split()
+QUIET_SECONDS = int(os.environ.get("AGENT_DESK_QUIET_SECONDS", "300"))
+WAKE_TEXT = "·"
+
+KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
+NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
+WAKE_FRONT = {"blocked", "failed", "delivered"}
+FRONT_BLOCKED_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit",
+                       "mcp__t3-code__t3_thread_send", "mcp__t3-code__t3_thread_launch",
+                       "mcp__t3-code__delegate_task"}
+WORKER_BLOCKED_TOOLS = {"mcp__t3-code__t3_thread_send", "mcp__t3-code__t3_thread_launch"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS desks (
+  id TEXT PRIMARY KEY,
+  front_thread TEXT NOT NULL,
+  orchestrator_thread TEXT,
+  project TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  closed_at REAL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  thread_id TEXT PRIMARY KEY,
+  desk_id TEXT NOT NULL REFERENCES desks(id),
+  role TEXT NOT NULL CHECK (role IN ('front','orchestrator','worker')),
+  name TEXT,
+  seen_event_id INTEGER NOT NULL DEFAULT 0,
+  last_human_at REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  desk_id TEXT NOT NULL REFERENCES desks(id),
+  actor TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body TEXT,
+  link TEXT,
+  card_key TEXT,
+  at REAL NOT NULL
+);
+"""
+
+
+# ---------- 保存 ----------
+
+def connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def session_of(conn, thread_id: str | None):
+    if not thread_id:
+        return None
+    return conn.execute("SELECT * FROM sessions WHERE thread_id=?", (thread_id,)).fetchone()
+
+
+def desk_of(conn, desk_id: str):
+    return conn.execute("SELECT * FROM desks WHERE id=?", (desk_id,)).fetchone()
+
+
+def actor_of(sess) -> str:
+    return f"worker:{sess['name']}" if sess["role"] == "worker" else sess["role"]
+
+
+def new_desk_id(conn) -> str:
+    day = datetime.now().strftime("%Y%m%d")
+    n = conn.execute("SELECT COUNT(*) FROM desks WHERE id LIKE ?", (f"d-{day}-%",)).fetchone()[0]
+    return f"d-{day}-{n + 1:02d}"
+
+
+def add_event(conn, desk_id, actor, kind, summary, body=None, link=None, card_key=None) -> int:
+    if kind not in KINDS:
+        raise SystemExit(f"kind は {', '.join(KINDS)} のどれか: {kind}")
+    summary = " ".join(summary.split())[:120]
+    cur = conn.execute(
+        "INSERT INTO events(desk_id,actor,kind,summary,body,link,card_key,at) VALUES(?,?,?,?,?,?,?,?)",
+        (desk_id, actor, kind, summary, body, link, card_key, time.time()))
+    return cur.lastrowid
+
+
+def unresolved(conn, desk_id: str) -> list[sqlite3.Row]:
+    """止まったままの作業（最後の event が blocked/failed の worker）と、判断待ちのカード。"""
+    rows = conn.execute("SELECT * FROM events WHERE desk_id=? ORDER BY id", (desk_id,)).fetchall()
+    last_by_worker: dict[str, sqlite3.Row] = {}
+    open_cards: dict[str, sqlite3.Row] = {}
+    for r in rows:
+        if r["actor"].startswith("worker:"):
+            last_by_worker[r["actor"]] = r
+        if r["kind"] == "needs_decision" and r["card_key"]:
+            open_cards[r["card_key"]] = r
+        if r["kind"] == "decided" and r["card_key"]:
+            open_cards.pop(r["card_key"], None)
+    stuck = [r for r in last_by_worker.values() if r["kind"] in ("blocked", "failed")]
+    return sorted(stuck + list(open_cards.values()), key=lambda r: r["id"])
+
+
+def fmt(r) -> str:
+    extra = f" {r['link']}" if r["link"] else ""
+    card = f" [card {r['card_key']}]" if r["card_key"] else ""
+    return f"#{r['id']} {r['actor']} {r['kind']}: {r['summary']}{card}{extra}"
+
+
+# ---------- T3 ----------
+
+def t3_send(thread_id: str, text: str) -> None:
+    proc = subprocess.run([T3_BIN, "thread", "send", thread_id, "-"], input=text, text=True,
+                          capture_output=True, timeout=30)
+    if proc.returncode != 0:
+        raise SystemExit(f"t3 thread send に失敗: {(proc.stderr or proc.stdout).strip()}")
+
+
+def t3_start(project: str, title: str, text: str) -> str:
+    proc = subprocess.run([T3_BIN, "thread", "start", *T3_START_ARGS, "--title", title, "--json", project, "-"],
+                          input=text, text=True, capture_output=True, timeout=60)
+    if proc.returncode != 0:
+        raise SystemExit(f"t3 thread start に失敗: {(proc.stderr or proc.stdout).strip()}")
+    out = proc.stdout.strip()
+    try:
+        data = json.loads(out)
+        return data.get("threadId") or data.get("id")
+    except json.JSONDecodeError:
+        return out.split()[-1]
+
+
+def role_text(role: str) -> str:
+    return (ROOT / "roles" / f"{role}.md").read_text(encoding="utf-8")
+
+
+def start_message(role: str, desk_id: str, task: str) -> str:
+    return (f"{task}\n\n---\nこのスレッドは agent-desk の {role}（desk {desk_id}）。"
+            f"最初に `agent-desk role` を実行して、役割の指示を読んでから作業する。")
+
+
+# ---------- 通知と起こし ----------
+
+def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str) -> None:
+    if kind in NOTIFY_ORCHESTRATOR and desk["orchestrator_thread"] and actor != "orchestrator":
+        t3_send(desk["orchestrator_thread"], f"[agent-desk] {actor} {kind}: {summary} (event {event_id})")
+    if kind in WAKE_FRONT:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "wake", desk["id"], str(event_id)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
+def should_wake(conn, desk_id: str, event_id: int, now: float) -> tuple[bool, float]:
+    """(起こすか, まだ待つ秒数)。待つ秒数が正なら、その後にもう一度判定する。"""
+    desk = desk_of(conn, desk_id)
+    front = session_of(conn, desk["front_thread"])
+    if front["seen_event_id"] >= event_id:
+        return False, 0  # 利用者が話しかけ、hook がもう渡した
+    newer = conn.execute("SELECT 1 FROM events WHERE desk_id=? AND id>? AND kind IN (%s)"
+                         % ",".join("?" * len(WAKE_FRONT)), (desk_id, event_id, *WAKE_FRONT)).fetchone()
+    if newer:
+        return False, 0  # 新しい急ぎの event の起こしに任せる
+    wait = (front["last_human_at"] or 0) + QUIET_SECONDS - now
+    if wait > 0:
+        return False, wait
+    return True, 0
+
+
+def cmd_wake(args) -> None:
+    while True:
+        with connect() as conn:
+            ok, wait = should_wake(conn, args.desk, int(args.event), time.time())
+            if ok:
+                t3_send(desk_of(conn, args.desk)["front_thread"], WAKE_TEXT)
+                return
+        if wait <= 0:
+            return
+        time.sleep(wait + 1)
+
+
+# ---------- コマンド ----------
+
+def me(conn):
+    sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
+    if not sess:
+        raise SystemExit("このスレッドは agent-desk に登録されていない（T3CODE_THREAD_ID で探した）。")
+    return sess
+
+
+def cmd_role(args) -> None:
+    with connect() as conn:
+        sess = me(conn)
+        print(f"desk: {sess['desk_id']} / 役割: {sess['role']}" + (f" / 名前: {sess['name']}" if sess["name"] else ""))
+        print(role_text(sess["role"]))
+
+
+def cmd_ask(args) -> None:
+    text = sys.stdin.read() if args.text == "-" else args.text
+    with connect() as conn:
+        sess = me(conn)
+        if sess["role"] != "front":
+            raise SystemExit("ask は front だけが使う。")
+        desk = desk_of(conn, sess["desk_id"])
+        eid = add_event(conn, desk["id"], "front", "request", text.splitlines()[0], body=text)
+        if desk["orchestrator_thread"]:
+            t3_send(desk["orchestrator_thread"],
+                    f"[agent-desk] front request: {text.splitlines()[0][:80]} (event {eid}、全文は agent-desk show {eid})")
+        else:
+            tid = t3_start(desk["project"], f"orchestrator {desk['id']}",
+                           start_message("orchestrator", desk["id"], text))
+            conn.execute("UPDATE desks SET orchestrator_thread=? WHERE id=?", (tid, desk["id"]))
+            conn.execute("INSERT INTO sessions(thread_id,desk_id,role) VALUES(?,?,'orchestrator')", (tid, desk["id"]))
+        print(f"event {eid} として orchestrator へ渡した。")
+
+
+def cmd_spawn(args) -> None:
+    text = sys.stdin.read() if args.task == "-" else args.task
+    with connect() as conn:
+        sess = me(conn)
+        if sess["role"] != "orchestrator":
+            raise SystemExit("spawn は orchestrator だけが使う。")
+        desk = desk_of(conn, sess["desk_id"])
+        if conn.execute("SELECT 1 FROM sessions WHERE desk_id=? AND name=?", (desk["id"], args.name)).fetchone():
+            raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
+        tid = t3_start(args.project or desk["project"], args.name, start_message("worker", desk["id"], text))
+        conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name) VALUES(?,?,'worker',?)",
+                     (tid, desk["id"], args.name))
+        print(f"{args.name} を起こした: thread {tid}")
+
+
+def cmd_report(args) -> None:
+    with connect() as conn:
+        sess = me(conn)
+        if sess["role"] == "front":
+            raise SystemExit("front は report を使わない。依頼は ask で渡す。")
+        if args.kind == "request":
+            raise SystemExit("request は front の ask で書く。")
+        desk = desk_of(conn, sess["desk_id"])
+        actor = actor_of(sess)
+        eid = add_event(conn, desk["id"], actor, args.kind, args.summary,
+                        body=args.body, link=args.link, card_key=args.card)
+        after_event(conn, desk, eid, args.kind, actor, " ".join(args.summary.split())[:120])
+        print(f"event {eid} を記録した。")
+
+
+def cmd_status(args) -> None:
+    with connect() as conn:
+        sess = me(conn)
+        desk_id = sess["desk_id"]
+        print(f"desk {desk_id}")
+        for r in conn.execute("SELECT role,name,thread_id FROM sessions WHERE desk_id=? ORDER BY role,name",
+                              (desk_id,)):
+            print(f"  {r['role']}{' ' + r['name'] if r['name'] else ''}: {r['thread_id']}")
+        print("未解決:")
+        for r in unresolved(conn, desk_id) or []:
+            print("  " + fmt(r))
+        print("最近の events:")
+        for r in conn.execute("SELECT * FROM events WHERE desk_id=? ORDER BY id DESC LIMIT ?",
+                              (desk_id, args.limit)).fetchall()[::-1]:
+            print("  " + fmt(r))
+
+
+def cmd_show(args) -> None:
+    with connect() as conn:
+        r = conn.execute("SELECT * FROM events WHERE id=?", (args.id,)).fetchone()
+        if not r:
+            raise SystemExit(f"event {args.id} は無い。")
+        print(fmt(r))
+        print(datetime.fromtimestamp(r["at"]).strftime("%Y-%m-%d %H:%M"))
+        if r["body"]:
+            print(r["body"])
+
+
+# ---------- hooks ----------
+
+def front_context(conn, sess, include_role: bool) -> str:
+    desk_id = sess["desk_id"]
+    new = conn.execute("SELECT * FROM events WHERE desk_id=? AND id>? AND actor!='front' ORDER BY id",
+                       (desk_id, sess["seen_event_id"])).fetchall()
+    open_items = unresolved(conn, desk_id)
+    top = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=?", (desk_id,)).fetchone()[0] or 0
+    conn.execute("UPDATE sessions SET seen_event_id=? WHERE thread_id=?", (top, sess["thread_id"]))
+    parts = []
+    if include_role:
+        parts.append(role_text("front"))
+    parts.append(f"[agent-desk desk {desk_id}] 前回から増えた events:")
+    parts += ["- " + fmt(r) for r in new] or ["- なし"]
+    parts.append("未解決（止まった作業・判断待ちのカード）:")
+    parts += ["- " + fmt(r) for r in open_items] or ["- なし"]
+    return "\n".join(parts)
+
+
+def hook_output(event: str, context: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}},
+                     ensure_ascii=False))
+
+
+def hook_user_prompt(payload: dict) -> None:
+    thread_id = os.environ.get("T3CODE_THREAD_ID")
+    if not thread_id:
+        return
+    prompt = (payload.get("prompt") or "").strip()
+    with connect() as conn:
+        sess = session_of(conn, thread_id)
+        if prompt == "agent-desk front" and not sess:
+            desk_id = new_desk_id(conn)
+            conn.execute("INSERT INTO desks(id,front_thread,project,created_at) VALUES(?,?,?,?)",
+                         (desk_id, thread_id, payload.get("cwd") or os.getcwd(), time.time()))
+            conn.execute("INSERT INTO sessions(thread_id,desk_id,role,last_human_at) VALUES(?,?,'front',?)",
+                         (thread_id, desk_id, time.time()))
+            sess = session_of(conn, thread_id)
+            hook_output("UserPromptSubmit", f"このスレッドを agent-desk の front として登録した（desk {desk_id}）。"
+                        "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"))
+            return
+        if not sess:
+            return
+        if sess["role"] == "front":
+            if prompt != WAKE_TEXT:
+                conn.execute("UPDATE sessions SET last_human_at=? WHERE thread_id=?", (time.time(), thread_id))
+            ctx = front_context(conn, sess, include_role=False)
+            if prompt == WAKE_TEXT:
+                ctx = ("この発言「·」は利用者ではなく agent-desk の起こし文。急ぎの events を、"
+                       "利用者へ1〜2行で伝える（link を添える）。起こし文には触れない。\n") + ctx
+            else:
+                ctx = ("急ぎ（blocked・failed・delivered）は返事の先頭で、それ以外は話題と関係なければ"
+                       "返事の最後に1行だけ添える。\n") + ctx
+            hook_output("UserPromptSubmit", ctx)
+        else:
+            hook_output("UserPromptSubmit", f"[agent-desk desk {sess['desk_id']} / {actor_of(sess)}] "
+                        "役割の指示は `agent-desk role`。報告は `agent-desk report` で書き、"
+                        "他のスレッドへ直接送らない。")
+
+
+def hook_session_start(payload: dict) -> None:
+    with connect() as conn:
+        sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
+        if not sess:
+            return
+        if sess["role"] == "front":
+            recent = conn.execute("SELECT * FROM events WHERE desk_id=? ORDER BY id DESC LIMIT 10",
+                                  (sess["desk_id"],)).fetchall()[::-1]
+            lines = [role_text("front"), f"[agent-desk desk {sess['desk_id']}] 会話の圧縮後に渡し直す。最近の events:"]
+            lines += ["- " + fmt(r) for r in recent] or ["- なし"]
+            lines.append("未解決（止まった作業・判断待ちのカード）:")
+            lines += ["- " + fmt(r) for r in unresolved(conn, sess["desk_id"])] or ["- なし"]
+            hook_output("SessionStart", "\n".join(lines))
+        else:
+            hook_output("SessionStart", f"desk: {sess['desk_id']} / 役割: {actor_of(sess)}\n" + role_text(sess["role"]))
+
+
+def deny(reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": reason}}, ensure_ascii=False))
+
+
+def hook_pre_tool(payload: dict) -> None:
+    with connect() as conn:
+        sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
+    if not sess:
+        return
+    tool = payload.get("tool_name", "")
+    command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
+    if sess["role"] == "front":
+        if tool in FRONT_BLOCKED_TOOLS:
+            deny("front は作業や他スレッドへの送信をしない。作業の依頼は `agent-desk ask` で orchestrator へ渡す。")
+        elif tool == "Bash" and not command.lstrip().startswith("agent-desk"):
+            deny("front の Bash は `agent-desk` だけ。ファイルを読むなら Read を使う。作業は `agent-desk ask` で渡す。")
+    elif sess["role"] == "worker":
+        if tool in WORKER_BLOCKED_TOOLS or "t3 thread send" in command or "decision-inbox put" in command:
+            deny("worker は他のスレッドへ送らず、判断カードも作らない。`agent-desk report <kind> \"<1行>\"` で記録する。")
+
+
+def cmd_hook(args) -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        payload = {}
+    {"user-prompt": hook_user_prompt, "session-start": hook_session_start,
+     "pre-tool": hook_pre_tool}[args.event](payload)
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(prog="agent-desk")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("role", help="自分の役割の指示を表示する").set_defaults(fn=cmd_role)
+    a = sub.add_parser("ask", help="front: 依頼を原文で orchestrator へ渡す")
+    a.add_argument("text", help="依頼の原文。- なら標準入力")
+    a.set_defaults(fn=cmd_ask)
+    s = sub.add_parser("spawn", help="orchestrator: worker のスレッドを起こす")
+    s.add_argument("name")
+    s.add_argument("task", help="依頼文。- なら標準入力")
+    s.add_argument("--project", help="worker を動かすプロジェクト（パス）。省略時は desk と同じ")
+    s.set_defaults(fn=cmd_spawn)
+    r = sub.add_parser("report", help="worker・orchestrator: event を1行で書く")
+    r.add_argument("kind", choices=KINDS)
+    r.add_argument("summary")
+    r.add_argument("--link")
+    r.add_argument("--card")
+    r.add_argument("--body")
+    r.set_defaults(fn=cmd_report)
+    st = sub.add_parser("status", help="desk の状態")
+    st.add_argument("--limit", type=int, default=15)
+    st.set_defaults(fn=cmd_status)
+    sh = sub.add_parser("show", help="event 1件の詳細")
+    sh.add_argument("id", type=int)
+    sh.set_defaults(fn=cmd_show)
+    w = sub.add_parser("wake")  # 内部用
+    w.add_argument("desk")
+    w.add_argument("event")
+    w.set_defaults(fn=cmd_wake)
+    h = sub.add_parser("hook")
+    h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])
+    h.set_defaults(fn=cmd_hook)
+    args = p.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

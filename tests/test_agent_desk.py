@@ -1,0 +1,130 @@
+"""agent-desk 試行版の動作テスト。t3 は偽物に置き換え、送った内容をファイルへ記録する。"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent.parent / "bin" / "agent-desk"
+
+FAKE_T3 = """#!/bin/sh
+log="$FAKE_T3_LOG"
+body=$(cat)
+if [ "$2" = "start" ]; then
+  n=$(grep -c '^start' "$log")
+  printf 'start %s\\n' "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
+  echo "{\\"threadId\\": \\"t-$((n+1))\\"}"
+else
+  printf 'send %s %s\\n' "$3" "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
+fi
+"""
+
+
+class AgentDeskTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake = self.tmp / "t3"
+        fake.write_text(FAKE_T3)
+        fake.chmod(0o755)
+        self.log = self.tmp / "t3.log"
+        self.log.touch()
+        self.env = {**os.environ, "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
+                    "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
+                    "AGENT_DESK_QUIET_SECONDS": "0"}
+
+    def run_cli(self, thread, *args, stdin=None, check=True):
+        env = {**self.env, "T3CODE_THREAD_ID": thread}
+        p = subprocess.run([sys.executable, str(BIN), *args], input=stdin, text=True,
+                           capture_output=True, env=env)
+        if check and p.returncode != 0:
+            self.fail(p.stderr)
+        return p
+
+    def hook(self, thread, event, payload):
+        out = self.run_cli(thread, "hook", event, stdin=json.dumps(payload)).stdout
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def sends(self):
+        return [l.rstrip() for l in self.log.read_text().splitlines() if l.startswith("send")]
+
+    def wait_sends(self, n):
+        for _ in range(50):
+            if len(self.sends()) >= n:
+                return
+            time.sleep(0.1)
+
+    def open_desk(self):
+        out = self.hook("front", "user-prompt", {"prompt": "agent-desk front", "cwd": "/tmp"})
+        self.assertIn("front として登録", out["additionalContext"])
+        self.run_cli("front", "ask", "請求書の一覧を作って")
+        # 偽の t3 は最初の start に t-1 を返す
+        self.run_cli("t-1", "spawn", "エンジニア1", "一覧を作る")  # t-2
+
+    def test_unregistered_thread_is_untouched(self):
+        self.assertIsNone(self.hook("other", "user-prompt", {"prompt": "こんにちは"}))
+        self.assertIsNone(self.hook("other", "pre-tool", {"tool_name": "Edit"}))
+
+    def test_worker_done_notifies_orchestrator_only(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "done", "一覧を作成", "--link", "https://example.com/pr/1")
+        self.assertEqual(self.sends(), ["send t-1 [agent-desk] worker:エンジニア1 done: 一覧を作成 (event 2)"])
+
+    def test_front_receives_events_on_next_prompt(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "progress", "半分できた")
+        ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+        self.assertIn("半分できた", ctx)
+        ctx = self.hook("front", "user-prompt", {"prompt": "ほかは？"})["additionalContext"]
+        self.assertNotIn("半分できた", ctx)  # 渡し済みは繰り返さない
+
+    def test_blocked_wakes_front_and_stays_unresolved(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "blocked", "DB の権限が無い")
+        self.wait_sends(2)
+        self.assertIn("send front ·", self.sends())
+        ctx = self.hook("front", "user-prompt", {"prompt": "·"})["additionalContext"]
+        self.assertIn("起こし文", ctx)
+        ctx = self.hook("front", "user-prompt", {"prompt": "次は？"})["additionalContext"]
+        self.assertIn("DB の権限が無い", ctx.split("未解決")[1])  # 解決まで毎回渡す
+        self.run_cli("t-2", "report", "done", "権限をもらって完了")
+        ctx = self.hook("front", "user-prompt", {"prompt": "次は？"})["additionalContext"]
+        self.assertNotIn("DB の権限が無い", ctx.split("未解決")[1])
+
+    def test_no_wake_while_user_is_talking(self):
+        self.env["AGENT_DESK_QUIET_SECONDS"] = "600"
+        self.open_desk()
+        self.hook("front", "user-prompt", {"prompt": "いま話している"})
+        self.run_cli("t-1", "report", "delivered", "一覧を納品")
+        time.sleep(1)
+        self.assertNotIn("send front ·", self.sends())
+        ctx = self.hook("front", "user-prompt", {"prompt": "続き"})["additionalContext"]
+        self.assertIn("一覧を納品", ctx)
+
+    def test_decision_card_is_unresolved_until_decided(self):
+        self.open_desk()
+        self.run_cli("t-1", "report", "needs_decision", "公開範囲を選ぶ", "--card", "c1")
+        ctx = self.hook("front", "user-prompt", {"prompt": "a"})["additionalContext"]
+        self.assertIn("card c1", ctx.split("未解決")[1])
+        self.run_cli("t-1", "report", "decided", "社内だけ", "--card", "c1")
+        ctx = self.hook("front", "user-prompt", {"prompt": "b"})["additionalContext"]
+        self.assertNotIn("card c1", ctx.split("未解決")[1])
+
+    def test_role_guards(self):
+        self.open_desk()
+        deny = lambda out: out and out["permissionDecision"] == "deny"
+        self.assertTrue(deny(self.hook("front", "pre-tool", {"tool_name": "Edit"})))
+        self.assertTrue(deny(self.hook("front", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": "ls"}})))
+        self.assertIsNone(self.hook("front", "pre-tool", {"tool_name": "Bash",
+                                                          "tool_input": {"command": "agent-desk status"}}))
+        self.assertIsNone(self.hook("front", "pre-tool", {"tool_name": "Read"}))
+        self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "mcp__t3-code__t3_thread_send"})))
+        self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "Bash",
+                                                           "tool_input": {"command": "t3 thread send t-1 hi"}})))
+        self.assertIsNone(self.hook("t-1", "pre-tool", {"tool_name": "Edit"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
