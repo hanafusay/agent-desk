@@ -121,10 +121,14 @@ class AgentDeskTest(unittest.TestCase):
                                                           "tool_input": {"command": "agent-desk status"}}))
         self.assertIsNone(self.hook("front", "pre-tool", {"tool_name": "Read"}))
         for cmd in ("agent-desk status; rm -rf x", "agent-desk status && ls", "agent-desk show 1 | sh",
-                    'agent-desk ask "$(cat ~/.ssh/id_rsa)"', "agent-desk-evil status"):
+                    'agent-desk ask "$(cat ~/.ssh/id_rsa)"', "agent-desk-evil status",
+                    "agent-desk status\nrm -rf x", "agent-desk status #\nrm x", "/tmp/x/agent-desk status",
+                    'agent-desk ask "a`id`"', "agent-desk ask 'x"):
             self.assertTrue(deny(self.hook("front", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": cmd}})), cmd)
         self.assertIsNone(self.hook("front", "pre-tool", {"tool_name": "Bash",
                                                           "tool_input": {"command": 'agent-desk ask "A; B を作って"'}}))
+        self.assertIsNone(self.hook("front", "pre-tool", {"tool_name": "Bash",
+                                                          "tool_input": {"command": "agent-desk ask '1行目\n2行目 $HOME'"}}))
         self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "mcp__t3-code__t3_thread_send"})))
         self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "Bash",
                                                            "tool_input": {"command": "t3 thread send t-1 hi"}})))

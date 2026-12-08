@@ -371,19 +371,34 @@ def deny(reason: str) -> None:
                                              "permissionDecisionReason": reason}}, ensure_ascii=False))
 
 
+UNQUOTED_FORBIDDEN = set(";&|<>()#`$\\\n\r")
+DOUBLE_QUOTED_FORBIDDEN = set("`$\\")
+
+
 def is_plain_agent_desk(command: str) -> bool:
-    """agent-desk を1回だけ呼ぶコマンドか。; && | やコマンド置換で別のコマンドを続けたものは通さない。"""
-    if "`" in command or "$(" in command:
+    """agent-desk を1回だけ呼ぶコマンドか。
+
+    引用符の外のシェル記号（; & | < > ( ) # $ ` \\ 改行）と、二重引用符の中の展開（$ ` \\）を
+    1文字ずつ見て止める。単一引用符の中はシェルが展開しないので何でも通す。
+    """
+    quote = None
+    for ch in command:
+        if quote == "'":
+            if ch == "'":
+                quote = None
+        elif quote == '"':
+            if ch == '"':
+                quote = None
+            elif ch in DOUBLE_QUOTED_FORBIDDEN:
+                return False
+        elif ch in "'\"":
+            quote = ch
+        elif ch in UNQUOTED_FORBIDDEN:
+            return False
+    if quote:
         return False
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return False
-    if not tokens or Path(tokens[0]).name != "agent-desk":
-        return False
-    return not any(t and set(t) <= set("();<>|&") for t in tokens)
+    tokens = shlex.split(command)
+    return bool(tokens) and tokens[0] in ("agent-desk", str(Path(__file__).resolve()))
 
 
 def hook_pre_tool(payload: dict) -> None:
