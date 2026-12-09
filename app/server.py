@@ -242,7 +242,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json_body()
-            card, created = self.server.store.upsert_card(key, body)
+            host = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
+            card, created = self.server.store.upsert_card(
+                key, body, allow_local_paths=host in ALLOWED_LOOPBACK_HOSTS
+            )
             self._send_json(201 if created else 200, {"card": card, "created": created})
         except ValidationError as exc:
             self._send_json(400, {"error": "validation_error", "details": exc.details})

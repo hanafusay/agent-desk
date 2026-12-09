@@ -586,8 +586,13 @@ class CardStore:
             if f.is_file() and f.name not in used:
                 f.unlink(missing_ok=True)
 
-    def upsert_card(self, key: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def upsert_card(
+        self, key: str, payload: dict[str, Any], *, allow_local_paths: bool = True
+    ) -> tuple[dict[str, Any], bool]:
         data = validate_card_payload(key, payload)
+        if not allow_local_paths and any("path" in m for m in data["media"]):
+            # tailnet から届いた登録に Mac のファイルを読ませない。path は同じマシンのエージェントだけが使う
+            raise ValidationError(["media[].path は 127.0.0.1 などループバックのアドレスからの登録でだけ使えます"])
         ts = now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(

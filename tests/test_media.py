@@ -144,6 +144,18 @@ class MediaTest(unittest.TestCase):
         self.http("DELETE", "/api/cards/c2")
         self.assertFalse(path.exists())
 
+    def test_tailnet_requests_cannot_read_local_files(self) -> None:
+        """tailscale serve 経由の登録（Host が tailnet の名前）では、Mac のファイルを読ませない。"""
+        self.server.allowed_hosts.add("board.example.ts.net")
+        tailnet = {"Host": "board.example.ts.net"}
+        png = self.file("a.png", PNG)
+        status, _, raw = self.http("PUT", "/api/cards/c1", card(media=[png]), headers=tailnet)
+        self.assertEqual(status, 400, raw)
+        self.assertNotIn("a.png", json.loads(raw)["details"][0])
+        media_id = self.put("c0", media=[png])[1]["card"]["media"][0]["id"]
+        status, _, raw = self.http("PUT", "/api/cards/c1", card(media=[{"id": media_id}]), headers=tailnet)
+        self.assertEqual(status, 201, raw)
+
     def test_caption_follows_line_length_rule(self) -> None:
         status, res = self.put("c1", media=[{"path": self.file("a.png", PNG), "caption": "あ" * 81}])
         self.assertEqual(status, 400)
