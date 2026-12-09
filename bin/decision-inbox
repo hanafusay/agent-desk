@@ -41,6 +41,15 @@ def cmd_put(base_url: str, args: argparse.Namespace) -> int:
     else:
         raw = Path(args.file).read_text(encoding="utf-8")
     payload = json.loads(raw)
+    media = payload.get("media")
+    if isinstance(media, list):
+        # サーバーはこの CLI と同じマシンでファイルを読むので、相対パスは CLI の作業ディレクトリから絶対パスにする
+        payload["media"] = [
+            {**m, "path": str(Path(m["path"]).expanduser().resolve())}
+            if isinstance(m, dict) and isinstance(m.get("path"), str)
+            else str(Path(m).expanduser().resolve()) if isinstance(m, str) else m
+            for m in media
+        ]
     key = args.key or payload.get("key")
     if not key:
         print("error: key を --key または JSON 内の key で指定してください", file=sys.stderr)

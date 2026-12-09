@@ -21,6 +21,10 @@ DECISION_OWNER = "human"
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "state" / "decision-inbox" / "decision_inbox.sqlite3"
 
+MAX_MEDIA_PER_CARD = 10
+MAX_MEDIA_BYTES = 200 * 1024 * 1024
+MEDIA_ID = re.compile(r"^[0-9a-f]{64}$")
+
 MAX_LINE_WIDTH = 80
 _URL_ONLY_LINE = re.compile(r"^(?:[-*・]\s*)?<?https?://\S+>?$")
 
@@ -94,6 +98,64 @@ def long_line_errors(field: str, text: Any) -> list[str]:
                 f"1文ごとに改行し、日付や項目が並ぶときは1件1行にしてください: 「{head}…」"
             )
     return errors
+
+
+def sniff_media(head: bytes) -> tuple[str, str, str] | None:
+    """先頭のバイト列から形式を決める。拡張子は信じない。返り値は (拡張子, MIME, image|video)。"""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png", "image"
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg", "image"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif", "image/gif", "image"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp", "image/webp", "image"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand == b"qt  ":
+            return ".mov", "video/quicktime", "video"
+        if brand[:3] in (b"avi", b"hei", b"mif", b"hev"):
+            return None
+        return ".mp4", "video/mp4", "video"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return ".webm", "video/webm", "video"
+    return None
+
+
+def _parse_media_payload(raw: Any, errors: list[str]) -> list[dict[str, str]]:
+    """media[] を {path} か {id} と caption の組にする。ファイルの中身は CardStore が取り込むときに確かめる。"""
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, list):
+        errors.append("media は配列で指定してください")
+        return []
+    if len(raw) > MAX_MEDIA_PER_CARD:
+        errors.append(f"media は{MAX_MEDIA_PER_CARD}件までにしてください")
+        return []
+    items: list[dict[str, str]] = []
+    for idx, item in enumerate(raw):
+        if isinstance(item, str):
+            item = {"path": item}
+        if not isinstance(item, dict):
+            errors.append(f"media[{idx}] はファイルのパスか {{path, caption?}} で指定してください")
+            continue
+        path = _non_empty_str(item.get("path"))
+        media_id = _non_empty_str(item.get("id"))
+        caption = item.get("caption") or ""
+        if not isinstance(caption, str):
+            errors.append(f"media[{idx}].caption は文字列で指定してください")
+            continue
+        errors.extend(long_line_errors(f"media[{idx}].caption", caption))
+        if path:
+            if not os.path.isabs(path):
+                errors.append(f"media[{idx}].path は絶対パスで指定してください: {path}")
+                continue
+            items.append({"path": path, "caption": caption.strip()})
+        elif media_id and MEDIA_ID.match(media_id):
+            items.append({"id": media_id, "caption": caption.strip()})
+        else:
+            errors.append(f"media[{idx}] は path（ローカルのファイル）か、登録済みの id で指定してください")
+    return items
 
 
 def _derive_title(context: str) -> str:
@@ -304,6 +366,8 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
                 continue
             outbound.append({"channel": ch, "to": to, "body": body})
 
+    media = _parse_media_payload(payload.get("media"), errors)
+
     if errors:
         raise ValidationError(errors)
 
@@ -327,6 +391,7 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
         "owner": owner,
         "waiting_on": waiting_on,
         "next_action": next_action,
+        "media": media,
     }
 
 
@@ -365,7 +430,8 @@ CREATE TABLE IF NOT EXISTS cards (
     owner TEXT NOT NULL DEFAULT 'human',
     waiting_on TEXT,
     next_action TEXT,
-    last_activity_at TEXT
+    last_activity_at TEXT,
+    media_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
@@ -376,6 +442,7 @@ ADDED_COLUMNS = (
     ("waiting_on", "TEXT"),
     ("next_action", "TEXT"),
     ("last_activity_at", "TEXT"),
+    ("media_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -384,6 +451,7 @@ class CardStore:
         resolved = Path(db_path) if db_path is not None else Path(os.environ.get("DECISION_INBOX_DB", str(DEFAULT_DB_PATH)))
         self.db_path = resolved
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.media_dir = self.db_path.parent / "media"
         self._lock = threading.RLock()
         self._init_db()
 
@@ -444,10 +512,87 @@ class CardStore:
             "waiting_on": row["waiting_on"],
             "next_action": row["next_action"],
             "last_activity_at": row["last_activity_at"],
+            "media": [self._media_view(m) for m in json.loads(row["media_json"] or "[]")],
         }
 
-    def upsert_card(self, key: str, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def _media_view(self, m: dict[str, Any]) -> dict[str, Any]:
+        name = f"{m['id']}{m['ext']}"
+        return {**m, "url": f"/media/{name}", "path": str(self.media_dir / name)}
+
+    def media_file(self, name: str) -> tuple[Path, str] | None:
+        """配信するファイルとその MIME。名前は「ハッシュ＋拡張子」だけを受け、パスとしては組み立てない。"""
+        stem, dot, ext = name.partition(".")
+        if not dot or not MEDIA_ID.match(stem):
+            return None
+        with self._lock, self._connect() as conn:
+            for (raw,) in conn.execute("SELECT media_json FROM cards WHERE media_json LIKE ?", (f"%{stem}%",)):
+                for m in json.loads(raw):
+                    if m["id"] == stem and m["ext"] == f".{ext}":
+                        path = self.media_dir / f"{stem}.{ext}"
+                        return (path, m["mime"]) if path.is_file() else None
+        return None
+
+    def _ingest_media(self, conn: sqlite3.Connection, items: list[dict[str, str]]) -> list[dict[str, Any]]:
+        """ファイルを media_dir へ内容のハッシュの名前で複製する。元のファイルが後で消えてもカードに残すため。"""
+        known: dict[str, dict[str, Any]] = {}
+        for (raw,) in conn.execute("SELECT media_json FROM cards"):
+            for m in json.loads(raw or "[]"):
+                known[m["id"]] = m
+        result: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for idx, item in enumerate(items):
+            if "id" in item:
+                stored = known.get(item["id"])
+                if stored is None:
+                    errors.append(f"media[{idx}].id は登録済みのファイルではありません: {item['id']}")
+                    continue
+                result.append({**stored, "caption": item["caption"]})
+                continue
+            src = Path(item["path"])
+            if not src.is_file():
+                errors.append(f"media[{idx}].path のファイルがありません: {src}")
+                continue
+            size = src.stat().st_size
+            if size > MAX_MEDIA_BYTES:
+                errors.append(f"media[{idx}] が大きすぎます（{size // (1024 * 1024)}MB、上限{MAX_MEDIA_BYTES // (1024 * 1024)}MB）")
+                continue
+            data = src.read_bytes()
+            kind = sniff_media(data[:16])
+            if kind is None:
+                errors.append(f"media[{idx}] は PNG・JPEG・GIF・WebP の画像か、MP4・MOV・WebM の動画にしてください: {src.name}")
+                continue
+            ext, mime, media_kind = kind
+            digest = hashlib.sha256(data).hexdigest()
+            self.media_dir.mkdir(parents=True, exist_ok=True)
+            dest = self.media_dir / f"{digest}{ext}"
+            if not dest.is_file():
+                tmp = dest.with_suffix(dest.suffix + ".tmp")
+                tmp.write_bytes(data)
+                tmp.replace(dest)
+            result.append({
+                "id": digest, "ext": ext, "mime": mime, "kind": media_kind,
+                "name": src.name, "size": size, "caption": item["caption"],
+            })
+        if errors:
+            raise ValidationError(errors)
+        return result
+
+    def _remove_unused_media(self, conn: sqlite3.Connection) -> None:
+        if not self.media_dir.is_dir():
+            return
+        used = {f"{m['id']}{m['ext']}" for (raw,) in conn.execute("SELECT media_json FROM cards")
+                for m in json.loads(raw or "[]")}
+        for f in self.media_dir.iterdir():
+            if f.is_file() and f.name not in used:
+                f.unlink(missing_ok=True)
+
+    def upsert_card(
+        self, key: str, payload: dict[str, Any], *, allow_local_paths: bool = True
+    ) -> tuple[dict[str, Any], bool]:
         data = validate_card_payload(key, payload)
+        if not allow_local_paths and any("path" in m for m in data["media"]):
+            # tailnet から届いた登録に Mac のファイルを読ませない。path は同じマシンのエージェントだけが使う
+            raise ValidationError(["media[].path は 127.0.0.1 などループバックのアドレスからの登録でだけ使えます"])
         ts = now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
@@ -466,6 +611,7 @@ class CardStore:
                 and existing["waiting_on"] == data["waiting_on"]
             )
             last_activity_at = existing["last_activity_at"] if unchanged else ts
+            media = self._ingest_media(conn, data["media"])
             conn.execute(
                 """
                 INSERT INTO cards (
@@ -477,7 +623,7 @@ class CardStore:
                     decided_at, grace_until, delivering, t3_delivered,
                     delivered_at, notion_sync_status, last_error, retry_count,
                     created_at, updated_at,
-                    owner, waiting_on, next_action, last_activity_at
+                    owner, waiting_on, next_action, last_activity_at, media_json
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -487,7 +633,7 @@ class CardStore:
                     NULL, NULL, 0, 0,
                     NULL, NULL, NULL, 0,
                     ?, ?,
-                    ?, ?, ?, ?
+                    ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(key) DO UPDATE SET
                     project = excluded.project,
@@ -521,7 +667,8 @@ class CardStore:
                     owner = excluded.owner,
                     waiting_on = excluded.waiting_on,
                     next_action = excluded.next_action,
-                    last_activity_at = excluded.last_activity_at
+                    last_activity_at = excluded.last_activity_at,
+                    media_json = excluded.media_json
                 """,
                 (
                     data["key"],
@@ -546,8 +693,10 @@ class CardStore:
                     data["waiting_on"],
                     data["next_action"],
                     last_activity_at,
+                    json.dumps(media, ensure_ascii=False),
                 ),
             )
+            self._remove_unused_media(conn)
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (data["key"],)).fetchone()
             return self._row_to_dict(row), created
 
@@ -762,3 +911,4 @@ class CardStore:
             cur = conn.execute("DELETE FROM cards WHERE key = ?", (key,))
             if cur.rowcount == 0:
                 raise NotFoundError(f"card not found: {key}")
+            self._remove_unused_media(conn)

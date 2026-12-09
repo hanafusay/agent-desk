@@ -144,11 +144,36 @@ curl -X PUT http://127.0.0.1:18780/api/cards/release-date \
 | `owner` | いいえ | 誰が次に動くか。`human`（人の判断待ち、既定）、`agent`（エージェントの作業中）、`external`（外部の返事待ち） |
 | `next_action` | `owner` が `agent` か `external` のとき | 次の一手。空なら 400 を返す |
 | `waiting_on` | `owner` が `external` のとき | 誰の返事を待っているか |
+| `media[]` | いいえ | 画像・動画。ローカルのファイルの絶対パスの文字列、または `{path, caption}`。後述 |
 
 どのカードにも最後の選択肢として `__other__` が付きます。
 `__other__` を選ぶときはメモの入力が必須です。
 同じキーで `PUT` すると、カードを置き換えて未判断の状態に戻します。
 ただし、そのカードに送信待ちの判断がある場合は置き換えません。
+
+#### 画像と動画
+
+判断に画面を見る必要があるときは、`media` にローカルの画像・動画のファイルを指定します。
+
+```json
+"media": [
+  {"path": "/tmp/after.png", "caption": "変更後の画面"},
+  "/tmp/operation.mp4"
+]
+```
+
+- サーバーは登録のときにファイルを読み、DB と同じフォルダの `media/` に内容のハッシュの名前で複製します。元のファイルを後で消しても、カードには残ります。
+- 受け付けるのは PNG・JPEG・GIF・WebP の画像と、MP4・MOV・WebM の動画です。形式はファイルの先頭のバイト列で判定し、拡張子は見ません。SVG は受け付けません。
+- `path` を使えるのは、`Host` がループバックの名前（`127.0.0.1` など）の登録だけです。`tailscale serve` などプライベートネットワーク経由の登録は、Mac のファイルを読ませないため 400 を返します。登録済みのファイルを `id` で指定するのはどこからでもできます。
+- 1件200MB、1枚10件までです。iPhone で再生するなら、動画は H.264 の MP4 にします。
+- 画面では「推奨」の下に表示します。動画は Range リクエストに答えるので、iPhone の Safari でも再生できます。
+- ファイルは `GET /media/<ハッシュ>.<拡張子>` で配信します。カードの API と同じく `Host` ヘッダーを確かめ、外部のストレージには上げません。
+- どのカードからも使われなくなったファイルは、カードの置き換えと削除のときに消します。
+- 文面だけを直すときは、`GET` で返った `media[].id` を `{"id": ..., "caption": ...}` で渡すと、同じファイルを使い続けます。
+- `bin/decision-inbox put` は相対パスを、CLI を実行したディレクトリからの絶対パスに直して送ります。HTTP で直接登録するときは絶対パスを書きます。
+
+API は各ファイルについて次の値を返します。
+`id`・`kind`（`image` か `video`）・`mime`・`name`・`size`・`caption`・`url`（ボードからの相対 URL）・`path`（複製したファイルの絶対パス）。
 
 #### 作業カード
 
@@ -273,6 +298,7 @@ front が返事を書いている間は起こさない。jobd の `agent-desk:ti
 
 - orchestrator が `report needs_decision --card <key>` を書くと、agent-desk は判断ボードからカードを読み、写しを desk の DB（`decision_cards`）に残す。カードが無い、または判断待ち（owner が human で state が open）でなければ report を断る。
 - front を起こし、次の hook でカードの全文（題・背景・推奨・論点・選択肢、送信を伴うなら送り先と本文）を渡す。全文を渡した時刻も残す。
+- 画像・動画は、複製したファイルの絶対パスを `![画像1](<path>)` の形で渡す。T3 Code の会話はこの形を画像・動画として表示する。`DECISION_INBOX_PUBLIC_URL`（スマホから開くボードのアドレス）を設定すると、ボードで開くリンクも添える。
 - 利用者が会話で答えたら、front が `agent-desk decide <key> <option> [--note]` を呼ぶ。agent-desk は判断ボードの `POST /api/cards/{key}/decide` を呼び、猶予・返送・`outbound_hash` の照合はボードが今までどおり行う。
 - decide は次のときに断る。
   - 全文を渡した後に、利用者がまだ話していない（起こし文「·」のターンを含む）
@@ -349,6 +375,7 @@ python3 -m unittest tests/test_agent_desk.py
 | 名前 | 既定 | 内容 |
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
+| `DECISION_INBOX_PUBLIC_URL` | 未設定 | スマホから開く判断ボードのアドレス（例 `https://my-mac.example.ts.net:18780`）。会話に出すカードの画像・動画のリンクに使う |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数 |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |

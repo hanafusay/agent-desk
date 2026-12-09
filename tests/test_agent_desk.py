@@ -1,4 +1,6 @@
 """agent-desk の動作テスト。t3 は偽物に置き換え、送った内容をファイルへ記録する。"""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shlex
@@ -222,6 +224,25 @@ class AgentDeskTest(unittest.TestCase):
         ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
         self.assertNotIn("1行目の本文。", ctx)  # 全文は1回だけ渡す
         self.assertIn("card c1", ctx.split("未解決")[1])  # 未解決には残る
+
+    def test_full_card_shows_media_as_markdown_and_phone_link(self):
+        png = self.tmp / "画面.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        self.env["DECISION_INBOX_PUBLIC_URL"] = "https://board.example.ts.net:18780/"
+        ctx = self.decision_open(media=[{"path": str(png), "caption": "変更後の画面"}])
+        media = self.board_call("GET", "c1")[1]["card"]["media"][0]
+        self.assertIn("画像1: 変更後の画面", ctx)
+        self.assertIn(f"![画像1]({media['path']})", ctx)
+        self.assertIn(f"スマホで開く: https://board.example.ts.net:18780{media['url']}", ctx)
+
+    def test_fingerprint_of_card_without_media_is_unchanged(self):
+        """画像・動画を足す前に渡したカードを、更新後に書き換え扱いにしない。"""
+        loader = importlib.machinery.SourceFileLoader("agent_desk_cli", str(BIN))
+        cli = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(cli)
+        old = {"title": "t", "context": "c", "options": [], "outbound": []}
+        self.assertEqual(cli.card_snapshot(old), cli.card_snapshot({**old, "media": []}))
+        self.assertNotEqual(cli.card_snapshot(old), cli.card_snapshot({**old, "media": [{"id": "x"}]}))
 
     def test_needs_decision_requires_open_card(self):
         self.start_board()

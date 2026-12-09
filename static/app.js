@@ -412,6 +412,30 @@
         `
         : "";
 
+    const mediaHtml =
+      card.media && card.media.length > 0
+        ? `
+          <section class="surface-section">
+            <h3 class="section-label">画像・動画</h3>
+            <div class="media-list">
+              ${card.media
+                .map((m) => {
+                  const url = escapeHtml(m.url);
+                  const alt = escapeHtml(m.caption || m.name || "");
+                  const body =
+                    m.kind === "video"
+                      ? `<video class="media-video" src="${url}" controls playsinline preload="metadata"></video>`
+                      : `<a href="${url}" target="_blank" rel="noopener"><img class="media-image" src="${url}" alt="${alt}" loading="lazy"></a>`;
+                  return `<figure class="media-item">${body}${
+                    m.caption ? `<figcaption class="media-caption">${linkify(m.caption)}</figcaption>` : ""
+                  }</figure>`;
+                })
+                .join("")}
+            </div>
+          </section>
+        `
+        : "";
+
     let stateSectionHtml = "";
     if (card.state === "failed") {
       stateSectionHtml = `
@@ -514,6 +538,8 @@
         <h3 class="section-label">${kindOf(card).recLabel}</h3>
         <p class="section-body">${linkify(card.recommendation)}</p>
       </section>
+
+      ${mediaHtml}
 
       ${
         issuesHtml

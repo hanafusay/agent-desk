@@ -36,6 +36,8 @@ INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "18
 INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
 WAKE_TEXT = "·"
 BOARD_URL = os.environ.get("DECISION_INBOX_URL", "http://127.0.0.1:18780").rstrip("/")
+# 利用者がスマホから開く判断ボードのアドレス（tailnet の名前など）。会話に出す画像・動画のリンクに使う
+BOARD_PUBLIC_URL = os.environ.get("DECISION_INBOX_PUBLIC_URL", "").rstrip("/")
 
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
 NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
@@ -264,7 +266,11 @@ def board_card(key: str) -> dict | None:
 
 
 def card_snapshot(card: dict) -> tuple[str, str]:
-    snap = json.dumps({f: card.get(f) for f in SNAPSHOT_FIELDS}, ensure_ascii=False, sort_keys=True)
+    fields = {f: card.get(f) for f in SNAPSHOT_FIELDS}
+    if card.get("media"):
+        # 画像・動画の無いカードは、media を足す前と同じ fingerprint にする。渡し済みのカードを書き換え扱いにしないため
+        fields["media"] = card["media"]
+    snap = json.dumps(fields, ensure_ascii=False, sort_keys=True)
     return snap, hashlib.sha256(snap.encode("utf-8")).hexdigest()
 
 
@@ -287,6 +293,11 @@ def render_card(key: str, snapshot: str) -> str:
         for sub in issue.get("sub_issues") or []:
             text = sub if isinstance(sub, str) else " ".join(str(v) for v in sub.values() if v)
             lines.append(f"・{text}")
+    for i, m in enumerate(c.get("media") or [], 1):
+        label = "動画" if m.get("kind") == "video" else "画像"
+        lines += ["", f"{label}{i}: {m.get('caption') or m.get('name') or ''}", f"![{label}{i}]({m.get('path', '')})"]
+        if BOARD_PUBLIC_URL and m.get("url"):
+            lines.append(f"スマホで開く: {BOARD_PUBLIC_URL}{m['url']}")
     lines += ["", "選択肢:"]
     lines += [f"・{o['id']}: {o['label']}（{o.get('effect', '')}）" for o in c.get("options") or []]
     for i, ob in enumerate(c.get("outbound") or [], 1):
@@ -313,6 +324,7 @@ def present_cards(conn, desk_id: str, only_new: bool) -> list[str]:
 
 
 PRESENT_GUIDE = ("判断待ちのカードの全文。利用者へ省略せず、改行を保ってそのまま出す。送信があるときは送り先と本文の全文も出す。"
+                 "画像・動画の行（`![...](...)` とスマホで開くリンク）も書き換えずに出す。"
                  f"判断ボード（{BOARD_URL}/）でも答えられると添える。"
                  "利用者が次の発言で選択肢をはっきり選んだら `agent-desk decide <card> <選択肢の id>` を呼ぶ。")
 
