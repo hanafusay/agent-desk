@@ -382,6 +382,24 @@ class AgentDeskTest(unittest.TestCase):
         out = self.hook("front", "pre-tool", {"tool_name": "Read"})
         self.assertEqual(out["permissionDecision"], "deny")
 
+    def test_intake_requires_env_var_while_other_commands_work(self):
+        self.env.pop("AGENT_DESK_INTAKE_SCRIPT", None)
+        p = self.run_cli("x", "intake", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("AGENT_DESK_INTAKE_SCRIPT", p.stderr)
+        self.assertIn("受付", p.stderr)
+        # 未設定でも他のコマンドは普通に動く
+        self.open_desk()
+        self.run_cli("t-2", "report", "progress", "作業中")
+        self.assertIn("作業中", self.run_cli("t-1", "status").stdout)
+        self.run_cli("x", "tick")
+        # 空白だけの場合も未設定と同じ扱い
+        self.env["AGENT_DESK_INTAKE_SCRIPT"] = "   "
+        p = self.run_cli("x", "intake", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("AGENT_DESK_INTAKE_SCRIPT", p.stderr)
+        self.assertEqual([s for s in self.sends() if "intake" in s], [])
+
     def test_intake_items_become_requests_once(self):
         ledger = self.tmp / "ledger.jsonl"
         fake = self.tmp / "intake.py"

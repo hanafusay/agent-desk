@@ -301,7 +301,7 @@ orchestrator は `t3_thread_organize` で archive して `agent-desk archived <�
 ### 受付（intake）
 
 jobd の `agent-desk:intake` が平日7〜19時に5分ごと、受付の新着を desk の依頼にして orchestrator へ渡す。
-受付は hanafusa-plugins の `intake.py`（出どころの実行と、重複を除く台帳）をそのまま使う。
+受付のスクリプト（出どころの実行と、重複を除く台帳を扱う `intake.py` など）は、環境変数 `AGENT_DESK_INTAKE_SCRIPT` で指定する。未設定のときは `agent-desk intake` だけが使えず、他のコマンドはそのまま動く。
 
 - `intake.py poll` で出どころ（GitHub、jobd の失敗、メール巡回、Notion の Issue Queue）を見る。
 - 台帳で new・routed のまま desk に渡していない件を、1件ずつ依頼（actor は `intake`）にする。
@@ -353,3 +353,4 @@ python3 -m unittest tests/test_agent_desk.py
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |
+| `AGENT_DESK_INTAKE_SCRIPT` | 未設定 | `agent-desk intake` が呼ぶ受付スクリプトのパス。未設定のときは受付機能を使えない |

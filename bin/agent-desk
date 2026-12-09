@@ -30,8 +30,7 @@ CLEANUP_IDLE_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_IDLE_SECONDS", "18
 STALE_BLOCKED_SECONDS = int(os.environ.get("AGENT_DESK_STALE_BLOCKED_SECONDS", "7200"))
 CLEANUP_INTERVAL_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_INTERVAL_SECONDS", "600"))
 CLEANUP_RESEND_SECONDS = 6 * 3600
-INTAKE_SCRIPT = os.path.expanduser(os.environ.get(
-    "AGENT_DESK_INTAKE_SCRIPT", "~/Repositories/hanafusa-plugins/plugins/intake/skills/watch/scripts/intake.py"))
+INTAKE_SCRIPT = os.path.expanduser(os.environ.get("AGENT_DESK_INTAKE_SCRIPT", "").strip())
 INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
 # intake.py の知らせのうち、orchestrator に見極めを頼むもの。source_ok と closed は頼まない
 INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
@@ -507,8 +506,17 @@ def intake_summary(ev: dict) -> str:
     return f"[受付:{label}{' ' + where if where else ''}] {ev.get('title') or '(題名なし)'}"
 
 
+def require_intake_script() -> str:
+    if not INTAKE_SCRIPT:
+        raise SystemExit(
+            "環境変数 AGENT_DESK_INTAKE_SCRIPT が未設定のため、受付（intake）機能は使えない。"
+            "受付を使うには環境変数 AGENT_DESK_INTAKE_SCRIPT にスクリプトのパスを指定する。"
+        )
+    return INTAKE_SCRIPT
+
+
 def run_intake(*args: str, timeout: int) -> list[dict]:
-    proc = subprocess.run([sys.executable, INTAKE_SCRIPT, *args], text=True, capture_output=True, timeout=timeout)
+    proc = subprocess.run([sys.executable, require_intake_script(), *args], text=True, capture_output=True, timeout=timeout)
     if proc.returncode != 0:
         raise SystemExit(f"intake.py {args[0]} に失敗: {(proc.stderr or proc.stdout).strip()[-500:]}")
     rows = []
@@ -529,6 +537,7 @@ def cmd_intake(args) -> None:
     依頼にするのは、台帳で new・routed のまま desk にまだ渡していない件（orchestrator が Slack などから add した件も含む）と、
     期限・再確認・出どころの失敗の知らせ。見極め（要るか、誰に任せるか）は orchestrator がする。
     """
+    require_intake_script()
     with connect() as conn:
         desk = conn.execute("SELECT * FROM desks WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 1").fetchone()
     if not desk:
