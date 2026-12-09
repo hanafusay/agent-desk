@@ -170,6 +170,41 @@ class DecisionInboxTest(unittest.TestCase):
         self.assertIn("reply_to", joined)
         self.assertIn("created_by", joined)
 
+    def test_put_rejects_sources_that_cannot_be_opened(self) -> None:
+        for url in ("file:///Users/alice/report.html", "/Users/alice/report.html", "report.md"):
+            with self.subTest(url=url):
+                status, res = self.request("PUT", "/api/cards/local-source", sample_card(sources=[{"label": "資料", "url": url}]))
+                self.assertEqual(status, 400)
+                joined = " ".join(res["details"])
+                self.assertIn("sources[0].url", joined)
+                self.assertIn("media", joined)
+        status, _ = self.request("PUT", "/api/cards/local-source", sample_card(sources=["/tmp/report.html"]))
+        self.assertEqual(status, 400)
+        status, res = self.request(
+            "PUT", "/api/cards/web-source",
+            sample_card(sources=["https://example.com/a", {"label": "b", "url": "http://example.com/b"}]),
+        )
+        self.assertEqual(status, 201, res)
+
+    def test_put_rejects_local_paths_in_text(self) -> None:
+        cases = {
+            "context": {"context": "結果は /Users/alice/out.html に置いた。"},
+            "recommendation": {"recommendation": "file:///tmp/a.html を見て決める。"},
+            "issues[0].sub_issues[0]": {"issues": [{"question": "どうするか", "sub_issues": ["`/private/var/x.log` を参照"]}]},
+            "issues[0].sub_issues[0].detail": {"issues": [{"question": "どうするか", "sub_issues": [{"title": "t", "detail": "(/tmp/x.png)"}]}]},
+            "options[0].effect": {"options": [{"id": "a", "label": "a", "effect": "/tmp/a を消す"}]},
+        }
+        for field, override in cases.items():
+            with self.subTest(field=field):
+                status, res = self.request("PUT", "/api/cards/local-text", sample_card(**override))
+                self.assertEqual(status, 400)
+                self.assertTrue(any(d.startswith(field + " ") for d in res["details"]), res["details"])
+
+    def test_put_accepts_urls_and_commands_that_mention_tmp(self) -> None:
+        card = sample_card(context="手順は https://example.com/tmp/guide にある。\n`ls tmp/` で確かめる。")
+        status, res = self.request("PUT", "/api/cards/url-text", card)
+        self.assertEqual(status, 201, res)
+
     def test_put_upsert_and_list(self) -> None:
         key = urllib.parse.quote("t3:mock:card-1", safe="")
         status, res = self.request("PUT", f"/api/cards/{key}", sample_card())

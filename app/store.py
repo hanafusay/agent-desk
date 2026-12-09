@@ -28,6 +28,15 @@ MEDIA_ID = re.compile(r"^[0-9a-f]{64}$")
 MAX_LINE_WIDTH = 80
 _URL_ONLY_LINE = re.compile(r"^(?:[-*・]\s*)?<?https?://\S+>?$")
 
+# ボードから押して開けるリンクは http(s) だけ。ローカルのパスは判断する人の端末から開けない
+_OPENABLE_URL = re.compile(r"^https?://", re.IGNORECASE)
+_LOCAL_PATH = re.compile(r"file://|(?<![\w.%:/-])/(?:Users|private|tmp)/", re.IGNORECASE)
+UNOPENABLE_HINT = (
+    "判断する人がボードから開けません。"
+    "画面は media（画像）に、確かめ方はコマンドを本文に書き、"
+    "資料は社内限定の共有ページなど https の URL にしてください"
+)
+
 OTHER_OPTION_ID = "__other__"
 OTHER_OPTION = {
     "id": OTHER_OPTION_ID,
@@ -158,6 +167,19 @@ def _parse_media_payload(raw: Any, errors: list[str]) -> list[dict[str, str]]:
     return items
 
 
+def _local_path_errors(field: str, value: Any) -> list[str]:
+    if isinstance(value, str):
+        found = _LOCAL_PATH.search(value)
+        if found:
+            return [f"{field} にローカルのパス（{found.group(0)}…）があります。{UNOPENABLE_HINT}"]
+        return []
+    if isinstance(value, list):
+        return [e for idx, item in enumerate(value) for e in _local_path_errors(f"{field}[{idx}]", item)]
+    if isinstance(value, dict):
+        return [e for k, item in value.items() for e in _local_path_errors(f"{field}.{k}", item)]
+    return []
+
+
 def _derive_title(context: str) -> str:
     first_line = context.strip().splitlines()[0]
     for sep in ("。", ".", "\n"):
@@ -195,6 +217,8 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
 
     errors.extend(long_line_errors("context", context))
     errors.extend(long_line_errors("recommendation", recommendation))
+    for field in ("context", "recommendation", "issues", "options"):
+        errors.extend(_local_path_errors(field, payload.get(field)))
 
     created_by = _non_empty_str(payload.get("created_by"))
     if not created_by:
@@ -341,13 +365,17 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
     else:
         for idx, src in enumerate(raw_sources):
             if isinstance(src, str) and src.strip():
-                sources.append({"label": src.strip(), "url": src.strip()})
+                url, label = src.strip(), src.strip()
             elif isinstance(src, dict) and _non_empty_str(src.get("url")):
                 url = src["url"].strip()
                 label = _non_empty_str(src.get("label")) or url
-                sources.append({"label": label, "url": url})
             else:
                 errors.append(f"sources[{idx}] は URL 文字列または {{url, label?}} で指定してください")
+                continue
+            if not _OPENABLE_URL.match(url):
+                errors.append(f"sources[{idx}].url は https:// か http:// で始めてください（{url[:40]}）。{UNOPENABLE_HINT}")
+                continue
+            sources.append({"label": label, "url": url})
 
     raw_outbound = payload.get("outbound") or []
     outbound: list[dict[str, str]] = []
