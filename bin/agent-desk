@@ -38,7 +38,7 @@ ORCHESTRATOR_MODE_COMMAND = os.environ.get("AGENT_DESK_ORCHESTRATOR_COMMAND", ""
 INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
 WAKE_TEXT = "·"
 BOARD_URL = os.environ.get("DECISION_INBOX_URL", "http://127.0.0.1:18780").rstrip("/")
-# 利用者がスマホから開く判断ボードのアドレス（tailnet の名前など）。会話に出す画像・動画のリンクに使う
+# 利用者が PC とスマホの両方から開ける判断ボードのアドレス（tailnet の名前など）。設定すると、会話に出すボードのリンクを置き換える
 BOARD_PUBLIC_URL = os.environ.get("DECISION_INBOX_PUBLIC_URL", "").rstrip("/")
 
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
@@ -284,29 +284,18 @@ def save_snapshot(conn, desk_id: str, key: str, event_id: int, card: dict) -> No
                  "presented_at) VALUES(?,?,?,?,?,?,NULL)", (desk_id, key, event_id, snap, fp, card.get("outbound_hash")))
 
 
+def board_links() -> list[str]:
+    """会話に出すボードのリンクは1本。PC とスマホの両方で開ける BOARD_PUBLIC_URL があればそれを使う。"""
+    return [f"判断ボード: {BOARD_PUBLIC_URL or BOARD_URL}/"]
+
+
 def render_card(key: str, snapshot: str) -> str:
+    """会話に出すのは題と送り先だけ。背景・論点・選択肢・送る本文は判断ボードで読む。"""
     c = json.loads(snapshot)
-    lines = [f"■ 判断待ち: {c.get('title') or ''}（card {key}）", f"プロジェクト: {c.get('project') or ''}"]
-    if c.get("deadline"):
-        lines.append(f"期限: {c['deadline']}")
-    lines += ["", "背景:", c.get("context") or "", "", "推奨:", c.get("recommendation") or ""]
-    for i, issue in enumerate(c.get("issues") or [], 1):
-        lines += ["", f"論点{i}: {issue.get('question', '')}"]
-        if issue.get("recommendation"):
-            lines.append(f"推奨: {issue['recommendation']}")
-        for sub in issue.get("sub_issues") or []:
-            text = sub if isinstance(sub, str) else " ".join(str(v) for v in sub.values() if v)
-            lines.append(f"・{text}")
-    for i, m in enumerate(c.get("media") or [], 1):
-        label = "動画" if m.get("kind") == "video" else "画像"
-        lines += ["", f"{label}{i}: {m.get('caption') or m.get('name') or ''}", f"![{label}{i}]({m.get('path', '')})"]
-        if BOARD_PUBLIC_URL and m.get("url"):
-            lines.append(f"スマホで開く: {BOARD_PUBLIC_URL}{m['url']}")
-    lines += ["", "選択肢:"]
-    lines += [f"・{o['id']}: {o['label']}（{o.get('effect', '')}）" for o in c.get("options") or []]
-    for i, ob in enumerate(c.get("outbound") or [], 1):
-        lines += ["", f"送信{i}: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}", "本文（全文）:", ob.get("body", "")]
-    return "\n".join(lines)
+    lines = [f"■ 判断待ち: {c.get('title') or ''}（card {key}）"]
+    lines += [f"送信: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}（本文は判断ボードで読む）"
+              for ob in c.get("outbound") or []]
+    return "\n".join(lines + board_links())
 
 
 def open_card_keys(conn, desk_id: str) -> set[str]:
@@ -314,7 +303,7 @@ def open_card_keys(conn, desk_id: str) -> set[str]:
 
 
 def present_cards(conn, desk_id: str, only_new: bool) -> list[str]:
-    """判断待ちのカードの全文を front に渡し、渡した時刻を残す。only_new なら、まだ渡していないカードだけ。"""
+    """判断待ちのカードの題とボードのリンクを front に渡し、渡した時刻を残す。only_new なら、まだ渡していないカードだけ。"""
     keys = open_card_keys(conn, desk_id)
     rows = conn.execute("SELECT * FROM decision_cards WHERE desk_id=? ORDER BY event_id", (desk_id,)).fetchall()
     out = []
@@ -327,9 +316,8 @@ def present_cards(conn, desk_id: str, only_new: bool) -> list[str]:
     return out
 
 
-PRESENT_GUIDE = ("判断待ちのカードの全文。利用者へ省略せず、改行を保ってそのまま出す。送信があるときは送り先と本文の全文も出す。"
-                 "画像・動画の行（`![...](...)` とスマホで開くリンク）も書き換えずに出す。"
-                 f"判断ボード（{BOARD_URL}/）でも答えられると添える。"
+PRESENT_GUIDE = ("判断待ちのカードの題と判断ボードのリンク。この行だけを、書き換えずに利用者へ出す。"
+                 "カードの背景・論点・選択肢・送る本文は会話に出さない。利用者は判断ボードで読んで答える。"
                  "利用者が次の発言で選択肢をはっきり選んだら `agent-desk decide <card> <選択肢の id>` を呼ぶ。")
 
 
@@ -685,7 +673,7 @@ def cmd_report(args) -> None:
 
 
 def needs_decision_card(key: str | None, orchestrator_thread: str | None) -> dict:
-    """needs_decision に付けるカードを判断ボードから読む。front に全文を渡すため、判断を待つカードしか受けない。
+    """needs_decision に付けるカードを判断ボードから読む。front に題を渡すため、判断を待つカードしか受けない。
 
     返送先がこの desk の orchestrator のカードだけを受ける。他の desk やスレッド宛てのカードを、
     この desk の front の会話から決定させないため。
@@ -720,8 +708,8 @@ def cmd_decide(args) -> None:
         if not row or args.key not in open_card_keys(conn, desk_id):
             raise SystemExit(f"カード {args.key} はこの desk の判断待ちに無い。")
         if row["presented_at"] is None or not (sess["last_human_at"] or 0) > row["presented_at"]:
-            raise SystemExit("このカードの全文を利用者に渡した後の、利用者の発言がまだ無い。"
-                             "全文を利用者に出し、利用者の返事を待ってから decide を呼ぶ。")
+            raise SystemExit("このカードを利用者に知らせた後の、利用者の発言がまだ無い。"
+                             "題と判断ボードのリンクを利用者に出し、利用者の返事を待ってから decide を呼ぶ。")
         card = board_card(args.key)
         if card is None:
             raise SystemExit(f"判断ボードにカード {args.key} が無い（取り下げられた）。")
@@ -733,8 +721,8 @@ def cmd_decide(args) -> None:
             conn.execute("UPDATE decision_cards SET snapshot=?, fingerprint=?, outbound_hash=?, presented_at=? "
                          "WHERE desk_id=? AND card_key=?",
                          (snap, fp, card.get("outbound_hash"), time.time(), desk_id, args.key))
-            raise SystemExit("カードの中身が書き換えられたので、決定していない。次の新しい全文を利用者に出し、"
-                             "もう一度答えてもらう。\n\n" + render_card(args.key, snap))
+            raise SystemExit("カードの中身が書き換えられたので、決定していない。書き換えられたことと次の行を利用者に出し、"
+                             "判断ボードで新しい内容を読んでから、もう一度答えてもらう。\n\n" + render_card(args.key, snap))
         payload = {"option": args.option, "note": args.note or ""}
         if row["outbound_hash"]:
             payload["confirmed_outbound_hash"] = row["outbound_hash"]
@@ -842,7 +830,7 @@ def hook_user_prompt(payload: dict) -> None:
             ctx = front_context(conn, sess, include_role=False)
             if prompt == WAKE_TEXT:
                 ctx = ("この発言「·」は利用者ではなく agent-desk の起こし文。急ぎの events を、"
-                       "利用者へ1〜2行で伝える（link を添える）。判断待ちのカードの全文があれば、それは省略せずに出す。"
+                       "利用者へ1〜2行で伝える（link を添える）。判断待ちのカードは、渡された題と判断ボードのリンクだけを出す。"
                        "起こし文には触れない。\n") + ctx
             else:
                 ctx = ("急ぎ（blocked・failed・delivered・needs_decision）は返事の先頭で、それ以外は話題と関係なければ"

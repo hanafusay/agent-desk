@@ -301,15 +301,16 @@ front が返事を書いている間は起こさない。jobd の `agent-desk:ti
 
 ### 判断を会話でも答える
 
-判断待ちのカードは、判断ボードと front の会話の両方に出す。利用者はどちらで答えてもよい。
+判断待ちのカードの中身は判断ボードだけに出し、front の会話にはカードの題と判断ボードのリンクだけを出す。利用者はどちらで答えてもよい。
+カードの中身を会話に並べると、会話が読みにくくなるため。
 
 - orchestrator が `report needs_decision --card <key>` を書くと、agent-desk は判断ボードからカードを読み、写しを desk の DB（`decision_cards`）に残す。カードが無い、または判断待ち（owner が human で state が open）でなければ report を断る。
-- front を起こし、次の hook でカードの全文（題・背景・推奨・論点・選択肢、送信を伴うなら送り先と本文）を渡す。全文を渡した時刻も残す。
-- 画像・動画は、複製したファイルの絶対パスを `![画像1](<path>)` の形で渡す。T3 Code の会話はこの形を画像・動画として表示する。`DECISION_INBOX_PUBLIC_URL`（スマホから開くボードのアドレス）を設定すると、ボードで開くリンクも添える。
+- front を起こし、次の hook でカードの題と判断ボードのリンク（`DECISION_INBOX_URL`）を渡す。送信を伴うカードは、送り先も1行ずつ渡す。背景・論点・選択肢・画像と動画・送る本文は渡さない。渡した時刻も残す。
+- 会話に出すリンクは1本だけ。`DECISION_INBOX_PUBLIC_URL`（PC とスマホの両方から開けるボードのアドレス）を設定するとそれを、無ければ `DECISION_INBOX_URL` を出す。
 - 利用者が会話で答えたら、front が `agent-desk decide <key> <option> [--note]` を呼ぶ。agent-desk は判断ボードの `POST /api/cards/{key}/decide` を呼び、猶予・返送・`outbound_hash` の照合はボードが今までどおり行う。
 - decide は次のときに断る。
-  - 全文を渡した後に、利用者がまだ話していない（起こし文「·」のターンを含む）
-  - 渡した後にカードの中身が書き換えられた。新しい全文を返し、もう一度答えてもらう
+  - 題を渡した後に、利用者がまだ話していない（起こし文「·」のターンを含む）
+  - 渡した後にカードの中身が書き換えられた。題とリンクを返し、判断ボードで読み直してから、もう一度答えてもらう
   - カードが判断ボードで回答済み。ボードでの回答を返す
 - 照合には、front に渡した時点の `outbound_hash` を送る。回答時に読み直した値は使わない。
 - ボードは open 以外のカードの決定を 409 で断るので、ボードと会話で二重に答えても、orchestrator への返送は1回だけ。
@@ -382,7 +383,7 @@ python3 -m unittest tests/test_agent_desk.py
 | 名前 | 既定 | 内容 |
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
-| `DECISION_INBOX_PUBLIC_URL` | 未設定 | スマホから開く判断ボードのアドレス（例 `https://my-mac.example.ts.net:18780`）。会話に出すカードの画像・動画のリンクに使う |
+| `DECISION_INBOX_PUBLIC_URL` | 未設定 | PC とスマホの両方から開ける判断ボードのアドレス（例 `https://my-mac.example.ts.net:18780`）。設定すると、会話に出す判断ボードのリンクをこのアドレスにする |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数 |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |

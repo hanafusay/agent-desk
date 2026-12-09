@@ -111,7 +111,7 @@ class AgentDeskTest(unittest.TestCase):
         return [s for s in self.sends() if s.startswith(f"send t-1 [decision-inbox] key={key}")]
 
     def decision_open(self, key="c1", **card):
-        """ボードにカードを出し、orchestrator が needs_decision を書き、起こされた front が全文を受け取った状態にする。"""
+        """ボードにカードを出し、orchestrator が needs_decision を書き、起こされた front が題とリンクを受け取った状態にする。"""
         self.start_board()
         self.open_desk()
         self.put_card(key, **card)
@@ -226,27 +226,30 @@ class AgentDeskTest(unittest.TestCase):
         ctx = self.hook("front", "user-prompt", {"prompt": "b"})["additionalContext"]
         self.assertNotIn("card c1", ctx.split("未解決")[1])
 
-    def test_needs_decision_wakes_front_with_full_card(self):
+    def test_needs_decision_wakes_front_with_title_and_board_link_only(self):
         outbound = [{"channel": "Slack", "to": "#架空チャンネル", "body": "1行目の本文。\n2行目の本文。"}]
         ctx = self.decision_open(outbound=outbound, deadline="2026-12-10")
         self.assertIn("send front ·", self.sends())
-        for text in ("公開範囲を選ぶ（card c1）", "架空の資料の公開範囲を決める。", "社内だけに公開する。",
-                     "論点1: 誰に見せるか", "internal: 社内だけ", "public: 一般公開", "期限: 2026-12-10",
-                     "送り先 #架空チャンネル", "1行目の本文。\n2行目の本文。", "agent-desk decide"):
+        for text in ("公開範囲を選ぶ（card c1）", "送信: Slack / 送り先 #架空チャンネル",
+                     "判断ボード: " + self.env["DECISION_INBOX_URL"].rstrip("/") + "/", "agent-desk decide"):
             self.assertIn(text, ctx)
+        for text in ("架空の資料の公開範囲を決める。", "社内だけに公開する。", "論点1: 誰に見せるか",
+                     "internal: 社内だけ", "public: 一般公開", "1行目の本文。", "スマホで開く"):
+            self.assertNotIn(text, ctx)  # カードの中身は判断ボードだけで読む
         ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
-        self.assertNotIn("1行目の本文。", ctx)  # 全文は1回だけ渡す
+        self.assertNotIn("判断ボード: ", ctx)  # 題とリンクは1回だけ渡す
         self.assertIn("card c1", ctx.split("未解決")[1])  # 未解決には残る
 
-    def test_full_card_shows_media_as_markdown_and_phone_link(self):
+    def test_card_notice_uses_public_url_as_the_only_link(self):
         png = self.tmp / "画面.png"
         png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
         self.env["DECISION_INBOX_PUBLIC_URL"] = "https://board.example.ts.net:18780/"
         ctx = self.decision_open(media=[{"path": str(png), "caption": "変更後の画面"}])
-        media = self.board_call("GET", "c1")[1]["card"]["media"][0]
-        self.assertIn("画像1: 変更後の画面", ctx)
-        self.assertIn(f"![画像1]({media['path']})", ctx)
-        self.assertIn(f"スマホで開く: https://board.example.ts.net:18780{media['url']}", ctx)
+        self.assertIn("判断ボード: https://board.example.ts.net:18780/", ctx)
+        self.assertEqual(ctx.count("判断ボード: http"), 1)  # PC とスマホでリンクを分けない
+        self.assertNotIn(self.env["DECISION_INBOX_URL"], ctx)
+        self.assertNotIn("変更後の画面", ctx)
+        self.assertNotIn("![", ctx)
 
     def test_fingerprint_of_card_without_media_is_unchanged(self):
         """画像・動画を足す前に渡したカードを、更新後に書き換え扱いにしない。"""
@@ -294,10 +297,11 @@ class AgentDeskTest(unittest.TestCase):
         self.hook("front", "user-prompt", {"prompt": "それで送って"})
         p = self.run_cli("front", "decide", "c1", "internal", check=False)
         self.assertIn("書き換えられた", p.stderr)
-        self.assertIn("書き換えた本文。", p.stderr)  # 新しい全文をその場で返す
+        self.assertIn("判断ボード: " + self.env["DECISION_INBOX_URL"].rstrip("/") + "/", p.stderr)  # 判断ボードで読み直してもらう
+        self.assertNotIn("書き換えた本文。", p.stderr)
         self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
         p = self.run_cli("front", "decide", "c1", "internal", check=False)
-        self.assertIn("利用者の発言がまだ無い", p.stderr)  # 新しい全文を見た後の返事が要る
+        self.assertIn("利用者の発言がまだ無い", p.stderr)  # 書き換えを知らせた後の返事が要る
         self.hook("front", "user-prompt", {"prompt": "新しい本文で送って"})
         self.run_cli("front", "decide", "c1", "internal")
         self.assertEqual(self.wait_state("c1", "delivered")["outbound_hash"], compute_outbound_hash(changed))
@@ -307,7 +311,8 @@ class AgentDeskTest(unittest.TestCase):
         self.put_card("c1", context="公開範囲の前提が変わった。")
         self.hook("front", "user-prompt", {"prompt": "社内だけで"})
         p = self.run_cli("front", "decide", "c1", "internal", check=False)
-        self.assertIn("公開範囲の前提が変わった。", p.stderr)
+        self.assertIn("書き換えられた", p.stderr)
+        self.assertNotIn("公開範囲の前提が変わった。", p.stderr)
         self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
 
     def test_decide_refuses_card_whose_reply_to_was_changed(self):

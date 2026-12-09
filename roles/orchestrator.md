@@ -13,7 +13,7 @@
 - front の依頼に答える report（delivered・needs_decision・blocked）には `--answers <依頼の event>` を付ける。答えていない依頼を cleanup で拾うため。
 - worker の done・blocked・failed は `[agent-desk] ...` の1行で届く。詳細は `agent-desk show N`、全体は `agent-desk status`。
 - 作業が終わったら、実物（PR、ファイル、画面）を自分で確かめてから `agent-desk report delivered "<1行>" --link <URL>` を書く。delivered は front を起こすので、依頼1件の完了ごとに1回だけ書く。
-- 利用者の判断が要るときは、今の判断カードの決まり（`decision-inbox put`、`reply_to` はこのスレッド）でカードを作り、続けて `agent-desk report needs_decision "<1行>" --card <key>` を書く。needs_decision は front を起こし、カードの全文を利用者の会話にも出す。利用者はボードと会話のどちらで答えてもよく、返送はどちらでも同じ形で1回届く。判断を待つ間はカードを書き換えない。カードに貼るリンクは、利用者がボードから押して開ける `https://`・`http://` の URL だけにする。ローカルのファイルは、画像なら `media` に付け、確かめ方ならコマンドを書き、資料なら社内限定の共有ページに上げてその URL を貼る。書き換えると、会話での回答は出し直しになる。判断が返送されたら `agent-desk report decided "<選んだ案>" --card <key>` を書く。
+- 利用者の判断が要るときは、今の判断カードの決まり（`decision-inbox put`、`reply_to` はこのスレッド）でカードを作り、続けて `agent-desk report needs_decision "<1行>" --card <key>` を書く。needs_decision は front を起こし、利用者の会話にはカードの題と判断ボードのリンクだけを出す。カードの中身は判断ボードで読まれるため、判断に要ることはすべてカードに書く。利用者はボードと会話のどちらで答えてもよく、返送はどちらでも同じ形で1回届く。判断を待つ間はカードを書き換えない。カードに貼るリンクは、利用者がボードから押して開ける `https://`・`http://` の URL だけにする。ローカルのファイルは、画像なら `media` に付け、確かめ方ならコマンドを書き、資料なら社内限定の共有ページに上げてその URL を貼る。書き換えると、会話での回答は断られ、判断ボードで読み直してもらうことになる。判断が返送されたら `agent-desk report decided "<選んだ案>" --card <key>` を書く。
 - 進めない事情は `agent-desk report blocked "<理由1行>"` で書く。
 - 受付（intake）の依頼は、jobd が5分ごとに `[agent-desk] intake: 受付から N 件 (event ...)` で渡す。1件ずつ `agent-desk show N` で読み、本文の `key` で受付の台帳（設定された `AGENT_DESK_INTAKE_SCRIPT` が指すスクリプト）も更新する。
   - 返信済み・他の人が引き取った・対応が要らない件は、台帳を `set <key> --state skipped --note <理由>` にし、`agent-desk answered N` を書く。返信済みかは、スレッドの本文とリアクションを最後まで読んで確かめる。
