@@ -590,9 +590,15 @@ class CardStore:
         self, key: str, payload: dict[str, Any], *, allow_local_paths: bool = True
     ) -> tuple[dict[str, Any], bool]:
         data = validate_card_payload(key, payload)
-        if not allow_local_paths and any("path" in m for m in data["media"]):
-            # tailnet から届いた登録に Mac のファイルを読ませない。path は同じマシンのエージェントだけが使う
-            raise ValidationError(["media[].path は 127.0.0.1 などループバックのアドレスからの登録でだけ使えます"])
+        if not allow_local_paths:
+            # tailnet から届いた登録に Mac のファイルを読み書きさせない。どちらも同じマシンのエージェントだけが使う
+            errors = []
+            if any("path" in m for m in data["media"]):
+                errors.append("media[].path は、同じマシンから直接送った登録でだけ使えます")
+            if data["reply_to"].get("kind") == "file":
+                errors.append("reply_to.kind='file' は、同じマシンから直接送った登録でだけ使えます")
+            if errors:
+                raise ValidationError(errors)
         ts = now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(

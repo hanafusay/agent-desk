@@ -144,17 +144,24 @@ class MediaTest(unittest.TestCase):
         self.http("DELETE", "/api/cards/c2")
         self.assertFalse(path.exists())
 
-    def test_tailnet_requests_cannot_read_local_files(self) -> None:
-        """tailscale serve 経由の登録（Host が tailnet の名前）では、Mac のファイルを読ませない。"""
+    def test_proxied_requests_cannot_read_or_write_local_files(self) -> None:
+        """tailscale serve 経由の登録では、Host を 127.0.0.1 に偽っても Mac のファイルを読み書きさせない。"""
         self.server.allowed_hosts.add("board.example.ts.net")
-        tailnet = {"Host": "board.example.ts.net"}
         png = self.file("a.png", PNG)
-        status, _, raw = self.http("PUT", "/api/cards/c1", card(media=[png]), headers=tailnet)
-        self.assertEqual(status, 400, raw)
-        self.assertNotIn("a.png", json.loads(raw)["details"][0])
         media_id = self.put("c0", media=[png])[1]["card"]["media"][0]["id"]
-        status, _, raw = self.http("PUT", "/api/cards/c1", card(media=[{"id": media_id}]), headers=tailnet)
-        self.assertEqual(status, 201, raw)
+        t3 = {"kind": "t3", "thread_id": "t-1"}
+        # tailscale serve が実際に付けるヘッダー。Host は利用者が書き換えられる
+        for headers in ({"Host": "board.example.ts.net", "X-Forwarded-For": "100.64.0.1"},
+                        {"Host": "127.0.0.1", "X-Forwarded-For": "100.64.0.1", "Tailscale-Headers-Info": "x"}):
+            status, _, raw = self.http("PUT", "/api/cards/c1", card(media=[png], reply_to=t3), headers=headers)
+            self.assertEqual(status, 400, raw)
+            self.assertNotIn("a.png", raw.decode())
+            status, _, raw = self.http("PUT", "/api/cards/c1", card(reply_to={"kind": "file", "path": "/tmp/x"}),
+                                       headers=headers)
+            self.assertEqual(status, 400, raw)
+            status, _, raw = self.http("PUT", "/api/cards/c1", card(media=[{"id": media_id}], reply_to=t3),
+                                       headers=headers)
+            self.assertIn(status, (200, 201), raw)
 
     def test_caption_follows_line_length_rule(self) -> None:
         status, res = self.put("c1", media=[{"path": self.file("a.png", PNG), "caption": "あ" * 81}])

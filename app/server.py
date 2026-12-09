@@ -18,6 +18,7 @@ from app.store import CardStore, ConflictError, NotFoundError, ValidationError
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
 ALLOWED_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "Tailscale-Headers-Info", "Tailscale-User-Login")
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _CHUNK = 1024 * 1024
 
@@ -87,6 +88,16 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "forbidden_origin", "origin": origin})
             return True
         return False
+
+    def _from_local_agent(self) -> bool:
+        """同じマシンのエージェントが直接送った登録か。Mac のファイルを読み書きさせるのはこの登録だけ。
+
+        Host ヘッダーは tailscale serve 経由でも書き換えられる。tailscale serve などのプロキシは
+        X-Forwarded-For を必ず付け、利用者はこのヘッダーを消せないので、転送のヘッダーがあれば外からの登録とみなす。
+        """
+        host = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        forwarded = any(self.headers.get(h) is not None for h in _PROXY_HEADERS)
+        return host in ALLOWED_LOOPBACK_HOSTS and not forwarded
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if os.environ.get("DECISION_INBOX_QUIET") == "1":
@@ -242,10 +253,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json_body()
-            host = urllib.parse.urlsplit(f"//{self.headers.get('Host', '')}").hostname
-            card, created = self.server.store.upsert_card(
-                key, body, allow_local_paths=host in ALLOWED_LOOPBACK_HOSTS
-            )
+            card, created = self.server.store.upsert_card(key, body, allow_local_paths=self._from_local_agent())
             self._send_json(201 if created else 200, {"card": card, "created": created})
         except ValidationError as exc:
             self._send_json(400, {"error": "validation_error", "details": exc.details})
