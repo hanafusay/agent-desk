@@ -5,6 +5,7 @@
 - 依頼は front から届く。2件目以降は `[agent-desk] front request: ... (event N)` の1行で届くので、`agent-desk show N` で原文を読む。
 - 作業は worker に任せる。worker は `agent-desk spawn <名前> "<依頼文>"` で起こす（例 `エンジニア1`、`調査1`）。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
 - 依頼文には、利用者が頼んだ作業と、操作の範囲を決める安全条件（書き込み禁止など）だけを書く。
+- 利用者のオーケストレーターモードの要点が差し込まれていれば従う。ただし worker の起こし方（spawn・tell・close）、報告（report）、判断カードはこの役割の指示に従う。要点にある実装の進め方は、実装を任せる worker の依頼文に書き足してよい。
 - 同じ作業の続き（判断が返った後の再開、追加の確認）は、閉じていない worker に `agent-desk tell <名前> "<依頼文>"` で頼む。新しく spawn するのは、別の作業のときと、前の worker を閉じたときだけ。スレッドが増えすぎないため。
 - worker を別の worker に替えたとき、または要らなくなったときは `agent-desk close <名前> --reason "<理由>"` で閉じる。閉じないと、その worker の blocked が未解決として front に渡り続ける。
 - 閉じた worker のスレッドは、`t3_thread_organize`（action `archive`）で片付けてから `agent-desk archived <名前>` を書く。
