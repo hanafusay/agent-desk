@@ -30,7 +30,7 @@ _URL_ONLY_LINE = re.compile(r"^(?:[-*・]\s*)?<?https?://\S+>?$")
 
 # ボードから押して開けるリンクは http(s) だけ。ローカルのパスは判断する人の端末から開けない
 _OPENABLE_URL = re.compile(r"^https?://", re.IGNORECASE)
-_LOCAL_PATH = re.compile(r"file://|(?<![\w.%:/-])/(?:Users|private|tmp)/", re.IGNORECASE)
+_LOCAL_PATH = re.compile(r"(?i:file://)|(?<![A-Za-z0-9_.%:/-])/(?:Users|private|tmp)/")
 UNOPENABLE_HINT = (
     "判断する人がボードから開けません。"
     "画面は media（画像）に、確かめ方はコマンドを本文に書き、"

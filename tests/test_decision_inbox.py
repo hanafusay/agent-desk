@@ -187,21 +187,22 @@ class DecisionInboxTest(unittest.TestCase):
         self.assertEqual(status, 201, res)
 
     def test_put_rejects_local_paths_in_text(self) -> None:
-        cases = {
-            "context": {"context": "結果は /Users/alice/out.html に置いた。"},
-            "recommendation": {"recommendation": "file:///tmp/a.html を見て決める。"},
-            "issues[0].sub_issues[0]": {"issues": [{"question": "どうするか", "sub_issues": ["`/private/var/x.log` を参照"]}]},
-            "issues[0].sub_issues[0].detail": {"issues": [{"question": "どうするか", "sub_issues": [{"title": "t", "detail": "(/tmp/x.png)"}]}]},
-            "options[0].effect": {"options": [{"id": "a", "label": "a", "effect": "/tmp/a を消す"}]},
-        }
-        for field, override in cases.items():
+        cases = [
+            ("context", {"context": "結果は /Users/alice/out.html に置いた。"}),
+            ("context", {"context": "結果は/Users/alice/out.html に置いた。"}),
+            ("recommendation", {"recommendation": "file:///tmp/a.html を見て決める。"}),
+            ("issues[0].sub_issues[0]", {"issues": [{"question": "どうするか", "sub_issues": ["`/private/var/x.log` を参照"]}]}),
+            ("issues[0].sub_issues[0].detail", {"issues": [{"question": "どうするか", "sub_issues": [{"title": "t", "detail": "(/tmp/x.png)"}]}]}),
+            ("options[0].effect", {"options": [{"id": "a", "label": "a", "effect": "/tmp/a を消す"}]}),
+        ]
+        for field, override in cases:
             with self.subTest(field=field):
                 status, res = self.request("PUT", "/api/cards/local-text", sample_card(**override))
                 self.assertEqual(status, 400)
                 self.assertTrue(any(d.startswith(field + " ") for d in res["details"]), res["details"])
 
     def test_put_accepts_urls_and_commands_that_mention_tmp(self) -> None:
-        card = sample_card(context="手順は https://example.com/tmp/guide にある。\n`ls tmp/` で確かめる。")
+        card = sample_card(context="手順は https://example.com/tmp/guide にある。\n`ls tmp/` で確かめる。\nGET /users/42 が 500 を返す。")
         status, res = self.request("PUT", "/api/cards/url-text", card)
         self.assertEqual(status, 201, res)
 
