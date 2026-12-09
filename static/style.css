@@ -469,6 +469,36 @@ textarea {
   padding: 18px 20px;
 }
 
+.media-list {
+  display: grid;
+  gap: 16px;
+}
+
+.media-item {
+  margin: 0;
+}
+
+.media-image,
+.media-video {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: var(--canvas);
+}
+
+.media-video {
+  width: 100%;
+}
+
+.media-caption {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}
+
 .info-section {
   background-color: var(--info-surface);
   border: 1px solid #CFE7E9;

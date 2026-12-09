@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
 import signal
 import sys
 import threading
@@ -17,6 +18,26 @@ from app.store import CardStore, ConflictError, NotFoundError, ValidationError
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
 ALLOWED_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_CHUNK = 1024 * 1024
+
+
+def parse_range(header: str | None, size: int) -> tuple[int, int] | None | bool:
+    """Range ヘッダーを (先頭, 末尾) にする。ヘッダーが無ければ None、満たせない範囲なら False。"""
+    if not header:
+        return None
+    m = _RANGE.match(header.strip())
+    if not m or (not m.group(1) and not m.group(2)):
+        return False
+    if m.group(1):
+        start = int(m.group(1))
+        end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+    else:
+        start = max(size - int(m.group(2)), 0)
+        end = size - 1
+    if start > end or start >= size:
+        return False
+    return start, end
 
 
 def _extract_card_key(path: str) -> tuple[str | None, str | None]:
@@ -98,6 +119,44 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_media(self, name: str) -> None:
+        """カードの画像・動画を返す。iPhone の Safari は Range に 206 で答えないと動画を再生しない。"""
+        found = self.server.store.media_file(name)
+        if found is None:
+            self._send_json(404, {"error": "not_found"})
+            return
+        path, mime = found
+        size = path.stat().st_size
+        rng = parse_range(self.headers.get("Range"), size)
+        if rng is False:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        start, end = rng if rng else (0, size - 1)
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        self.end_headers()
+        with path.open("rb") as f:
+            f.seek(start)
+            remaining = end - start + 1
+            try:
+                while remaining > 0:
+                    chunk = f.read(min(_CHUNK, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # ブラウザは動画の読み込み中に接続を切り、別の Range で読み直す
+
     def _read_json_body(self) -> Any:
         raw_len = self.headers.get("Content-Length")
         if not raw_len:
@@ -133,6 +192,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "forbidden"})
                 return
             self._send_file(candidate)
+            return
+
+        if path.startswith("/media/"):
+            self._send_media(path[len("/media/") :])
             return
 
         if path == "/api/health":
