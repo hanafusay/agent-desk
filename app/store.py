@@ -191,6 +191,36 @@ def _derive_title(context: str) -> str:
     return first_line[:60]
 
 
+def parse_reply_to(raw_reply: Any, errors: list[str]) -> dict[str, str]:
+    """判断の返送先を検証する。カードとゴールで同じ形を使う。"""
+    reply_to: dict[str, str] = {}
+    if not isinstance(raw_reply, dict):
+        errors.append("reply_to（返送先）はオブジェクトで指定してください")
+    else:
+        kind = _non_empty_str(raw_reply.get("kind"))
+        if kind not in VALID_REPLY_KINDS:
+            errors.append(f"reply_to.kind は {', '.join(VALID_REPLY_KINDS)} のいずれかで指定してください")
+        elif kind == "t3":
+            thread_id = _non_empty_str(raw_reply.get("thread_id"))
+            if not thread_id:
+                errors.append("reply_to.thread_id は必須です（kind='t3'）")
+            else:
+                reply_to = {"kind": "t3", "thread_id": thread_id}
+        elif kind == "tmux":
+            target = _non_empty_str(raw_reply.get("target"))
+            if not target:
+                errors.append("reply_to.target は必須です（kind='tmux'）")
+            else:
+                reply_to = {"kind": "tmux", "target": target}
+        elif kind == "file":
+            path = _non_empty_str(raw_reply.get("path"))
+            if not path:
+                errors.append("reply_to.path は必須です（kind='file'）")
+            else:
+                reply_to = {"kind": "file", "path": path}
+    return reply_to
+
+
 def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
     errors: list[str] = []
 
@@ -306,32 +336,7 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
                 seen_opt_ids.add(opt_id)
                 options.append({"id": opt_id, "label": opt_label, "effect": opt_effect})
 
-    raw_reply = payload.get("reply_to")
-    reply_to: dict[str, str] = {}
-    if not isinstance(raw_reply, dict):
-        errors.append("reply_to（返送先）はオブジェクトで指定してください")
-    else:
-        kind = _non_empty_str(raw_reply.get("kind"))
-        if kind not in VALID_REPLY_KINDS:
-            errors.append(f"reply_to.kind は {', '.join(VALID_REPLY_KINDS)} のいずれかで指定してください")
-        elif kind == "t3":
-            thread_id = _non_empty_str(raw_reply.get("thread_id"))
-            if not thread_id:
-                errors.append("reply_to.thread_id は必須です（kind='t3'）")
-            else:
-                reply_to = {"kind": "t3", "thread_id": thread_id}
-        elif kind == "tmux":
-            target = _non_empty_str(raw_reply.get("target"))
-            if not target:
-                errors.append("reply_to.target は必須です（kind='tmux'）")
-            else:
-                reply_to = {"kind": "tmux", "target": target}
-        elif kind == "file":
-            path = _non_empty_str(raw_reply.get("path"))
-            if not path:
-                errors.append("reply_to.path は必須です（kind='file'）")
-            else:
-                reply_to = {"kind": "file", "path": path}
+    reply_to = parse_reply_to(payload.get("reply_to"), errors)
 
     title = _non_empty_str(payload.get("title"))
     if not title and context:

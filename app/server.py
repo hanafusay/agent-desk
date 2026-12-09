@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.delivery import DeliveryService
-from app.goals import GOAL_STATUSES, GoalStore
+from app.goals import GOAL_STATUSES
 from app.store import CardStore, ConflictError, NotFoundError, ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -56,7 +56,7 @@ def _extract_card_key(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-GOAL_ACTIONS = ("progress", "cards", "complete")
+GOAL_ACTIONS = ("progress", "cards", "complete", "cancel", "close", "close-undo", "close-retry")
 
 
 def _extract_goal_key(path: str) -> tuple[str | None, str | None]:
@@ -87,7 +87,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
         if host not in ALLOWED_LOOPBACK_HOSTS:
             raise ValueError(f"セキュリティ制約により 127.0.0.1 のみ待ち受け可能です（指定: {host}）")
         self.store = store
-        self.goals = GoalStore(store.db_path)
+        self.goals = delivery.goals
         self.delivery = delivery
         self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
         super().__init__(server_address, RequestHandler)
@@ -241,11 +241,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/goals":
-            status = (urllib.parse.parse_qs(parsed.query).get("status") or [""])[0]
-            if status and status not in GOAL_STATUSES:
+            raw = urllib.parse.parse_qs(parsed.query).get("status") or []
+            statuses = [s.strip() for chunk in raw for s in chunk.split(",") if s.strip()]
+            if any(s not in GOAL_STATUSES for s in statuses):
                 self._send_json(400, {"error": "validation_error", "details": [f"status は {', '.join(GOAL_STATUSES)} のどれか"]})
                 return
-            goals = [self._with_cards(g) for g in self.server.goals.list(status or None)]
+            goals = [self._with_cards(g) for g in self.server.goals.list(statuses or None)]
             self._send_json(200, {"goals": goals, "count": len(goals)})
             return
 
@@ -308,12 +309,37 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(201 if created else 200, {"goal": self._with_cards(goal), "created": created})
             return
         body = body if isinstance(body, dict) else {}
+        delivery = self.server.delivery
         if action == "progress":
             self._handle_goal(lambda: self._with_cards(goals.add_progress(key, body.get("text"))))
         elif action == "cards":
-            self._handle_goal(lambda: self._with_cards(goals.link_card(key, body.get("card_key"))))
+            self._handle_goal(lambda: self._with_cards(
+                goals.link_card(key, body.get("card_key"), move=body.get("move") is True)))
+        elif action in ("complete", "cancel"):
+            close = goals.complete if action == "complete" else goals.cancel
+
+            def _close() -> dict[str, Any]:
+                goal = close(key, body.get("reason"))
+                delivery.cancel_goal_close(key)
+                return self._with_cards(goal)
+            self._handle_goal(_close)
+        elif action == "close":
+            def _request() -> dict[str, Any]:
+                goal = goals.request_close(key, body.get("option"), delivery.grace_seconds)
+                delivery.schedule_goal_close(key)
+                return self._with_cards(goal)
+            self._handle_goal(_request)
+        elif action == "close-undo":
+            def _undo() -> dict[str, Any]:
+                delivery.cancel_goal_close(key)
+                return self._with_cards(goals.undo_close(key))
+            self._handle_goal(_undo)
         else:
-            self._handle_goal(lambda: self._with_cards(goals.complete(key, body.get("reason"))))
+            def _retry() -> dict[str, Any]:
+                goal = goals.retry_close(key)
+                delivery.schedule_goal_close(key, delay_seconds=0.0)
+                return self._with_cards(goal)
+            self._handle_goal(_retry)
 
     def do_PUT(self) -> None:
         if self._reject_untrusted(check_origin=True):

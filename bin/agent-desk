@@ -373,14 +373,16 @@ def cmd_goal(args) -> None:
         raise SystemExit("ゴールを書けるのは orchestrator だけ。front は依頼を ask で渡す。")
     if args.goal_cmd == "put":
         description = sys.stdin.read() if args.description == "-" else (args.description or "")
+        # 判断ボードの「完了にする」「やめる」をこのスレッドへ返すため、put のたびに返送先を書き直す
         g = goal_call("PUT", goal_path(args.key), {"title": args.title, "description": description,
-                                                   "deadline": args.deadline, "created_by": f"orchestrator {desk_id}"})
+                                                   "deadline": args.deadline, "created_by": f"orchestrator {desk_id}",
+                                                   "reply_to": {"kind": "t3", "thread_id": sess["thread_id"]}})
     elif args.goal_cmd == "progress":
         g = goal_call("POST", goal_path(args.key, "progress"), {"text": args.text})
     elif args.goal_cmd == "link":
-        g = goal_call("POST", goal_path(args.key, "cards"), {"card_key": args.card})
-    else:
-        g = goal_call("POST", goal_path(args.key, "complete"), {"reason": args.reason})
+        g = goal_call("POST", goal_path(args.key, "cards"), {"card_key": args.card, "move": args.move})
+    else:  # complete・cancel
+        g = goal_call("POST", goal_path(args.key, args.goal_cmd), {"reason": args.reason})
     print(f"[{g['status']}] " + fmt_goal(g))
 
 
@@ -1081,11 +1083,14 @@ def main(argv=None) -> None:
     gl = gs.add_parser("link", help="カードをゴールに紐付ける")
     gl.add_argument("key")
     gl.add_argument("card")
-    gc = gs.add_parser("complete", help="completed にする")
-    gc.add_argument("key")
-    gc.add_argument("--reason", required=True, help="閉じる理由")
+    gl.add_argument("--move", action="store_true", help="別のゴールに付いたカードを、そのゴールから外して付け替える")
+    for name, help_text in (("complete", "completed（目的を達成した）にする"),
+                            ("cancel", "cancelled（取りやめ）にする")):
+        gc = gs.add_parser(name, help=help_text)
+        gc.add_argument("key")
+        gc.add_argument("--reason", required=True, help="閉じる理由")
     gli = gs.add_parser("list", help="active のゴールと紐付くカード")
-    gli.add_argument("--all", action="store_true", help="completed も表示する")
+    gli.add_argument("--all", action="store_true", help="completed・cancelled も表示する")
     g.set_defaults(fn=cmd_goal)
     h = sub.add_parser("hook")
     h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])

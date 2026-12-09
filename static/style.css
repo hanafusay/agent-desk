@@ -286,6 +286,7 @@ textarea {
   border-bottom: 1px solid var(--border);
 }
 
+.lane-tab[hidden],
 .lane-tabs[hidden] {
   display: none;
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -29,6 +30,7 @@ CARD = {
 }
 GOAL = {"title": "架空の資料を公開できる状態にする", "description": "達成の条件: 公開を確認できたとき。",
         "created_by": "orchestrator d-test"}
+REPLY = {"kind": "t3", "thread_id": "thread-orch-test"}
 
 
 class GoalStoreTest(unittest.TestCase):
@@ -85,12 +87,102 @@ class GoalStoreTest(unittest.TestCase):
         with self.assertRaises(ConflictError):
             self.goals.add_progress("g1", "閉じた後の進捗")
 
+    def test_move_relinks_card_only_when_asked(self) -> None:
+        self.cards.upsert_card("c1", CARD)
+        self.goals.upsert("g1", GOAL)
+        self.goals.upsert("g2", GOAL)
+        self.goals.link_card("g1", "c1")
+        with self.assertRaises(ConflictError) as ctx:
+            self.goals.link_card("g2", "c1")
+        self.assertIn("move", str(ctx.exception))
+        self.assertEqual(self.goals.link_card("g2", "c1", move=True)["card_keys"], ["c1"])
+        self.assertEqual(self.goals.get("g1")["card_keys"], [])
+
+    def test_closed_goal_takes_no_cards(self) -> None:
+        self.cards.upsert_card("c1", CARD)
+        self.goals.upsert("g1", GOAL)
+        self.goals.cancel("g1", "利用者が「やめた」と言った")
+        with self.assertRaises(ConflictError):
+            self.goals.link_card("g1", "c1")
+
+    def test_cancel_is_kept_apart_from_completed(self) -> None:
+        self.goals.upsert("g1", GOAL)
+        with self.assertRaises(ValidationError):
+            self.goals.cancel("g1", "")
+        goal = self.goals.cancel("g1", "利用者が「やめた」と言った")
+        self.assertEqual(goal["status"], "cancelled")
+        self.assertIsNotNone(goal["completed_at"])
+        self.assertEqual(goal["progress"][-1]["text"], "取りやめ: 利用者が「やめた」と言った")
+        with self.assertRaises(ConflictError):
+            self.goals.complete("g1", "やっぱり完了")
+        self.assertEqual(self.goals.list(["active"]), [])
+        self.assertEqual([g["key"] for g in self.goals.list(["completed", "cancelled"])], ["g1"])
+
+    def test_put_keeps_reply_to_when_omitted(self) -> None:
+        self.assertIsNone(self.goals.upsert("g1", GOAL)[0]["reply_to"])
+        self.assertEqual(self.goals.upsert("g1", {**GOAL, "reply_to": REPLY})[0]["reply_to"], REPLY)
+        self.assertEqual(self.goals.upsert("g1", GOAL)[0]["reply_to"], REPLY)
+        with self.assertRaises(ValidationError):
+            self.goals.upsert("g1", {**GOAL, "reply_to": {"kind": "t3"}})
+
+    def test_close_request_needs_reply_to_and_active_goal(self) -> None:
+        self.goals.upsert("g1", GOAL)
+        with self.assertRaises(ConflictError) as ctx:
+            self.goals.request_close("g1", "complete", 5)
+        self.assertIn("reply_to", str(ctx.exception))
+        self.goals.upsert("g1", {**GOAL, "reply_to": REPLY})
+        with self.assertRaises(ValidationError):
+            self.goals.request_close("g1", "delete", 5)
+        goal = self.goals.request_close("g1", "cancel", 5)
+        self.assertEqual(goal["status"], "active")  # ボードは閉じない
+        self.assertEqual((goal["close_request"]["state"], goal["close_request"]["label"]), ("decided", "やめる"))
+        with self.assertRaises(ConflictError):
+            self.goals.request_close("g1", "complete", 5)  # 送信待ちの間は重ねない
+        self.assertIsNone(self.goals.undo_close("g1")["close_request"])
+
+    def test_closing_goal_drops_unsent_request(self) -> None:
+        self.goals.upsert("g1", {**GOAL, "reply_to": REPLY})
+        self.goals.request_close("g1", "complete", 5)
+        goal = self.goals.complete("g1", "マージを確かめた")
+        self.assertIsNone(goal["close_request"])
+        self.assertIsNone(self.goals.claim_close("g1"))
+
+    def test_old_goals_table_gets_new_columns(self) -> None:
+        path = self.tmp / "old.sqlite3"
+        with sqlite3.connect(path) as conn:
+            conn.executescript("""
+                CREATE TABLE goals (key TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                  status TEXT NOT NULL DEFAULT 'active', deadline TEXT, progress_json TEXT NOT NULL DEFAULT '[]',
+                  card_keys_json TEXT NOT NULL DEFAULT '[]', created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+                  updated_at TEXT NOT NULL, completed_at TEXT);
+                INSERT INTO goals(key, title, created_by, created_at, updated_at) VALUES ('old', '旧ゴール', 'o', 't', 't');
+            """)
+        CardStore(db_path=path)
+        goal = GoalStore(path).get("old")
+        self.assertEqual((goal["title"], goal["reply_to"], goal["close_request"]), ("旧ゴール", None, None))
+
+    def test_restart_resends_waiting_request_and_fails_interrupted_one(self) -> None:
+        for key in ("waiting", "sending"):
+            self.goals.upsert(key, {**GOAL, "reply_to": REPLY})
+            self.goals.request_close(key, "complete", 0)
+        self.goals.claim_close("sending")  # 送信中に止まった
+        sent: list = []
+        delivery = DeliveryService(self.cards, grace_seconds=0, t3_sender=lambda t, m: sent.append(m))
+        self.addCleanup(delivery.shutdown)
+        delivery.recover_pending()
+        for _ in range(100):
+            if sent:
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(sent, ["[decision-inbox] goal=waiting\nゴールを閉じる依頼: 完了にする（option=complete）\n"])
+        self.assertEqual(self.goals.get("sending")["close_request"]["state"], "failed")
+
     def test_withdrawn_card_does_not_close_goal(self) -> None:
         self.cards.upsert_card("c1", CARD)
         self.goals.upsert("g1", GOAL)
         self.goals.link_card("g1", "c1")
         self.cards.withdraw_card("c1")
-        self.assertEqual([g["key"] for g in self.goals.list("active")], ["g1"])
+        self.assertEqual([g["key"] for g in self.goals.list(["active"])], ["g1"])
 
     def test_list_puts_nearest_deadline_first_and_filters_status(self) -> None:
         self.goals.upsert("later", {**GOAL, "deadline": "2026-12-20"})
@@ -98,8 +190,8 @@ class GoalStoreTest(unittest.TestCase):
         self.goals.upsert("soon", {**GOAL, "deadline": "2026-12-11"})
         self.goals.upsert("done", GOAL)
         self.goals.complete("done", "結果を確かめた")
-        self.assertEqual([g["key"] for g in self.goals.list("active")], ["soon", "later", "none"])
-        self.assertEqual([g["key"] for g in self.goals.list("completed")], ["done"])
+        self.assertEqual([g["key"] for g in self.goals.list(["active"])], ["soon", "later", "none"])
+        self.assertEqual([g["key"] for g in self.goals.list(["completed"])], ["done"])
 
 
 class GoalApiTest(unittest.TestCase):
@@ -154,6 +246,72 @@ class GoalApiTest(unittest.TestCase):
         self.call("PUT", "/api/goals/g1", GOAL)
         self.assertEqual(self.call("POST", "/api/goals/g1/unknown", {})[0], 404)
         self.assertEqual(self.call("GET", "/api/goals?status=closed")[0], 400)
+
+    def test_close_buttons_wait_grace_then_send_to_reply_to(self) -> None:
+        sent: list[tuple[str, str]] = []
+        self.server.delivery._t3_sender = lambda thread, msg: sent.append((thread, msg))
+        self.server.delivery.grace_seconds = 0.3
+        self.call("PUT", "/api/goals/g1", {**GOAL, "reply_to": REPLY})
+        status, res = self.call("POST", "/api/goals/g1/close", {"option": "complete"})
+        self.assertEqual((status, res["goal"]["close_request"]["state"]), (200, "decided"))
+        self.assertEqual(sent, [])  # 猶予の間は送らない
+        self._wait(lambda: sent)
+        self.assertEqual(sent, [("thread-orch-test",
+                                 "[decision-inbox] goal=g1\nゴールを閉じる依頼: 完了にする（option=complete）\n")])
+        goal = self.call("GET", "/api/goals/g1")[1]["goal"]
+        self.assertEqual((goal["status"], goal["close_request"]["state"]), ("active", "delivered"))
+
+    def test_undo_within_grace_sends_nothing(self) -> None:
+        sent: list = []
+        self.server.delivery._t3_sender = lambda thread, msg: sent.append(msg)
+        self.server.delivery.grace_seconds = 0.3
+        self.call("PUT", "/api/goals/g1", {**GOAL, "reply_to": REPLY})
+        self.call("POST", "/api/goals/g1/close", {"option": "cancel"})
+        status, res = self.call("POST", "/api/goals/g1/close-undo", {})
+        self.assertEqual((status, res["goal"]["close_request"]), (200, None))
+        threading.Event().wait(0.6)
+        self.assertEqual(sent, [])
+
+    def test_failed_send_can_be_retried(self) -> None:
+        calls: list = []
+
+        def flaky(thread, msg):
+            calls.append(msg)
+            if len(calls) == 1:
+                raise RuntimeError("t3 が応答しない")
+        self.server.delivery._t3_sender = flaky
+        self.call("PUT", "/api/goals/g1", {**GOAL, "reply_to": REPLY})
+        self.call("POST", "/api/goals/g1/close", {"option": "complete"})
+        self._wait(lambda: self.call("GET", "/api/goals/g1")[1]["goal"]["close_request"]["state"] == "failed")
+        self.assertIn("t3 が応答しない", self.call("GET", "/api/goals/g1")[1]["goal"]["close_request"]["error"])
+        self.assertEqual(self.call("POST", "/api/goals/g1/close-retry", {})[0], 200)
+        self._wait(lambda: self.call("GET", "/api/goals/g1")[1]["goal"]["close_request"]["state"] == "delivered")
+        self.assertEqual(len(calls), 2)
+
+    def test_close_without_reply_to_is_conflict(self) -> None:
+        self.call("PUT", "/api/goals/g1", GOAL)
+        self.assertEqual(self.call("POST", "/api/goals/g1/close", {"option": "complete"})[0], 409)
+
+    def test_cancel_and_move_over_api(self) -> None:
+        self.call("PUT", "/api/goals/g1", GOAL)
+        self.call("PUT", "/api/goals/g2", GOAL)
+        self.call("POST", "/api/goals/g1/cards", {"card_key": "c1"})
+        self.assertEqual(self.call("POST", "/api/goals/g2/cards", {"card_key": "c1"})[0], 409)
+        status, res = self.call("POST", "/api/goals/g2/cards", {"card_key": "c1", "move": True})
+        self.assertEqual((status, res["goal"]["card_keys"]), (200, ["c1"]))
+        self.assertEqual(self.call("POST", "/api/goals/g1/cancel", {"reason": "利用者が「やめた」と言った"})[0], 200)
+        closed = self.call("GET", "/api/goals?status=completed,cancelled")[1]["goals"]
+        self.assertEqual([(g["key"], g["status"]) for g in closed], [("g1", "cancelled")])
+        self.assertEqual([g["key"] for g in self.call("GET", "/api/goals?status=active")[1]["goals"]], ["g2"])
+
+    @staticmethod
+    def _wait(cond, timeout: float = 5.0) -> None:
+        end = threading.Event()
+        for _ in range(int(timeout / 0.05)):
+            if cond():
+                return
+            end.wait(0.05)
+        raise AssertionError("時間内に条件を満たさなかった")
 
     def test_foreign_origin_cannot_write(self) -> None:
         status, _ = self.call("PUT", "/api/goals/g1", GOAL, headers={"Origin": "https://evil.example.com"})
