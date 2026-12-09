@@ -32,8 +32,8 @@ CLEANUP_INTERVAL_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_INTERVAL_SECON
 CLEANUP_RESEND_SECONDS = 6 * 3600
 INTAKE_SCRIPT = os.path.expanduser(os.environ.get("AGENT_DESK_INTAKE_SCRIPT", "").strip())
 INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
-# orchestrator を起こす最初の依頼の1行目に置くコマンド（例: 利用者のオーケストレーターモードを始める Skill の呼び出し）
-ORCHESTRATOR_MODE_COMMAND = os.environ.get("AGENT_DESK_ORCHESTRATOR_COMMAND", "").strip()
+# orchestrator を起こす最初の依頼の1行目に置くコマンド。利用者のオーケストレーターモードを始める Skill の呼び出し
+ORCHESTRATOR_MODE_COMMAND = "/dev:orchestrator-mode"
 # intake.py の知らせのうち、orchestrator に見極めを頼むもの。source_ok と closed は頼まない
 INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
 WAKE_TEXT = "·"
@@ -230,7 +230,7 @@ def role_text(role: str) -> str:
 
 def start_message(role: str, desk_id: str, task: str) -> str:
     # orchestrator は利用者のオーケストレーターモード（設定した進め方）で動かす。モードは最初の行で始まる
-    head = f"{ORCHESTRATOR_MODE_COMMAND}\n\n" if role == "orchestrator" and ORCHESTRATOR_MODE_COMMAND else ""
+    head = f"{ORCHESTRATOR_MODE_COMMAND}\n\n" if role == "orchestrator" else ""
     return (f"{head}{task}\n\n---\nこのスレッドは agent-desk の {role}（desk {desk_id}）。"
             f"最初に `agent-desk role` を実行して、役割の指示を読んでから作業する。")
 

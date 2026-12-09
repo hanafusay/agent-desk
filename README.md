@@ -389,4 +389,3 @@ python3 -m unittest tests/test_agent_desk.py
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |
 | `AGENT_DESK_INTAKE_SCRIPT` | 未設定 | `agent-desk intake` が呼ぶ受付スクリプトのパス。未設定のときは受付機能を使えない |
-| `AGENT_DESK_ORCHESTRATOR_COMMAND` | 未設定 | orchestrator を起こす最初の依頼の1行目に置くコマンド（例 `/dev:orchestrator-mode`）。利用者の進め方を orchestrator に読ませるときに使う。`ask` と `intake` の両方から起こすので、両方の環境に設定する |

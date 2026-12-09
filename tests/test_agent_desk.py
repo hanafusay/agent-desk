@@ -53,7 +53,6 @@ class AgentDeskTest(unittest.TestCase):
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
                     "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",
-                    "AGENT_DESK_ORCHESTRATOR_COMMAND": "",
                     # 本番の判断ボードに届かないよう、使わないポートを既定にする。判断のテストは start_board で差し替える
                     "DECISION_INBOX_URL": "http://127.0.0.1:9"}
         self.board = None
@@ -145,17 +144,11 @@ class AgentDeskTest(unittest.TestCase):
         # 偽の t3 は最初の start に t-1 を返す
         self.run_cli("t-1", "spawn", "エンジニア1", "一覧を作る")  # t-2
 
-    def test_orchestrator_command_leads_only_the_orchestrator_start(self):
-        self.env["AGENT_DESK_ORCHESTRATOR_COMMAND"] = "/example:mode"
+    def test_orchestrator_mode_command_leads_only_the_orchestrator_start(self):
         self.open_desk()
         starts = [l for l in self.log.read_text().splitlines() if l.startswith("start")]
-        self.assertTrue(starts[0].startswith("start /example:mode  請求書の一覧を作って"))
+        self.assertTrue(starts[0].startswith("start /dev:orchestrator-mode  請求書の一覧を作って"))
         self.assertTrue(starts[1].startswith("start 一覧を作る"))
-
-    def test_orchestrator_start_is_unchanged_without_command(self):
-        self.open_desk()
-        starts = [l for l in self.log.read_text().splitlines() if l.startswith("start")]
-        self.assertTrue(starts[0].startswith("start 請求書の一覧を作って"))
 
     def test_unregistered_thread_is_untouched(self):
         self.assertIsNone(self.hook("other", "user-prompt", {"prompt": "こんにちは"}))
