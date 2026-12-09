@@ -519,6 +519,24 @@ class AgentDeskTest(unittest.TestCase):
         ctx = self.hook("front", "user-prompt", {"prompt": "ほかは？"})["additionalContext"]
         self.assertNotIn("[goal g1]", ctx)
 
+    def test_goal_put_sets_reply_to_and_cancel_and_move_work(self):
+        self.start_board()
+        self.open_desk()
+        self.put_card("c1")
+        self.run_cli("t-1", "goal", "put", "g1", "架空の目的1")
+        self.run_cli("t-1", "goal", "put", "g2", "架空の目的2")
+        goal = self.board.goals.get("g1")
+        self.assertEqual(goal["reply_to"], {"kind": "t3", "thread_id": "t-1"})  # 判断ボードの閉じる依頼の返送先
+        self.run_cli("t-1", "goal", "link", "g1", "c1")
+        p = self.run_cli("t-1", "goal", "link", "g2", "c1", check=False)
+        self.assertIn("move", p.stderr)
+        self.run_cli("t-1", "goal", "link", "g2", "c1", "--move")
+        self.run_cli("t-1", "goal", "cancel", "g1", "--reason", "利用者が「やめた」と言った")
+        listed = self.run_cli("front", "goal", "list", "--all").stdout
+        self.assertIn("[cancelled] 架空の目的1", listed)
+        self.assertIn("card c1", listed.split("架空の目的2")[1])
+        self.assertNotIn("[goal g1]", self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"])
+
     def test_only_orchestrator_writes_goals(self):
         self.start_board()
         self.open_desk()

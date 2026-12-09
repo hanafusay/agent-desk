@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 import re
 import sqlite3
@@ -14,9 +15,12 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.store import ConflictError, NotFoundError, ValidationError, long_line_errors, now_iso
+from app.store import (ConflictError, NotFoundError, ValidationError, local_now, long_line_errors, now_iso,
+                       parse_reply_to)
 
-GOAL_STATUSES = ("active", "completed")
+GOAL_STATUSES = ("active", "completed", "cancelled")
+# 判断ボードから orchestrator へ送る「閉じてほしい」の種類。ボードはゴールを直接閉じない
+CLOSE_OPTIONS = {"complete": "完了にする", "cancel": "やめる"}
 _DEADLINE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 SCHEMA_SQL = """
@@ -35,6 +39,17 @@ CREATE TABLE IF NOT EXISTS goals (
 );
 CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);
 """
+
+# 既存の DB の goals に、起動時に足す列。completed_at は完了・取りやめのどちらでも閉じた時刻を入れる
+ADDED_COLUMNS = (
+    ("reply_to_json", "TEXT"),
+    ("close_option", "TEXT"),
+    ("close_state", "TEXT"),  # decided（猶予中）・delivered・failed
+    ("close_delivering", "INTEGER NOT NULL DEFAULT 0"),
+    ("close_requested_at", "TEXT"),
+    ("close_grace_until", "TEXT"),
+    ("close_error", "TEXT"),
+)
 
 
 def _one_line(field: str, value: Any, errors: list[str], required: bool) -> str | None:
@@ -67,6 +82,10 @@ class GoalStore:
         self._lock = threading.RLock()
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(goals)")}
+            for name, decl in ADDED_COLUMNS:
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE goals ADD COLUMN {name} {decl}")
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -93,6 +112,16 @@ class GoalStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "completed_at": row["completed_at"],
+            "reply_to": json.loads(row["reply_to_json"]) if row["reply_to_json"] else None,
+            "close_request": None if row["close_state"] is None else {
+                "option": row["close_option"],
+                "label": CLOSE_OPTIONS.get(row["close_option"], row["close_option"]),
+                "state": row["close_state"],
+                "delivering": bool(row["close_delivering"]),
+                "requested_at": row["close_requested_at"],
+                "grace_until": row["close_grace_until"],
+                "error": row["close_error"],
+            },
         }
 
     def _row(self, conn: sqlite3.Connection, key: str) -> sqlite3.Row:
@@ -105,10 +134,11 @@ class GoalStore:
         with self._lock, self._connect() as conn:
             return self._to_dict(self._row(conn, key))
 
-    def list(self, status: str | None = None) -> list[dict[str, Any]]:
+    def list(self, statuses: list[str] | None = None) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            if status:
-                rows = conn.execute("SELECT * FROM goals WHERE status = ?", (status,)).fetchall()
+            if statuses:
+                marks = ",".join("?" * len(statuses))
+                rows = conn.execute(f"SELECT * FROM goals WHERE status IN ({marks})", statuses).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM goals").fetchall()
         goals = [self._to_dict(r) for r in rows]
@@ -118,7 +148,10 @@ class GoalStore:
         return goals
 
     def upsert(self, key: str, payload: Any) -> tuple[dict[str, Any], bool]:
-        """タイトル・説明・期限を作るか書き換える。状態・進捗・紐付くカードはここでは変えない。"""
+        """タイトル・説明・期限・返送先を作るか書き換える。状態・進捗・紐付くカードはここでは変えない。
+
+        reply_to を省いたときは、登録済みの返送先を残す。
+        """
         if not isinstance(payload, dict):
             raise ValidationError(["リクエスト本文は JSON オブジェクトで指定してください"])
         errors: list[str] = []
@@ -132,6 +165,9 @@ class GoalStore:
         errors.extend(long_line_errors("description", description))
         deadline = _deadline(payload.get("deadline"), errors)
         created_by = _one_line("created_by", payload.get("created_by"), errors, required=True)
+        reply_to = None
+        if payload.get("reply_to") is not None:
+            reply_to = json.dumps(parse_reply_to(payload["reply_to"], errors), ensure_ascii=False)
         if errors:
             raise ValidationError(errors)
         ts = now_iso()
@@ -139,14 +175,15 @@ class GoalStore:
             exists = conn.execute("SELECT 1 FROM goals WHERE key = ?", (key,)).fetchone() is not None
             if exists:
                 conn.execute(
-                    "UPDATE goals SET title = ?, description = ?, deadline = ?, updated_at = ? WHERE key = ?",
-                    (title, description.strip(), deadline, ts, key),
+                    "UPDATE goals SET title = ?, description = ?, deadline = ?, "
+                    "reply_to_json = COALESCE(?, reply_to_json), updated_at = ? WHERE key = ?",
+                    (title, description.strip(), deadline, reply_to, ts, key),
                 )
             else:
                 conn.execute(
-                    "INSERT INTO goals(key, title, description, deadline, created_by, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (key, title, description.strip(), deadline, created_by, ts, ts),
+                    "INSERT INTO goals(key, title, description, deadline, reply_to_json, created_by, "
+                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (key, title, description.strip(), deadline, reply_to, created_by, ts, ts),
                 )
             return self._to_dict(self._row(conn, key)), not exists
 
@@ -171,27 +208,47 @@ class GoalStore:
                          (progress, ts, key))
             return self._to_dict(self._row(conn, key))
 
-    def link_card(self, key: str, card_key: Any) -> dict[str, Any]:
-        """カードをゴールに紐付ける。1枚のカードは1つのゴールにだけ属する。"""
+    def link_card(self, key: str, card_key: Any, move: bool = False) -> dict[str, Any]:
+        """カードをゴールに紐付ける。1枚のカードは1つのゴールにだけ属する。
+
+        別のゴールに付いたカードは、move のときだけ元のゴールから外して付け替える。
+        """
         if not isinstance(card_key, str) or not card_key.strip():
             raise ValidationError(["card_key は必須です"])
         card_key = card_key.strip()
         with self._lock, self._connect() as conn:
             row = self._row(conn, key)
+            if row["status"] != "active":
+                raise ConflictError(f"ゴール {key} は {row['status']} のため、カードを紐付けられません")
             if conn.execute("SELECT 1 FROM cards WHERE key = ?", (card_key,)).fetchone() is None:
                 raise NotFoundError(f"card not found: {card_key}")
-            for other in conn.execute("SELECT key, card_keys_json FROM goals WHERE key != ?", (key,)):
-                if card_key in json.loads(other["card_keys_json"]):
-                    raise ConflictError(f"カード {card_key} は既にゴール {other['key']} に紐付いています")
+            ts = now_iso()
+            for other in conn.execute("SELECT key, card_keys_json FROM goals WHERE key != ?", (key,)).fetchall():
+                other_keys = json.loads(other["card_keys_json"])
+                if card_key not in other_keys:
+                    continue
+                if not move:
+                    raise ConflictError(f"カード {card_key} は既にゴール {other['key']} に紐付いています。"
+                                        "付け替えるときは move を指定してください")
+                other_keys.remove(card_key)
+                conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
+                             (json.dumps(other_keys, ensure_ascii=False), ts, other["key"]))
             card_keys = json.loads(row["card_keys_json"])
             if card_key not in card_keys:
                 card_keys.append(card_key)
                 conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
-                             (json.dumps(card_keys, ensure_ascii=False), now_iso(), key))
+                             (json.dumps(card_keys, ensure_ascii=False), ts, key))
             return self._to_dict(self._row(conn, key))
 
     def complete(self, key: str, reason: Any) -> dict[str, Any]:
         """completed にする。理由（利用者の明言か、確認した結果）を進捗の最後に残す。"""
+        return self._close(key, "completed", "完了", reason)
+
+    def cancel(self, key: str, reason: Any) -> dict[str, Any]:
+        """cancelled（取りやめ）にする。目的を達成せずに閉じたことを completed と分けて残す。"""
+        return self._close(key, "cancelled", "取りやめ", reason)
+
+    def _close(self, key: str, status: str, word: str, reason: Any) -> dict[str, Any]:
         errors: list[str] = []
         line = _one_line("reason", reason, errors, required=True)
         if errors:
@@ -199,12 +256,85 @@ class GoalStore:
         ts = now_iso()
         with self._lock, self._connect() as conn:
             row = self._row(conn, key)
-            if row["status"] == "completed":
-                raise ConflictError(f"ゴール {key} は既に completed です")
-            progress = self._append_progress(row, f"完了: {line}", ts)
+            if row["status"] != "active":
+                raise ConflictError(f"ゴール {key} は既に {row['status']} です")
+            progress = self._append_progress(row, f"{word}: {line}", ts)
+            # 送っていない閉じる依頼は、閉じた後に届いても意味が無いので取り消す
             conn.execute(
-                "UPDATE goals SET status = 'completed', progress_json = ?, completed_at = ?, updated_at = ? "
+                "UPDATE goals SET status = ?, progress_json = ?, completed_at = ?, updated_at = ?, "
+                "close_state = CASE WHEN close_state = 'delivered' THEN close_state END, "
+                "close_option = CASE WHEN close_state = 'delivered' THEN close_option END "
                 "WHERE key = ?",
-                (progress, ts, ts, key),
+                (status, progress, ts, ts, key),
             )
+            return self._to_dict(self._row(conn, key))
+
+    # ---------- 閉じる依頼（判断ボード → orchestrator） ----------
+
+    def request_close(self, key: str, option: Any, grace_seconds: float) -> dict[str, Any]:
+        """利用者が押した「完了にする」「やめる」を、猶予の後に送る依頼として残す。ゴールの状態は変えない。"""
+        if option not in CLOSE_OPTIONS:
+            raise ValidationError([f"option は {', '.join(CLOSE_OPTIONS)} のどれかで指定してください"])
+        with self._lock, self._connect() as conn:
+            row = self._row(conn, key)
+            if row["status"] != "active":
+                raise ConflictError(f"ゴール {key} は既に {row['status']} です")
+            if not row["reply_to_json"]:
+                raise ConflictError(f"ゴール {key} には返送先（reply_to）がありません。orchestrator が goal put し直すと送れます")
+            if row["close_state"] == "decided":
+                raise ConflictError(f"ゴール {key} の閉じる依頼は送信待ちです")
+            now = local_now()
+            grace_until = (now + dt.timedelta(seconds=grace_seconds)).isoformat(timespec="milliseconds")
+            conn.execute(
+                "UPDATE goals SET close_option = ?, close_state = 'decided', close_delivering = 0, "
+                "close_requested_at = ?, close_grace_until = ?, close_error = NULL WHERE key = ?",
+                (option, now.isoformat(timespec="milliseconds"), grace_until, key),
+            )
+            return self._to_dict(self._row(conn, key))
+
+    def undo_close(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = self._row(conn, key)
+            if row["close_state"] != "decided" or row["close_delivering"]:
+                raise ConflictError("取り消せるのは送信待ちの閉じる依頼だけです")
+            conn.execute(
+                "UPDATE goals SET close_option = NULL, close_state = NULL, close_requested_at = NULL, "
+                "close_grace_until = NULL, close_error = NULL WHERE key = ?",
+                (key,),
+            )
+            return self._to_dict(self._row(conn, key))
+
+    def retry_close(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = self._row(conn, key)
+            if row["close_state"] != "failed" or row["status"] != "active":
+                raise ConflictError("再送できるのは、送れなかった閉じる依頼だけです")
+            conn.execute("UPDATE goals SET close_state = 'decided', close_grace_until = ?, close_error = NULL "
+                         "WHERE key = ?", (now_iso(), key))
+            return self._to_dict(self._row(conn, key))
+
+    def pending_closes(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM goals WHERE close_state = 'decided'").fetchall()
+        return [self._to_dict(r) for r in rows]
+
+    def claim_close(self, key: str) -> dict[str, Any] | None:
+        """送信待ちの依頼を送信中にする。2重に送らないため、取れたときだけゴールを返す。"""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM goals WHERE key = ?", (key,)).fetchone()
+            if row is None or row["close_state"] != "decided" or row["close_delivering"] or row["status"] != "active":
+                return None
+            conn.execute("UPDATE goals SET close_delivering = 1 WHERE key = ?", (key,))
+            return self._to_dict(self._row(conn, key))
+
+    def mark_close_delivered(self, key: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE goals SET close_state = 'delivered', close_delivering = 0, close_error = NULL "
+                         "WHERE key = ?", (key,))
+            return self._to_dict(self._row(conn, key))
+
+    def mark_close_failed(self, key: str, error: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE goals SET close_state = 'failed', close_delivering = 0, close_error = ? "
+                         "WHERE key = ?", (error, key))
             return self._to_dict(self._row(conn, key))

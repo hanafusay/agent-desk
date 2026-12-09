@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from app.goals import GoalStore
 from app.store import CardStore, local_now, parse_iso
 
 DEFAULT_T3_BIN = "t3"
@@ -25,6 +26,17 @@ def format_reply_message(card: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def format_goal_close_message(goal: dict[str, Any]) -> str:
+    req = goal["close_request"]
+    return (f"[decision-inbox] goal={goal['key']}\n"
+            f"ゴールを閉じる依頼: {req['label']}（option={req['option']}）\n")
+
+
+def _goal_timer_key(key: str) -> str:
+    # タイマーはカードと同じ辞書で持つので、カードのキーと重ならないよう接頭辞を付ける
+    return f"goal::{key}"
+
+
 def _skip(*_args: Any) -> None:
     return None
 
@@ -41,8 +53,10 @@ class DeliveryService:
         issue_label: str | None = None,
         t3_sender: Callable[[str, str], None] | None = None,
         issue_updater: Callable[[str], None] | None = None,
+        goals: GoalStore | None = None,
     ) -> None:
         self.store = store
+        self.goals = goals or GoalStore(store.db_path)
         self.grace_seconds = (
             grace_seconds
             if grace_seconds is not None
@@ -62,14 +76,23 @@ class DeliveryService:
         self._lock = threading.Lock()
 
     def schedule_delivery(self, key: str, delay_seconds: float | None = None) -> None:
+        self._schedule(key, self.deliver_now, delay_seconds)
+
+    def schedule_goal_close(self, key: str, delay_seconds: float | None = None) -> None:
+        self._schedule(_goal_timer_key(key), lambda _k: self.deliver_goal_close_now(key), delay_seconds)
+
+    def cancel_goal_close(self, key: str) -> None:
+        self.cancel_scheduled(_goal_timer_key(key))
+
+    def _schedule(self, timer_key: str, deliver: Callable[[str], Any], delay_seconds: float | None) -> None:
         delay = self.grace_seconds if delay_seconds is None else max(0.0, delay_seconds)
         with self._lock:
-            old = self._timers.pop(key, None)
+            old = self._timers.pop(timer_key, None)
             if old is not None:
                 old.cancel()
-            timer = threading.Timer(delay, self._run_delivery_timer, args=(key,))
+            timer = threading.Timer(delay, self._run_delivery_timer, args=(timer_key, deliver))
             timer.daemon = True
-            self._timers[key] = timer
+            self._timers[timer_key] = timer
             timer.start()
 
     def cancel_scheduled(self, key: str) -> None:
@@ -98,12 +121,33 @@ class DeliveryService:
                 delay = max(0.0, remaining)
             self.schedule_delivery(card["key"], delay_seconds=delay)
             count += 1
+        for goal in self.goals.pending_closes():
+            req = goal["close_request"]
+            if req["delivering"]:
+                self.goals.mark_close_failed(goal["key"], "サーバー再起動により送信が中断されました。再送してください")
+                continue
+            remaining = (parse_iso(req["grace_until"]) - now).total_seconds() if req["grace_until"] else 0.0
+            self.schedule_goal_close(goal["key"], delay_seconds=max(0.0, remaining))
+            count += 1
         return count
 
-    def _run_delivery_timer(self, key: str) -> None:
+    def _run_delivery_timer(self, timer_key: str, deliver: Callable[[str], Any]) -> None:
         with self._lock:
-            self._timers.pop(key, None)
-        self.deliver_now(key)
+            self._timers.pop(timer_key, None)
+        deliver(timer_key)
+
+    def deliver_goal_close_now(self, key: str) -> dict[str, Any] | None:
+        goal = self.goals.claim_close(key)
+        if goal is None:
+            return None
+        message = format_goal_close_message(goal)
+        req = goal["close_request"]
+        try:
+            self._send(goal["reply_to"], message,
+                       {"goal": key, "option": req["option"], "label": req["label"], "message": message})
+        except Exception as exc:
+            return self.goals.mark_close_failed(key, f"送信失敗: {exc}")
+        return self.goals.mark_close_delivered(key)
 
     def deliver_now(self, key: str) -> dict[str, Any] | None:
         card = self.store.claim_for_delivery(key)
@@ -133,7 +177,16 @@ class DeliveryService:
             )
 
     def _send_reply(self, card: dict[str, Any], message: str) -> None:
-        reply_to = card["reply_to"]
+        self._send(card["reply_to"], message, {
+            "key": card["key"],
+            "option": card["decision_option"],
+            "label": card["decision_label"],
+            "note": card.get("decision_note", ""),
+            "outbound_hash": card.get("outbound_hash"),
+            "message": message,
+        })
+
+    def _send(self, reply_to: dict[str, Any], message: str, file_payload: dict[str, Any]) -> None:
         kind = reply_to["kind"]
 
         if kind == "t3":
@@ -143,15 +196,7 @@ class DeliveryService:
         if kind == "file":
             out_path = Path(reply_to["path"]).expanduser()
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "key": card["key"],
-                "option": card["decision_option"],
-                "label": card["decision_label"],
-                "note": card.get("decision_note", ""),
-                "outbound_hash": card.get("outbound_hash"),
-                "message": message,
-            }
-            out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            out_path.write_text(json.dumps(file_payload, ensure_ascii=False, indent=2), encoding="utf-8")
             return
 
         if kind == "tmux":

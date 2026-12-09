@@ -175,9 +175,23 @@
     return `${(minutes / (60 * 24)).toFixed(1)}日`;
   }
 
+  // 対応中には active のゴール、閉じたものには completed・cancelled のゴールを並べる
   function goalItems() {
-    return state.goals.map((goal) => ({ ...goal, key: goalItemKey(goal), isGoal: true }));
+    return allGoalItems().filter((goal) => (goal.status === "active") === (state.tab === "active"));
   }
+
+  function allGoalItems() {
+    return state.goals.map((goal) => ({ ...goal, goalKey: goal.key, key: goalItemKey(goal), isGoal: true }));
+  }
+
+  const GOAL_STATUS = {
+    active: { label: "進行中", className: "badge-info" },
+    completed: { label: "完了", className: "badge-neutral" },
+    cancelled: { label: "取りやめ", className: "badge-neutral" },
+  };
+
+  const LANES_BY_TAB = { active: ["goal", "decision", "work"], history: ["goal", "closed"] };
+  const DEFAULT_LANE = { active: "decision", history: "closed" };
 
   // ゴールのキーとカードのキーが同じでも選択が混ざらないよう、一覧ではゴールに接頭辞を付ける
   function goalItemKey(goal) {
@@ -199,23 +213,26 @@
   }
 
   function visibleCards() {
-    if (state.tab !== "active") return state.cards;
     if (state.lane === "goal") return goalItems();
+    if (state.tab !== "active") return state.cards;
     return state.cards.filter((card) => kindOf(card).lane === state.lane);
   }
 
+  function laneCount(lane) {
+    if (lane === "goal") return goalItems().length;
+    if (lane === "closed") return state.cards.length;
+    return state.cards.filter((card) => kindOf(card).lane === lane).length;
+  }
+
   function renderLaneTabs() {
-    els.laneTabs.hidden = state.tab !== "active";
     for (const tab of els.laneTabs.querySelectorAll(".lane-tab")) {
+      tab.hidden = !LANES_BY_TAB[state.tab].includes(tab.dataset.lane);
       const isActive = tab.dataset.lane === state.lane;
       tab.classList.toggle("is-active", isActive);
       tab.setAttribute("aria-selected", isActive ? "true" : "false");
     }
     for (const count of els.laneTabs.querySelectorAll("[data-lane-count]")) {
-      count.textContent =
-        count.dataset.laneCount === "goal"
-          ? String(state.goals.length)
-          : String(state.cards.filter((card) => kindOf(card).lane === count.dataset.laneCount).length);
+      count.textContent = String(laneCount(count.dataset.laneCount));
     }
   }
 
@@ -245,7 +262,7 @@
   }
 
   function getSelectedCard() {
-    return [...state.cards, ...goalItems()].find((c) => c.key === state.selectedKey) || null;
+    return [...state.cards, ...allGoalItems()].find((c) => c.key === state.selectedKey) || null;
   }
 
   function ensureSelection() {
@@ -269,7 +286,8 @@
     decision: ["判断待ちはありません", "エージェントが判断を求めると、ここに並びます。"],
     goal: ["active のゴールはありません", "依頼の目的が登録されると、ここに並びます。"],
     work: ["進行中の作業はありません", "エージェントの作業と外部の返事待ちが、ここに並びます。"],
-    history: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
+    closed: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
+    closedGoal: ["閉じたゴールはまだありません", "完了・取りやめにしたゴールがここに並びます。"],
   };
 
   function renderList() {
@@ -282,7 +300,8 @@
     if (cards.length === 0) {
       els.cardList.innerHTML = "";
       els.listEmpty.hidden = false;
-      const [title, desc] = EMPTY_TEXT[state.tab === "active" ? state.lane : "history"];
+      const lane = state.tab === "history" && state.lane === "goal" ? "closedGoal" : state.lane;
+      const [title, desc] = EMPTY_TEXT[lane];
       els.listEmpty.querySelector(".empty-title").textContent = title;
       els.listEmpty.querySelector(".empty-desc").textContent = desc;
       return;
@@ -328,6 +347,7 @@
   }
 
   function goalCardCount(goal) {
+    if (goal.status !== "active") return `${formatProgressDate(goal.completed_at)}に閉じた`;
     const open = linkedCardsOf(goal).filter((c) => c.state === "open").length;
     return open > 0 ? `対応中のカード ${open}` : "対応中のカードなし";
   }
@@ -341,7 +361,9 @@
         data-key="${escapeHtml(goal.key)}">
         <div class="card-item-meta">
           <span class="card-item-project">${escapeHtml(goalCardCount(goal))}</span>
-          <span class="card-item-badges"><span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span></span>
+          <span class="card-item-badges">${goal.status === "active"
+            ? `<span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>`
+            : goalStatusBadge(goal)}</span>
         </div>
         <div class="card-item-title">${escapeHtml(goal.title)}</div>
         <div class="card-item-rec">${latest ? `${escapeHtml(formatProgressDate(latest.at))} ${escapeHtml(latest.text)}` : ""}</div>
@@ -362,7 +384,7 @@
       <header class="detail-header">
         <div class="detail-meta-row">
           <span>ゴール</span>
-          <span class="badge badge-info">${escapeHtml(goal.status)}</span>
+          ${goalStatusBadge(goal)}
           <span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>
         </div>
         <h2 class="detail-title">${escapeHtml(goal.title)}</h2>
@@ -379,16 +401,81 @@
         <h3 class="section-label">紐付くカード</h3>
         ${linkedHtml}
       </section>
+      ${goal.status === "active" ? renderGoalClose(goal) : ""}
     `;
     for (const btn of els.detailContent.querySelectorAll(".goal-card-list .card-item")) {
       btn.addEventListener("click", () => openLinkedCard(btn.dataset.key));
+    }
+    for (const btn of els.detailContent.querySelectorAll("[data-close-option]")) {
+      btn.addEventListener("click", () => requestGoalClose(goal, btn.dataset.closeOption));
+    }
+    const retryBtn = document.getElementById("goal-close-retry-btn");
+    if (retryBtn) retryBtn.addEventListener("click", () => retryGoalClose(goal));
+  }
+
+  function goalStatusBadge(goal) {
+    const s = GOAL_STATUS[goal.status] || { label: goal.status, className: "badge-neutral" };
+    return `<span class="badge ${s.className}">${escapeHtml(s.label)}</span>`;
+  }
+
+  // ボードはゴールを閉じない。押した内容を猶予の後に担当エージェントへ送り、エージェントが確かめてから閉じる
+  function renderGoalClose(goal) {
+    const req = goal.close_request;
+    const secs = Math.round(state.graceSeconds);
+    let hint = `押すと${secs}秒間は取り消せます。${secs}秒たつと担当エージェントへ送り、担当エージェントが残りのカードを確かめてから閉じます。`;
+    if (!goal.reply_to) hint = "返送先が未登録のため押せません。担当エージェントがゴールを登録し直すと押せます。";
+    else if (req && req.state === "delivered") {
+      hint = `${formatProgressDate(req.requested_at)}に「${req.label}」を送りました。担当エージェントが閉じるまで、ここに残ります。`;
+    }
+    const disabled = !goal.reply_to || (req && req.state === "decided") ? "disabled" : "";
+    const failed =
+      req && req.state === "failed"
+        ? `<section class="error-banner" role="alert">
+            <p class="error-banner-title">「${escapeHtml(req.label)}」を送れませんでした</p>
+            <p class="error-banner-detail">${escapeHtml(req.error || "不明なエラー")}</p>
+            <div class="action-row">
+              <button type="button" id="goal-close-retry-btn" class="btn btn-primary">再送する</button>
+            </div>
+          </section>`
+        : "";
+    return `
+      ${failed}
+      <section class="decision-panel" aria-label="ゴールを閉じる">
+        <h3 class="section-label">ゴールを閉じる</h3>
+        <p class="send-hint">${escapeHtml(hint)}</p>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" data-close-option="complete" ${disabled}>完了にする</button>
+          <button type="button" class="btn btn-secondary" data-close-option="cancel" ${disabled}>やめる</button>
+        </div>
+      </section>
+    `;
+  }
+
+  async function requestGoalClose(goal, option) {
+    try {
+      const res = await api("POST", `/api/goals/${encodeURIComponent(goal.goalKey)}/close`, { option });
+      startGoalUndoBar(res.goal);
+      await loadCards();
+    } catch (err) {
+      showToast(`送れませんでした: ${err.message}`);
+    }
+  }
+
+  async function retryGoalClose(goal) {
+    try {
+      await api("POST", `/api/goals/${encodeURIComponent(goal.goalKey)}/close-retry`, {});
+      showToast("再送を開始しました");
+      await loadCards();
+      setTimeout(() => loadCards(), 1200);
+    } catch (err) {
+      showToast(`再送に失敗しました: ${err.message}`);
     }
   }
 
   function openLinkedCard(key) {
     const card = state.cards.find((c) => c.key === key);
     if (!card) return;
-    state.lane = kindOf(card).lane;
+    state.lane = state.tab === "active" ? kindOf(card).lane : "closed";
     selectCard(key);
   }
 
@@ -666,7 +753,11 @@
 
     const goalLink = els.detailContent.querySelector(".detail-goal-link");
     if (goalLink) {
-      goalLink.addEventListener("click", () => {
+      goalLink.addEventListener("click", async () => {
+        // 閉じたカードが進行中のゴールに属するときなど、ゴールが別の表示にあるときは切り替えてから開く
+        const target = allGoalItems().find((g) => g.key === goalLink.dataset.goalKey);
+        const tab = !target || target.status === "active" ? "active" : "history";
+        if (tab !== state.tab) await setTab(tab);
         state.lane = "goal";
         selectCard(goalLink.dataset.goalKey);
       });
@@ -787,20 +878,37 @@
   }
 
   function startUndoBar(card) {
-    stopUndoBar();
-    const decidedMs = card.decided_at ? Date.parse(card.decided_at) : Date.now();
-    const graceUntilMs = card.grace_until ? Date.parse(card.grace_until) : Date.now() + 5000;
-    const graceTotalMs = Math.max(1000, graceUntilMs - decidedMs);
-
-    state.undoTarget = {
-      key: card.key,
+    startUndo({
+      selectKey: card.key,
+      undoPath: `/api/cards/${encodeURIComponent(card.key)}/undo`,
       title: card.title,
       optionLabel: card.decision_label || card.decision_option,
-      graceUntilMs,
-      graceTotalMs,
-    };
+      decidedAt: card.decided_at,
+      graceUntil: card.grace_until,
+    });
+  }
 
-    els.undoSub.textContent = `${card.title}（${state.undoTarget.optionLabel}）`;
+  function startGoalUndoBar(goal) {
+    const req = goal.close_request;
+    startUndo({
+      selectKey: goalItemKey(goal),
+      undoPath: `/api/goals/${encodeURIComponent(goal.key)}/close-undo`,
+      title: goal.title,
+      optionLabel: req.label,
+      decidedAt: req.requested_at,
+      graceUntil: req.grace_until,
+    });
+  }
+
+  function startUndo(target) {
+    stopUndoBar();
+    const decidedMs = target.decidedAt ? Date.parse(target.decidedAt) : Date.now();
+    const graceUntilMs = target.graceUntil ? Date.parse(target.graceUntil) : Date.now() + 5000;
+    const graceTotalMs = Math.max(1000, graceUntilMs - decidedMs);
+
+    state.undoTarget = { ...target, graceUntilMs, graceTotalMs };
+
+    els.undoSub.textContent = `${target.title}（${target.optionLabel}）`;
     els.undoBar.hidden = false;
 
     const tick = () => {
@@ -832,9 +940,9 @@
 
   async function handleUndo() {
     if (!state.undoTarget) return;
-    const key = state.undoTarget.key;
+    const { selectKey: key, undoPath } = state.undoTarget;
     try {
-      await api("POST", `/api/cards/${encodeURIComponent(key)}/undo`, {});
+      await api("POST", undoPath, {});
       stopUndoBar();
       state.selectedKey = key;
       await loadCards();
@@ -867,7 +975,8 @@
       const [data, goalsData] = await Promise.all([
         api("GET", `/api/cards?state=${queryStates}`),
         // ゴールを読めないとき（ゴールの API が無い古いサーバーなど）も、カードは表示する
-        api("GET", "/api/goals?status=active").catch(() => ({ goals: [] })),
+        // 閉じたカードが属するゴールの名前も出すため、状態で絞らずに読む
+        api("GET", "/api/goals").catch(() => ({ goals: [] })),
       ]);
       const prevKeys = visibleCards().map((c) => c.key);
       state.cards = data.cards || [];
@@ -893,8 +1002,17 @@
         const decidedCard = state.cards.find(
           (c) => c.state === "decided" && !c.delivering && c.grace_until && Date.parse(c.grace_until) > Date.now()
         );
+        const closingGoal = state.goals.find(
+          (g) =>
+            g.close_request &&
+            g.close_request.state === "decided" &&
+            !g.close_request.delivering &&
+            Date.parse(g.close_request.grace_until) > Date.now()
+        );
         if (decidedCard) {
           startUndoBar(decidedCard);
+        } else if (closingGoal) {
+          startGoalUndoBar(closingGoal);
         }
       }
     } catch (err) {
@@ -944,29 +1062,22 @@
     setMobileView("list");
   });
 
-  els.tabActive.addEventListener("click", () => {
-    if (state.tab === "active") return;
-    state.tab = "active";
-    els.tabActive.classList.add("is-active");
-    els.tabActive.setAttribute("aria-selected", "true");
-    els.tabHistory.classList.remove("is-active");
-    els.tabHistory.setAttribute("aria-selected", "false");
+  function setTab(tab) {
+    if (state.tab === tab) return;
+    state.tab = tab;
+    state.lane = DEFAULT_LANE[tab];
+    els.tabActive.classList.toggle("is-active", tab === "active");
+    els.tabActive.setAttribute("aria-selected", tab === "active" ? "true" : "false");
+    els.tabHistory.classList.toggle("is-active", tab === "history");
+    els.tabHistory.setAttribute("aria-selected", tab === "history" ? "true" : "false");
     state.selectedKey = null;
+    state.cards = [];
     setMobileView("list");
-    loadCards();
-  });
+    return loadCards();
+  }
 
-  els.tabHistory.addEventListener("click", () => {
-    if (state.tab === "history") return;
-    state.tab = "history";
-    els.tabHistory.classList.add("is-active");
-    els.tabHistory.setAttribute("aria-selected", "true");
-    els.tabActive.classList.remove("is-active");
-    els.tabActive.setAttribute("aria-selected", "false");
-    state.selectedKey = null;
-    setMobileView("list");
-    loadCards();
-  });
+  els.tabActive.addEventListener("click", () => setTab("active"));
+  els.tabHistory.addEventListener("click", () => setTab("history"));
 
   els.refreshBtn.addEventListener("click", () => loadCards());
   els.undoBtn.addEventListener("click", () => handleUndo());

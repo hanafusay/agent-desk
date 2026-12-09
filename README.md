@@ -267,11 +267,14 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
 | 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
 | 削除 | `DELETE /api/cards/{key}` | |
-| ゴールの一覧（紐付くカードの中身つき） | `GET /api/goals?status=active` | `agent-desk goal list` |
+| ゴールの一覧（紐付くカードの中身つき。`status` はカンマ区切りで複数指定できる） | `GET /api/goals?status=active` | `agent-desk goal list` |
 | ゴールの作成・書き換え | `PUT /api/goals/{key}` | `agent-desk goal put` |
 | ゴールの進捗の追記 | `POST /api/goals/{key}/progress` | `agent-desk goal progress` |
-| ゴールにカードを紐付ける | `POST /api/goals/{key}/cards` | `agent-desk goal link` |
+| ゴールにカードを紐付ける（`"move": true` で別のゴールから付け替える） | `POST /api/goals/{key}/cards` | `agent-desk goal link [--move]` |
 | ゴールを completed にする | `POST /api/goals/{key}/complete` | `agent-desk goal complete` |
+| ゴールを cancelled（取りやめ）にする | `POST /api/goals/{key}/cancel` | `agent-desk goal cancel` |
+| ゴールを閉じる依頼を、猶予の後に `reply_to` へ送る（`option` は `complete` か `cancel`） | `POST /api/goals/{key}/close` | 判断ボードのボタン |
+| 猶予中の閉じる依頼を取り消す・送れなかった依頼を再送する | `POST /api/goals/{key}/close-undo`・`close-retry` | 判断ボード |
 | ヘルスチェック | `GET /api/health` | |
 
 CLI はサーバーのアドレスを `DECISION_INBOX_URL` または `--url` から読みます。
@@ -328,10 +331,11 @@ front が返事を書いている間は起こさない。jobd の `agent-desk:ti
 カードは「今だれが動くか」を表し、ゴールは「依頼の目的が達成されたか」を表す。
 カードを閉じても、目的を達成するまでゴールは開いたまま残る。
 
-- 項目はタイトル・説明・状態（active か completed）・日付つきの進捗・期限と、紐付くカード。
+- 項目はタイトル・説明・状態（active・completed・cancelled）・日付つきの進捗・期限・閉じる依頼の返送先（`reply_to`）と、紐付くカード。
 - 保存先は判断ボードの SQLite（`goals`）で、desk ごとに分けない。desk を作り直しても残る。
 - hook は、front には毎ターン、orchestrator には依頼や報告が届くたびに、active のゴールを渡す。
-- 判断ボードの「ゴール」タブに active のゴールが並び、カードには属するゴールの名前が出る。
+- 判断ボードの「ゴール」タブに、対応中では active のゴールが、閉じたものでは completed・cancelled のゴールが並ぶ。カードには属するゴールの名前が出る。
+- ゴールの「完了にする」「やめる」は、判断と同じ猶予の後に `reply_to` へ閉じる依頼を送るだけで、ゴールは閉じない。
 - 書けるのは orchestrator だけ。作り方と閉じ方は `roles/orchestrator.md` にある。
 
 ### worker の片付け
