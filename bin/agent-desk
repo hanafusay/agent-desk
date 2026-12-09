@@ -268,7 +268,7 @@ def board_card(key: str) -> dict | None:
 def card_snapshot(card: dict) -> tuple[str, str]:
     fields = {f: card.get(f) for f in SNAPSHOT_FIELDS}
     if card.get("media"):
-        # 画像・動画の無いカードは、media を足す前と同じ指紋にする。渡し済みのカードを書き換え扱いにしないため
+        # 画像・動画の無いカードは、media を足す前と同じ fingerprint にする。渡し済みのカードを書き換え扱いにしないため
         fields["media"] = card["media"]
     snap = json.dumps(fields, ensure_ascii=False, sort_keys=True)
     return snap, hashlib.sha256(snap.encode("utf-8")).hexdigest()
