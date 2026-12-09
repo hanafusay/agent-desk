@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.delivery import DeliveryService
+from app.goals import GOAL_STATUSES, GoalStore
 from app.store import CardStore, ConflictError, NotFoundError, ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -55,6 +56,23 @@ def _extract_card_key(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+GOAL_ACTIONS = ("progress", "cards", "complete")
+
+
+def _extract_goal_key(path: str) -> tuple[str | None, str | None]:
+    prefix = "/api/goals/"
+    if not path.startswith(prefix):
+        return None, None
+    parts = path[len(prefix) :].split("/")
+    if not parts[0]:
+        return None, None
+    if len(parts) == 1:
+        return urllib.parse.unquote(parts[0]), None
+    if len(parts) == 2 and parts[1] in GOAL_ACTIONS:
+        return urllib.parse.unquote(parts[0]), parts[1]
+    return None, None
+
+
 class DecisionInboxServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
@@ -69,6 +87,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
         if host not in ALLOWED_LOOPBACK_HOSTS:
             raise ValueError(f"セキュリティ制約により 127.0.0.1 のみ待ち受け可能です（指定: {host}）")
         self.store = store
+        self.goals = GoalStore(store.db_path)
         self.delivery = delivery
         self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
         super().__init__(server_address, RequestHandler)
@@ -221,6 +240,23 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"cards": cards, "count": len(cards)})
             return
 
+        if path == "/api/goals":
+            status = (urllib.parse.parse_qs(parsed.query).get("status") or [""])[0]
+            if status and status not in GOAL_STATUSES:
+                self._send_json(400, {"error": "validation_error", "details": [f"status は {', '.join(GOAL_STATUSES)} のどれか"]})
+                return
+            goals = [self._with_cards(g) for g in self.server.goals.list(status or None)]
+            self._send_json(200, {"goals": goals, "count": len(goals)})
+            return
+
+        if path.startswith("/api/goals/"):
+            goal_key, goal_action = _extract_goal_key(path)
+            if goal_key and goal_action is None:
+                self._handle_goal(lambda: self._with_cards(self.server.goals.get(goal_key)))
+            else:
+                self._send_json(404, {"error": "not_found"})
+            return
+
         key, action = _extract_card_key(path)
         if key and action is None:
             try:
@@ -232,10 +268,60 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "not_found"})
 
+    def _with_cards(self, goal: dict[str, Any]) -> dict[str, Any]:
+        """ゴールに紐付くカードの中身を添える。消えたカードは飛ばす。"""
+        cards = []
+        for card_key in goal["card_keys"]:
+            try:
+                cards.append(self.server.store.get_card(card_key))
+            except NotFoundError:
+                continue
+        return {**goal, "cards": cards}
+
+    def _handle_goal(self, action: Any, status: int = 200) -> None:
+        try:
+            self._send_json(status, {"goal": action()})
+        except ValidationError as exc:
+            self._send_json(400, {"error": "validation_error", "details": exc.details})
+        except NotFoundError as exc:
+            self._send_json(404, {"error": "not_found", "message": str(exc)})
+        except ConflictError as exc:
+            self._send_json(409, {"error": "conflict", "message": str(exc)})
+
+    def _goal_write(self, method: str, path: str) -> None:
+        key, action = _extract_goal_key(path)
+        if not key or (method == "PUT") != (action is None):
+            self._send_json(404, {"error": "not_found"})
+            return
+        try:
+            body = self._read_json_body()
+        except ValidationError as exc:
+            self._send_json(400, {"error": "validation_error", "details": exc.details})
+            return
+        goals = self.server.goals
+        if method == "PUT":
+            try:
+                goal, created = goals.upsert(key, body)
+            except ValidationError as exc:
+                self._send_json(400, {"error": "validation_error", "details": exc.details})
+                return
+            self._send_json(201 if created else 200, {"goal": self._with_cards(goal), "created": created})
+            return
+        body = body if isinstance(body, dict) else {}
+        if action == "progress":
+            self._handle_goal(lambda: self._with_cards(goals.add_progress(key, body.get("text"))))
+        elif action == "cards":
+            self._handle_goal(lambda: self._with_cards(goals.link_card(key, body.get("card_key"))))
+        else:
+            self._handle_goal(lambda: self._with_cards(goals.complete(key, body.get("reason"))))
+
     def do_PUT(self) -> None:
         if self._reject_untrusted(check_origin=True):
             return
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path.startswith("/api/goals/"):
+            self._goal_write("PUT", parsed.path)
+            return
         key, action = _extract_card_key(parsed.path)
         if not key or action is not None:
             self._send_json(404, {"error": "not_found"})
@@ -256,6 +342,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         if self._reject_untrusted(check_origin=True):
             return
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path.startswith("/api/goals/"):
+            self._goal_write("POST", parsed.path)
+            return
         key, action = _extract_card_key(parsed.path)
         if not key or not action:
             self._send_json(404, {"error": "not_found"})

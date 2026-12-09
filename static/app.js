@@ -8,6 +8,7 @@
     tab: "active",
     lane: "decision",
     cards: [],
+    goals: [],
     selectedKey: null,
     selectedOptionByKey: {},
     noteByKey: {},
@@ -139,7 +140,10 @@
     external: { ...WORK_KIND, ownerBadge: { className: "badge-warning", label: (card) => `${card.waiting_on}の返事待ち` } },
   };
 
+  const GOAL_KIND = { decidable: false, lane: "goal", ownerBadge: null };
+
   function kindOf(card) {
+    if (card.isGoal) return GOAL_KIND;
     return KINDS[card.owner] || DECISION_KIND;
   }
 
@@ -171,8 +175,32 @@
     return `${(minutes / (60 * 24)).toFixed(1)}日`;
   }
 
+  function goalItems() {
+    return state.goals.map((goal) => ({ ...goal, key: goalItemKey(goal), isGoal: true }));
+  }
+
+  // ゴールのキーとカードのキーが同じでも選択が混ざらないよう、一覧ではゴールに接頭辞を付ける
+  function goalItemKey(goal) {
+    return `goal::${goal.key}`;
+  }
+
+  function formatProgressDate(iso) {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+
+  function goalOf(cardKey) {
+    return state.goals.find((goal) => (goal.card_keys || []).includes(cardKey)) || null;
+  }
+
+  function latestProgress(goal) {
+    const progress = goal.progress || [];
+    return progress.length > 0 ? progress[progress.length - 1] : null;
+  }
+
   function visibleCards() {
     if (state.tab !== "active") return state.cards;
+    if (state.lane === "goal") return goalItems();
     return state.cards.filter((card) => kindOf(card).lane === state.lane);
   }
 
@@ -184,7 +212,10 @@
       tab.setAttribute("aria-selected", isActive ? "true" : "false");
     }
     for (const count of els.laneTabs.querySelectorAll("[data-lane-count]")) {
-      count.textContent = String(state.cards.filter((card) => kindOf(card).lane === count.dataset.laneCount).length);
+      count.textContent =
+        count.dataset.laneCount === "goal"
+          ? String(state.goals.length)
+          : String(state.cards.filter((card) => kindOf(card).lane === count.dataset.laneCount).length);
     }
   }
 
@@ -214,7 +245,7 @@
   }
 
   function getSelectedCard() {
-    return state.cards.find((c) => c.key === state.selectedKey) || null;
+    return [...state.cards, ...goalItems()].find((c) => c.key === state.selectedKey) || null;
   }
 
   function ensureSelection() {
@@ -236,6 +267,7 @@
 
   const EMPTY_TEXT = {
     decision: ["判断待ちはありません", "エージェントが判断を求めると、ここに並びます。"],
+    goal: ["active のゴールはありません", "依頼の目的が登録されると、ここに並びます。"],
     work: ["進行中の作業はありません", "エージェントの作業と外部の返事待ちが、ここに並びます。"],
     history: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
   };
@@ -257,7 +289,7 @@
     }
 
     els.listEmpty.hidden = true;
-    els.cardList.innerHTML = cards.map(renderCardItem).join("");
+    els.cardList.innerHTML = cards.map((item) => (item.isGoal ? renderGoalItem(item) : renderCardItem(item))).join("");
   }
 
   function cardSummary(card) {
@@ -267,7 +299,7 @@
     return `推奨: ${card.recommendation}`;
   }
 
-  function renderCardItem(card) {
+  function renderCardItem(card, { hideGoal = false } = {}) {
     const isSelected = card.key === state.selectedKey;
     const classes = ["card-item"];
     if (isSelected) classes.push("is-selected");
@@ -286,8 +318,78 @@
         </div>
         <div class="card-item-title">${escapeHtml(card.title)}</div>
         <div class="card-item-rec">${escapeHtml(cardSummary(card))}</div>
+        ${!hideGoal && goalOf(card.key) ? `<div class="card-item-goal">ゴール: ${escapeHtml(goalOf(card.key).title)}</div>` : ""}
       </button>
     `;
+  }
+
+  function linkedCardsOf(goal) {
+    return goal.cards || [];
+  }
+
+  function goalCardCount(goal) {
+    const open = linkedCardsOf(goal).filter((c) => c.state === "open").length;
+    return open > 0 ? `対応中のカード ${open}` : "対応中のカードなし";
+  }
+
+  function renderGoalItem(goal) {
+    const isSelected = goal.key === state.selectedKey;
+    const latest = latestProgress(goal);
+    return `
+      <button type="button" class="card-item${isSelected ? " is-selected" : ""}" role="option"
+        aria-selected="${isSelected ? "true" : "false"}"
+        data-key="${escapeHtml(goal.key)}">
+        <div class="card-item-meta">
+          <span class="card-item-project">${escapeHtml(goalCardCount(goal))}</span>
+          <span class="card-item-badges"><span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span></span>
+        </div>
+        <div class="card-item-title">${escapeHtml(goal.title)}</div>
+        <div class="card-item-rec">${latest ? `${escapeHtml(formatProgressDate(latest.at))} ${escapeHtml(latest.text)}` : ""}</div>
+      </button>
+    `;
+  }
+
+  function renderGoalDetail(goal) {
+    const progressHtml = [...(goal.progress || [])]
+      .reverse()
+      .map((p) => `<li><span class="goal-progress-date">${escapeHtml(formatProgressDate(p.at))}</span>${linkify(p.text)}</li>`)
+      .join("");
+    const linked = linkedCardsOf(goal);
+    const linkedHtml = linked.length
+      ? `<div class="goal-card-list">${linked.map((c) => renderCardItem(c, { hideGoal: true })).join("")}</div>`
+      : `<p class="section-body goal-empty">紐付くカードはありません。</p>`;
+    els.detailContent.innerHTML = `
+      <header class="detail-header">
+        <div class="detail-meta-row">
+          <span>ゴール</span>
+          <span class="badge badge-info">${escapeHtml(goal.status)}</span>
+          <span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>
+        </div>
+        <h2 class="detail-title">${escapeHtml(goal.title)}</h2>
+      </header>
+      <section class="surface-section">
+        <h3 class="section-label">説明と達成の条件</h3>
+        <p class="section-body">${linkify(goal.description || "")}</p>
+      </section>
+      <section class="info-section">
+        <h3 class="section-label">進捗</h3>
+        <ul class="goal-progress">${progressHtml}</ul>
+      </section>
+      <section class="surface-section">
+        <h3 class="section-label">紐付くカード</h3>
+        ${linkedHtml}
+      </section>
+    `;
+    for (const btn of els.detailContent.querySelectorAll(".goal-card-list .card-item")) {
+      btn.addEventListener("click", () => openLinkedCard(btn.dataset.key));
+    }
+  }
+
+  function openLinkedCard(key) {
+    const card = state.cards.find((c) => c.key === key);
+    if (!card) return;
+    state.lane = kindOf(card).lane;
+    selectCard(key);
   }
 
   function renderSubIssue(sub) {
@@ -335,6 +437,12 @@
 
     els.detailEmpty.hidden = true;
     els.detailContent.hidden = false;
+
+    if (card.isGoal) {
+      renderGoalDetail(card);
+      return;
+    }
+    const goal = goalOf(card.key);
 
     const currentOpt =
       state.selectedOptionByKey[card.key] ||
@@ -511,6 +619,7 @@
           ${renderBadges(card)}
         </div>
         <h2 class="detail-title">${escapeHtml(card.title)}</h2>
+        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}">ゴール: ${escapeHtml(goal.title)}</button>` : ""}
         <div class="detail-submeta">
           <span>起票: ${escapeHtml(card.created_by)}</span>
           <span>返送先: ${escapeHtml(replyLabel)}</span>
@@ -555,6 +664,13 @@
       ${card.state !== "failed" ? stateSectionHtml : ""}
     `;
 
+    const goalLink = els.detailContent.querySelector(".detail-goal-link");
+    if (goalLink) {
+      goalLink.addEventListener("click", () => {
+        state.lane = "goal";
+        selectCard(goalLink.dataset.goalKey);
+      });
+    }
     bindDetailEvents(card);
   }
 
@@ -748,9 +864,13 @@
   async function loadCards(options = {}) {
     const queryStates = state.tab === "active" ? ACTIVE_STATES : HISTORY_STATES;
     try {
-      const data = await api("GET", `/api/cards?state=${queryStates}`);
+      const [data, goalsData] = await Promise.all([
+        api("GET", `/api/cards?state=${queryStates}`),
+        api("GET", "/api/goals?status=active"),
+      ]);
       const prevKeys = visibleCards().map((c) => c.key);
       state.cards = data.cards || [];
+      state.goals = goalsData.goals || [];
 
       if (options.advanceAfterKey) {
         state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
