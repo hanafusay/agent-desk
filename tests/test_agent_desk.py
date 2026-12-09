@@ -232,6 +232,9 @@ class AgentDeskTest(unittest.TestCase):
         self.put_card("w1", owner="agent", next_action="様子を見る")
         p = self.run_cli("t-1", "report", "needs_decision", "x", "--card", "w1", check=False)
         self.assertIn("判断待ちではない", p.stderr)
+        self.put_card("x1", reply_to={"kind": "t3", "thread_id": "other-desk-orchestrator"})
+        p = self.run_cli("t-1", "report", "needs_decision", "x", "--card", "x1", check=False)
+        self.assertIn("返送先がこの desk の orchestrator ではない", p.stderr)  # 他の desk のカードは付けられない
         self.assertNotIn("send front ·", self.sends())  # 記録も起こしもしない
 
     def test_decide_is_refused_in_the_wake_turn(self):

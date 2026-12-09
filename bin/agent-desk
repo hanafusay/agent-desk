@@ -646,7 +646,7 @@ def cmd_report(args) -> None:
         actor = actor_of(sess)
         card = None
         if args.kind == "needs_decision":
-            card = needs_decision_card(args.card)
+            card = needs_decision_card(args.card, desk["orchestrator_thread"])
         if sess["closed_at"] and not sess["archived_at"]:
             conn.execute("UPDATE sessions SET closed_at=NULL, close_reason=NULL, archive_asked_at=NULL "
                          "WHERE thread_id=?", (sess["thread_id"],))
@@ -659,8 +659,12 @@ def cmd_report(args) -> None:
         print(f"event {eid} を記録した。")
 
 
-def needs_decision_card(key: str | None) -> dict:
-    """needs_decision に付けるカードを判断ボードから読む。front に全文を渡すため、判断を待つカードしか受けない。"""
+def needs_decision_card(key: str | None, orchestrator_thread: str | None) -> dict:
+    """needs_decision に付けるカードを判断ボードから読む。front に全文を渡すため、判断を待つカードしか受けない。
+
+    返送先がこの desk の orchestrator のカードだけを受ける。他の desk やスレッド宛てのカードを、
+    この desk の front の会話から決定させないため。
+    """
     if not key:
         raise SystemExit("needs_decision には --card <key> を付ける。")
     card = board_card(key)
@@ -668,6 +672,9 @@ def needs_decision_card(key: str | None) -> dict:
         raise SystemExit(f"判断ボードにカード {key} が無い。先にカードを作る。")
     if card.get("owner") != "human" or card.get("state") != "open":
         raise SystemExit(f"カード {key} は判断待ちではない（owner {card.get('owner')}、state {card.get('state')}）。")
+    reply_to = card.get("reply_to") or {}
+    if not orchestrator_thread or reply_to.get("kind") != "t3" or reply_to.get("thread_id") != orchestrator_thread:
+        raise SystemExit(f"カード {key} の返送先がこの desk の orchestrator ではない。reply_to はこの desk の orchestrator のスレッドにする。")
     return card
 
 
