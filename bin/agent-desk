@@ -672,10 +672,15 @@ def needs_decision_card(key: str | None, orchestrator_thread: str | None) -> dic
         raise SystemExit(f"判断ボードにカード {key} が無い。先にカードを作る。")
     if card.get("owner") != "human" or card.get("state") != "open":
         raise SystemExit(f"カード {key} は判断待ちではない（owner {card.get('owner')}、state {card.get('state')}）。")
+    check_reply_to(key, card, orchestrator_thread)
+    return card
+
+
+def check_reply_to(key: str, card: dict, orchestrator_thread: str | None) -> None:
+    """カードの返送先が、この desk の orchestrator のスレッドかを確かめる。"""
     reply_to = card.get("reply_to") or {}
     if not orchestrator_thread or reply_to.get("kind") != "t3" or reply_to.get("thread_id") != orchestrator_thread:
         raise SystemExit(f"カード {key} の返送先がこの desk の orchestrator ではない。reply_to はこの desk の orchestrator のスレッドにする。")
-    return card
 
 
 def cmd_decide(args) -> None:
@@ -697,6 +702,7 @@ def cmd_decide(args) -> None:
             raise SystemExit(f"判断ボードにカード {args.key} が無い（取り下げられた）。")
         if card["state"] != "open":
             raise SystemExit(decided_elsewhere(card))
+        check_reply_to(args.key, card, desk_of(conn, desk_id)["orchestrator_thread"])  # 渡した後に返送先を差し替えたカードを決定させない
         snap, fp = card_snapshot(card)
         if fp != row["fingerprint"]:
             conn.execute("UPDATE decision_cards SET snapshot=?, fingerprint=?, outbound_hash=?, presented_at=? "

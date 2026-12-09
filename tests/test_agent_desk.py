@@ -276,6 +276,14 @@ class AgentDeskTest(unittest.TestCase):
         self.assertIn("公開範囲の前提が変わった。", p.stderr)
         self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
 
+    def test_decide_refuses_card_whose_reply_to_was_changed(self):
+        self.decision_open()
+        self.put_card("c1", reply_to={"kind": "t3", "thread_id": "other-desk-orchestrator"})
+        self.hook("front", "user-prompt", {"prompt": "社内だけで"})
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("返送先がこの desk の orchestrator ではない", p.stderr)  # 渡した後に返送先を差し替えても決定させない
+        self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
+
     def test_board_first_then_conversation(self):
         self.decision_open()
         self.assertEqual(self.board_call("POST", "c1", "decide", {"option": "public"})[0], 200)
