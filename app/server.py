@@ -74,6 +74,14 @@ class DecisionInboxServer(ThreadingHTTPServer):
         super().__init__(server_address, RequestHandler)
 
 
+def load_goals() -> list[dict[str, Any]]:
+    # 試作: ゴールの保存先は未定のため、DECISION_INBOX_GOALS_FILE の JSON を読む。
+    goals_file = os.environ.get("DECISION_INBOX_GOALS_FILE")
+    if not goals_file or not Path(goals_file).is_file():
+        return []
+    return json.loads(Path(goals_file).read_text(encoding="utf-8"))
+
+
 class RequestHandler(BaseHTTPRequestHandler):
     server: DecisionInboxServer
 
@@ -209,6 +217,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "issue_hook": self.server.delivery.issue_hook is not None,
                 },
             )
+            return
+
+        if path == "/api/goals":
+            self._send_json(200, {"goals": load_goals()})
             return
 
         if path == "/api/cards":
