@@ -496,6 +496,55 @@ class AgentDeskTest(unittest.TestCase):
                                                            "tool_input": {"command": "t3 thread send t-1 hi"}})))
         self.assertIsNone(self.hook("t-1", "pre-tool", {"tool_name": "Edit"}))
 
+    def test_goal_stays_in_front_and_orchestrator_context_until_completed(self):
+        self.start_board()
+        self.open_desk()
+        self.put_card("c1")
+        self.run_cli("t-1", "goal", "put", "g1", "架空の資料を公開できる状態にする",
+                     "--description", "達成の条件: 公開を確かめたとき", "--deadline", "2026-12-11")
+        self.run_cli("t-1", "goal", "link", "g1", "c1")
+        self.run_cli("t-1", "goal", "progress", "g1", "公開範囲を利用者に聞いた。返事待ち")
+        self.board_call("POST", "c1", "withdraw")  # カードを閉じてもゴールは開いたまま
+        for _ in range(2):  # 渡し済みの events と違い、毎ターン渡す
+            ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+            self.assertIn("架空の資料を公開できる状態にする（期限 2026-12-11）", ctx)
+            self.assertIn("公開範囲を利用者に聞いた。返事待ち [goal g1]", ctx)
+        orch = self.hook("t-1", "user-prompt", {"prompt": "[agent-desk] worker:エンジニア1 done"})["additionalContext"]
+        self.assertIn("[goal g1]", orch)
+        worker = self.hook("t-2", "user-prompt", {"prompt": "続けて"})["additionalContext"]
+        self.assertNotIn("[goal g1]", worker)
+        listed = self.run_cli("front", "goal", "list").stdout
+        self.assertIn("card c1 (withdrawn): 公開範囲を選ぶ", listed)
+        self.run_cli("t-1", "goal", "complete", "g1", "--reason", "利用者が「終わった」と言った")
+        ctx = self.hook("front", "user-prompt", {"prompt": "ほかは？"})["additionalContext"]
+        self.assertNotIn("[goal g1]", ctx)
+
+    def test_only_orchestrator_writes_goals(self):
+        self.start_board()
+        self.open_desk()
+        for thread in ("front", "t-2"):
+            p = self.run_cli(thread, "goal", "put", "g1", "架空の目的", check=False)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("orchestrator だけ", p.stderr)
+        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--deadline", "12/11", check=False)
+        self.assertIn("YYYY-MM-DD", p.stderr)
+
+    def test_goal_list_consumes_the_call_record(self):
+        self.start_board()
+        self.open_desk()
+        self.run_cli("t-1", "goal", "put", "g1", "架空の目的")
+        self.run_cli("t-1", "goal", "list")
+        # list の直後に、hook を通さずに orchestrator を名乗っても書けない
+        p = self.run_cli("t-1", "goal", "complete", "g1", "--reason", "なりすまし", check=False, via_hook=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("[goal g1]", self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"])
+
+    def test_unreachable_board_does_not_break_front_hook(self):
+        self.open_desk()  # 判断ボードは起動しない
+        ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+        self.assertIn("active のゴール", ctx)
+        self.assertIn("- 読めない: 判断ボード", ctx)
+
 
 if __name__ == "__main__":
     unittest.main()

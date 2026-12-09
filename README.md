@@ -267,6 +267,11 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
 | 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
 | 削除 | `DELETE /api/cards/{key}` | |
+| ゴールの一覧（紐付くカードの中身つき） | `GET /api/goals?status=active` | `agent-desk goal list` |
+| ゴールの作成・書き換え | `PUT /api/goals/{key}` | `agent-desk goal put` |
+| ゴールの進捗の追記 | `POST /api/goals/{key}/progress` | `agent-desk goal progress` |
+| ゴールにカードを紐付ける | `POST /api/goals/{key}/cards` | `agent-desk goal link` |
+| ゴールを completed にする | `POST /api/goals/{key}/complete` | `agent-desk goal complete` |
 | ヘルスチェック | `GET /api/health` | |
 
 CLI はサーバーのアドレスを `DECISION_INBOX_URL` または `--url` から読みます。
@@ -316,6 +321,18 @@ front が返事を書いている間は起こさない。jobd の `agent-desk:ti
 - ボードは open 以外のカードの決定を 409 で断るので、ボードと会話で二重に答えても、orchestrator への返送は1回だけ。
 
 判断ボードのアドレスは `DECISION_INBOX_URL`（既定 `http://127.0.0.1:18780`）から読む。
+
+### ゴール
+
+ゴールは、利用者の依頼の目的1つ（例:「役会資料を提出できる状態にする」）。
+カードは「今だれが動くか」を表し、ゴールは「依頼の目的が達成されたか」を表す。
+カードを閉じても、目的を達成するまでゴールは開いたまま残る。
+
+- 項目はタイトル・説明・状態（active か completed）・日付つきの進捗・期限と、紐付くカード。
+- 保存先は判断ボードの SQLite（`goals`）で、desk ごとに分けない。desk を作り直しても残る。
+- hook は、front には毎ターン、orchestrator には依頼や報告が届くたびに、active のゴールを渡す。
+- 判断ボードの「ゴール」タブに active のゴールが並び、カードには属するゴールの名前が出る。
+- 書けるのは orchestrator だけ。作り方と閉じ方は `roles/orchestrator.md` にある。
 
 ### worker の片付け
 

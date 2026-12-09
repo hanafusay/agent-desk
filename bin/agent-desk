@@ -241,14 +241,14 @@ def start_message(role: str, desk_id: str, task: str) -> str:
 SNAPSHOT_FIELDS = ("title", "project", "context", "recommendation", "issues", "options", "deadline", "outbound")
 
 
-def board_request(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+def board_request(method: str, path: str, payload: dict | None = None, timeout: float = 10) -> tuple[int, dict]:
     """判断ボードの API を呼ぶ。プロキシは使わない（ボードはループバックだけで待ち受ける）。"""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(f"{BOARD_URL}{path}", data=data, method=method,
                                  headers={"Content-Type": "application/json; charset=utf-8"} if data else {})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=10) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         with e:
@@ -319,6 +319,69 @@ def present_cards(conn, desk_id: str, only_new: bool) -> list[str]:
 PRESENT_GUIDE = ("判断待ちのカードの題と判断ボードのリンク。この行だけを、書き換えずに利用者へ出す。"
                  "カードの背景・論点・選択肢・送る本文は会話に出さない。利用者は判断ボードで読んで答える。"
                  "利用者が次の発言で選択肢をはっきり選んだら `agent-desk decide <card> <選択肢の id>` を呼ぶ。")
+
+
+# ---------- ゴール ----------
+
+GOAL_GUIDE = "active のゴール（依頼の目的）:"
+
+
+def goal_path(key: str, action: str | None = None) -> str:
+    return "/api/goals/" + urllib.parse.quote(key, safe="") + (f"/{action}" if action else "")
+
+
+def fmt_goal(g: dict) -> str:
+    deadline = f"期限 {g['deadline']}" if g.get("deadline") else "期限なし"
+    latest = (g.get("progress") or [{}])[-1]
+    progress = f" / 最新 {latest['at'][:10]} {latest['text']}" if latest else ""
+    return f"{g['title']}（{deadline}）{progress} [goal {g['key']}]"
+
+
+def active_goal_lines() -> list[str]:
+    """hook で渡す active のゴール。毎ターン呼ぶので、判断ボードが応答しなくても待たせず、hook も止めない。"""
+    try:
+        status, res = board_request("GET", "/api/goals?status=active", timeout=2)
+        if status != 200:
+            return [f"- 読めない（HTTP {status}）"]
+        return ["- " + fmt_goal(g) for g in res.get("goals", [])] or ["- なし"]
+    except (SystemExit, Exception) as e:  # noqa: BLE001 hook はどんな失敗でも events を渡し続ける
+        return [f"- 読めない: {e}"]
+
+
+def goal_call(method: str, path: str, payload: dict | None = None) -> dict:
+    status, res = board_request(method, path, payload)
+    if status not in (200, 201):
+        detail = res.get("details") or res.get("message") or res
+        raise SystemExit(f"判断ボードがゴールの操作を断った（HTTP {status}）: {detail}")
+    return res["goal"]
+
+
+def cmd_goal(args) -> None:
+    with connect() as conn:
+        sess = me(conn)  # list でも呼び出しの記録を消費する。残すと別の呼び出しがこの記録で名乗れるため
+        desk_id = sess["desk_id"]
+    if args.goal_cmd == "list":
+        status, res = board_request("GET", "/api/goals" + ("" if args.all else "?status=active"))
+        if status != 200:
+            raise SystemExit(f"判断ボードからゴールを読めない（HTTP {status}）: {res}")
+        for g in res.get("goals", []):
+            print(f"[{g['status']}] " + fmt_goal(g))
+            for c in g.get("cards", []):
+                print(f"    card {c['key']} ({c['state']}): {c['title']}")
+        return
+    if sess["role"] != "orchestrator":
+        raise SystemExit("ゴールを書けるのは orchestrator だけ。front は依頼を ask で渡す。")
+    if args.goal_cmd == "put":
+        description = sys.stdin.read() if args.description == "-" else (args.description or "")
+        g = goal_call("PUT", goal_path(args.key), {"title": args.title, "description": description,
+                                                   "deadline": args.deadline, "created_by": f"orchestrator {desk_id}"})
+    elif args.goal_cmd == "progress":
+        g = goal_call("POST", goal_path(args.key, "progress"), {"text": args.text})
+    elif args.goal_cmd == "link":
+        g = goal_call("POST", goal_path(args.key, "cards"), {"card_key": args.card})
+    else:
+        g = goal_call("POST", goal_path(args.key, "complete"), {"reason": args.reason})
+    print(f"[{g['status']}] " + fmt_goal(g))
 
 
 # ---------- 通知と起こし ----------
@@ -793,6 +856,7 @@ def front_context(conn, sess, include_role: bool) -> str:
     parts += ["- " + fmt(r) for r in new] or ["- なし"]
     parts.append("未解決（止まった作業・判断待ちのカード）:")
     parts += ["- " + fmt(r) for r in open_items] or ["- なし"]
+    parts += [GOAL_GUIDE, *active_goal_lines()]
     cards = present_cards(conn, desk_id, only_new=True)
     if cards:
         parts += ["", PRESENT_GUIDE, *cards]
@@ -837,9 +901,11 @@ def hook_user_prompt(payload: dict) -> None:
                        "返事の最後に1行だけ添える。\n") + ctx
             hook_output("UserPromptSubmit", ctx)
         else:
-            hook_output("UserPromptSubmit", f"[agent-desk desk {sess['desk_id']} / {actor_of(sess)}] "
-                        "役割の指示は `agent-desk role`。報告は `agent-desk report` で書き、"
-                        "他のスレッドへ直接送らない。")
+            ctx = (f"[agent-desk desk {sess['desk_id']} / {actor_of(sess)}] "
+                   "役割の指示は `agent-desk role`。報告は `agent-desk report` で書き、他のスレッドへ直接送らない。")
+            if sess["role"] == "orchestrator":
+                ctx += "\n" + "\n".join([GOAL_GUIDE, *active_goal_lines()])
+            hook_output("UserPromptSubmit", ctx)
 
 
 def hook_session_start(payload: dict) -> None:
@@ -854,6 +920,7 @@ def hook_session_start(payload: dict) -> None:
             lines += ["- " + fmt(r) for r in recent] or ["- なし"]
             lines.append("未解決（止まった作業・判断待ちのカード）:")
             lines += ["- " + fmt(r) for r in unresolved(conn, sess["desk_id"])] or ["- なし"]
+            lines += [GOAL_GUIDE, *active_goal_lines()]
             cards = present_cards(conn, sess["desk_id"], only_new=False)
             if cards:
                 lines += ["", PRESENT_GUIDE, *cards]
@@ -1001,6 +1068,25 @@ def main(argv=None) -> None:
     i = sub.add_parser("intake", help="jobd から5分ごと: 受付の新着を desk の依頼にして orchestrator へ渡す")
     i.add_argument("--timeout", type=int, default=280)
     i.set_defaults(fn=cmd_intake)
+    g = sub.add_parser("goal", help="依頼の目的（ゴール）を書く・読む。書くのは orchestrator だけ")
+    gs = g.add_subparsers(dest="goal_cmd", required=True)
+    gp = gs.add_parser("put", help="ゴールを作る、またはタイトル・説明・期限を書き換える")
+    gp.add_argument("key")
+    gp.add_argument("title", help="目的を1行で")
+    gp.add_argument("--description", help="依頼の要点と達成の条件。- なら標準入力")
+    gp.add_argument("--deadline", help="YYYY-MM-DD")
+    gr = gs.add_parser("progress", help="進捗を日付つきで1行足す")
+    gr.add_argument("key")
+    gr.add_argument("text")
+    gl = gs.add_parser("link", help="カードをゴールに紐付ける")
+    gl.add_argument("key")
+    gl.add_argument("card")
+    gc = gs.add_parser("complete", help="completed にする")
+    gc.add_argument("key")
+    gc.add_argument("--reason", required=True, help="閉じる理由")
+    gli = gs.add_parser("list", help="active のゴールと紐付くカード")
+    gli.add_argument("--all", action="store_true", help="completed も表示する")
+    g.set_defaults(fn=cmd_goal)
     h = sub.add_parser("hook")
     h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])
     h.set_defaults(fn=cmd_hook)
