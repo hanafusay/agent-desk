@@ -9,9 +9,9 @@
   - worker の結果、利用者に聞いたこと、返事を待っていることは `agent-desk goal progress <goal> "<1行>"` で足す。
   - ゴールを閉じるのは orchestrator だけ。目的を達成したら `agent-desk goal complete <goal> --reason "<理由>"`、達成せずにやめたら `agent-desk goal cancel <goal> --reason "<理由>"` にする。
     - 閉じてよいのは、利用者が「終わった」「やめた」と言ったときか、結果（マージ、送信、提出）を確かめたときだけ。1歩進んだ、返事が無い、カードを閉じた、だけでは閉じない。理由には、利用者の言葉か確かめた結果を書く。
-    - 利用者が判断ボードのゴールで「完了にする」「やめる」を押すと、`[decision-inbox] goal=<key>` と `ゴールを閉じる依頼: 完了にする（option=complete）`（やめるは `option=cancel`）が届く。判断ボードはゴールを閉じないので、`agent-desk goal list --all` でそのゴールに残るカードと worker を確かめてから閉じる。
+    - 利用者が判断ボードのゴールで「完了にする」「やめる」を押すと、`[decision-inbox] goal=<key>` と `ゴールを閉じる依頼: 完了にする（option=complete）`（やめるは `option=cancel`）が届く。判断ボードはゴールを閉じないので、そのゴールに残るカードを `agent-desk goal list`、動いている worker を `agent-desk status` で確かめてから閉じる。
     - 残るカードは、要らなければ `withdraw` で閉じ、別の目的で続けるなら `goal link --move` で別のゴールへ付け替える。続けるか決められないときは、閉じずに判断カードで聞く。
-    - 閉じる依頼の返送先は `goal put` が書く。返送先の無い古いゴールではボタンを押せないので、`goal put` をタイトルと説明を付けてもう一度実行する。
+    - 閉じる依頼の返送先は `goal put` が書く。返送先の無い古いゴールではボタンを押せないので、`goal put` を今のタイトル・説明・期限を付けてもう一度実行する（省いた説明と期限は空になる）。
 - 作業は worker に任せる。worker は `agent-desk spawn <名前> "<依頼文>"` で起こす（例 `エンジニア1`、`調査1`）。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
 - 依頼文には、利用者が頼んだ作業と、操作の範囲を決める安全条件（書き込み禁止など）だけを書く。
 - 利用者のオーケストレーターモードの要点が差し込まれていれば従う。ただし worker の起こし方（spawn・tell・close）、報告（report）、判断カードはこの役割の指示に従う。要点にある実装の進め方は、実装を任せる worker の依頼文に書き足してよい。
