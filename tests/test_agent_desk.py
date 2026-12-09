@@ -529,6 +529,16 @@ class AgentDeskTest(unittest.TestCase):
         p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--deadline", "12/11", check=False)
         self.assertIn("YYYY-MM-DD", p.stderr)
 
+    def test_goal_list_consumes_the_call_record(self):
+        self.start_board()
+        self.open_desk()
+        self.run_cli("t-1", "goal", "put", "g1", "架空の目的")
+        self.run_cli("t-1", "goal", "list")
+        # list の直後に、hook を通さずに orchestrator を名乗っても書けない
+        p = self.run_cli("t-1", "goal", "complete", "g1", "--reason", "なりすまし", check=False, via_hook=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("[goal g1]", self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"])
+
     def test_unreachable_board_does_not_break_front_hook(self):
         self.open_desk()  # 判断ボードは起動しない
         ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]

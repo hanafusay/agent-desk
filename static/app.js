@@ -866,7 +866,8 @@
     try {
       const [data, goalsData] = await Promise.all([
         api("GET", `/api/cards?state=${queryStates}`),
-        api("GET", "/api/goals?status=active"),
+        // ゴールを読めないとき（ゴールの API が無い古いサーバーなど）も、カードは表示する
+        api("GET", "/api/goals?status=active").catch(() => ({ goals: [] })),
       ]);
       const prevKeys = visibleCards().map((c) => c.key);
       state.cards = data.cards || [];

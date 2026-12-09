@@ -241,14 +241,14 @@ def start_message(role: str, desk_id: str, task: str) -> str:
 SNAPSHOT_FIELDS = ("title", "project", "context", "recommendation", "issues", "options", "deadline", "outbound")
 
 
-def board_request(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+def board_request(method: str, path: str, payload: dict | None = None, timeout: float = 10) -> tuple[int, dict]:
     """判断ボードの API を呼ぶ。プロキシは使わない（ボードはループバックだけで待ち受ける）。"""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(f"{BOARD_URL}{path}", data=data, method=method,
                                  headers={"Content-Type": "application/json; charset=utf-8"} if data else {})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=10) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         with e:
@@ -323,7 +323,7 @@ PRESENT_GUIDE = ("判断待ちのカードの題と判断ボードのリンク�
 
 # ---------- ゴール ----------
 
-GOAL_GUIDE = "active のゴール（依頼の目的。利用者の明言か結果の確認があるまで開いたまま）:"
+GOAL_GUIDE = "active のゴール（依頼の目的）:"
 
 
 def goal_path(key: str, action: str | None = None) -> str:
@@ -338,14 +338,14 @@ def fmt_goal(g: dict) -> str:
 
 
 def active_goal_lines() -> list[str]:
-    """hook で渡す active のゴール。判断ボードに届かなくても hook は止めない。"""
+    """hook で渡す active のゴール。毎ターン呼ぶので、判断ボードが応答しなくても待たせず、hook も止めない。"""
     try:
-        status, res = board_request("GET", "/api/goals?status=active")
-    except SystemExit as e:
+        status, res = board_request("GET", "/api/goals?status=active", timeout=2)
+        if status != 200:
+            return [f"- 読めない（HTTP {status}）"]
+        return ["- " + fmt_goal(g) for g in res.get("goals", [])] or ["- なし"]
+    except (SystemExit, Exception) as e:  # noqa: BLE001 hook はどんな失敗でも events を渡し続ける
         return [f"- 読めない: {e}"]
-    if status != 200:
-        return [f"- 読めない（HTTP {status}）"]
-    return ["- " + fmt_goal(g) for g in res.get("goals", [])] or ["- なし"]
 
 
 def goal_call(method: str, path: str, payload: dict | None = None) -> dict:
@@ -357,6 +357,9 @@ def goal_call(method: str, path: str, payload: dict | None = None) -> dict:
 
 
 def cmd_goal(args) -> None:
+    with connect() as conn:
+        sess = me(conn)  # list でも呼び出しの記録を消費する。残すと別の呼び出しがこの記録で名乗れるため
+        desk_id = sess["desk_id"]
     if args.goal_cmd == "list":
         status, res = board_request("GET", "/api/goals" + ("" if args.all else "?status=active"))
         if status != 200:
@@ -366,11 +369,8 @@ def cmd_goal(args) -> None:
             for c in g.get("cards", []):
                 print(f"    card {c['key']} ({c['state']}): {c['title']}")
         return
-    with connect() as conn:
-        sess = me(conn)
-        if sess["role"] != "orchestrator":
-            raise SystemExit("ゴールを書けるのは orchestrator だけ。front は依頼を ask で渡す。")
-        desk_id = sess["desk_id"]
+    if sess["role"] != "orchestrator":
+        raise SystemExit("ゴールを書けるのは orchestrator だけ。front は依頼を ask で渡す。")
     if args.goal_cmd == "put":
         description = sys.stdin.read() if args.description == "-" else (args.description or "")
         g = goal_call("PUT", goal_path(args.key), {"title": args.title, "description": description,
@@ -1083,7 +1083,7 @@ def main(argv=None) -> None:
     gl.add_argument("card")
     gc = gs.add_parser("complete", help="completed にする")
     gc.add_argument("key")
-    gc.add_argument("--reason", required=True, help="利用者の明言か、確かめた結果")
+    gc.add_argument("--reason", required=True, help="閉じる理由")
     gli = gs.add_parser("list", help="active のゴールと紐付くカード")
     gli.add_argument("--all", action="store_true", help="completed も表示する")
     g.set_defaults(fn=cmd_goal)
