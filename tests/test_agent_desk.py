@@ -552,7 +552,7 @@ class AgentDeskTest(unittest.TestCase):
 
     def test_codex_role_guards(self):
         self.open_desk()
-        for tool in ("apply_patch", "spawn_agent", "mcp__t3_code__delegate_task",
+        for tool in ("apply_patch", "spawn_agent", "collaborationspawn_agent", "mcp__t3_code__delegate_task",
                      "mcp__t3_code_direct__delegate_task", "mcp__t3_code__t3_thread_send"):
             self.assertEqual(self.hook("front", "pre-tool", {"tool_name": tool})["permissionDecision"], "deny")
         for tool in ("mcp__t3_code__t3_thread_send", "mcp__t3_code__t3_thread_launch"):

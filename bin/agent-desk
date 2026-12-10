@@ -56,7 +56,9 @@ def canonical_tool_name(name: str) -> str:
     for prefix in ("mcp__t3_code__", "mcp__t3_code_direct__"):
         if name.startswith(prefix):
             return "mcp__t3-code__" + name[len(prefix):]
-    return name
+    # Codex は multi_agent v2 のツールを、名前空間 collaboration を区切り文字なしで付けて hook へ渡す。
+    # https://github.com/openai/codex/issues/57539
+    return name.removeprefix("collaboration")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS desks (
