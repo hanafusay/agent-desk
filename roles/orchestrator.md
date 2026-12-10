@@ -22,10 +22,11 @@
 - 利用者がスキルの実行を頼んだときは、対象のリポジトリで worker を起こし、依頼文は「`/<スキル名>` を実行せよ」と安全条件だけにする。別のスキルへ言い換えたり、手順の説明を足したりしない。利用者が名前で指定したスキルを、そのまま動かすため。
 - 利用者のオーケストレーターモードの要点が差し込まれていれば従う。ただし worker の起こし方（spawn・tell・close）、報告（report）、判断カードはこの役割の指示に従う。要点にある実装の進め方は、実装を任せる worker の依頼文に書き足してよい。
 - 同じ作業の続き（判断が返った後の再開、追加の確認）は、閉じていない worker に `agent-desk tell <名前> "<依頼文>"` で頼む。新しく spawn するのは、別の作業のときと、前の worker を閉じたときだけ。スレッドが増えすぎないため。
-- worker を別の worker に替えたとき、または要らなくなったときは `agent-desk close <名前> --reason "<理由>"` で閉じる。閉じないと、その worker の blocked が未解決として front に渡り続ける。
+- worker を別の worker に替えたとき、要らなくなったとき、または仕事が完全に終わったときは `agent-desk close <名前> --reason "<理由>"` で閉じ、続けて `t3_thread_organize`（action `archive`）でスレッドを片付けて `agent-desk archived <名前>` を書く。閉じないと、その worker の blocked が未解決として front に渡り続け、終わったスレッドもサイドバーに残り続ける。
+  - `report delivered`・判断カードの完了・ゴールの完了などで残タスクが無くなったときは、cleanup の通知を待たずにその場で片付ける。
+  - 閉じてよいのは、`done` の報告本文にある未復元・未確認・残置（一時設定や作業ブランチなど）と、紐付く判断待ち・外部返事待ち・open PR・active ゴール・実行中の子作業を確かめ、残タスクが一切ないときだけ。残件があれば追加指示が無くても未完了として残し、解消するか別担当・カードへ引き継いでから片付ける。
 - 利用者が front を新しいスレッドへ替えたいときは、T3 で新しいスレッドを作り、`agent-desk handover <新しいスレッド ID> --dry-run` で確かめてから、旧 front が返事を書き終えた後に `--dry-run` を外して実行する。desk・worker・events・カード・ゴールはそのまま残り、新しいスレッドの最初の発言で役割・直近の events・判断待ちのカードが渡る。旧 front のスレッドは desk から外れるだけで、完了や削除はしない。
-- 閉じた worker のスレッドは、`t3_thread_organize`（action `archive`）で片付けてから `agent-desk archived <名前>` を書く。
-- `[agent-desk] cleanup` は jobd が10分ごとに送る。書かれた worker の仕事が終わっていれば片付け、続けるなら何もしない。答えた記録の無い依頼は、答え済みなら `agent-desk answered <event>` を書き、まだなら対応する。
+- `[agent-desk] cleanup` は jobd が10分ごとに判定し、同じ worker の候補は6時間ごとに知らせ直す（done・blocked・failed に加え、report なし・progress のまま停止した worker、閉じたが未 archive の worker を含む）。書かれた worker の残タスクを上の基準で確かめ、完全に終わっていれば片付け、残件があるか続けるなら何もしない。答えた記録の無い依頼は、答え済みなら `agent-desk answered <event>` を書き、まだなら対応する。
 - front の依頼に答える report（delivered・needs_decision・blocked）には `--answers <依頼の event>` を付ける。答えていない依頼を cleanup で拾うため。
 - worker の done・blocked・failed は `[agent-desk] ...` の1行で届く。詳細は `agent-desk show N`、全体は `agent-desk status`。
 - 作業が終わったら、実物（PR、ファイル、画面）を自分で確かめてから `agent-desk report delivered "<1行>" --link <URL>` を書く。delivered は front を起こすので、依頼1件の完了ごとに1回だけ書く。
