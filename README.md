@@ -205,6 +205,15 @@ API は各カードの `last_activity_at` を返します。
 画面の経過時間は、閲覧した時刻と `last_activity_at` の差です。
 この機能より前に作ったカードは、起動時に `owner = human`、`last_activity_at = updated_at` として扱います。
 
+#### 固定 ID と固有 URL
+
+カード（判断待ち・進行中・閉じたもの）とゴールには、作成順に1から振られる共通の通し番号（`number`、表示は `#1`, `#2`, ...）が付きます。
+同じキーのカードやゴールを更新しても番号は変わらず、削除しても再利用しません。
+既存のデータベースを開いたときは、起動時に既存レコードへ作成順で番号を振ります（内容・回答・状態・並び順は変えません）。
+
+判断ボードでカードまたはゴールを選ぶと、URL が `/items/<number>` に変わります。
+この URL を直接開くと、対象のタブ・レーン（対応中/閉じたもの、ゴール/判断待ち/進行中/カード）へ自動で切り替えてその対象を表示します。
+
 ### よいカードの書き方
 
 - 1枚のカードで聞く判断は1つにする。問いが2つあるときは、それぞれ単独で答えられるように2枚に分けて登録する。
@@ -261,7 +270,8 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 |---|---|---|
 | 作成・置き換え | `PUT /api/cards/{key}` | `bin/decision-inbox put card.json --key <key>` |
 | 一覧 | `GET /api/cards?state=open,decided,failed` | `bin/decision-inbox ls` |
-| 詳細 | `GET /api/cards/{key}` | `bin/decision-inbox show <key>` |
+| 詳細 | `GET /api/cards/{key}` | `bin/decision-inbox show <key\|#番号\|URL>` |
+| 番号で取得（カード・ゴール共通） | `GET /api/items/{number}` | `bin/decision-inbox show <#番号\|URL>` |
 | 判断 | `POST /api/cards/{key}/decide` | （UI から行う） |
 | 取り消し（取り消しできる時間内） | `POST /api/cards/{key}/undo` | |
 | 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |

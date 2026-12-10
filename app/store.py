@@ -12,6 +12,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.numbers import allocate_item_number, init_item_numbers
+
 VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn")
 ACTIVE_STATES = ("open", "decided", "failed")
 # 返答済みタブ（返送済み・取り下げ）の並び。回答した時刻だけを見る
@@ -471,7 +473,8 @@ CREATE TABLE IF NOT EXISTS cards (
     waiting_on TEXT,
     next_action TEXT,
     last_activity_at TEXT,
-    media_json TEXT NOT NULL DEFAULT '[]'
+    media_json TEXT NOT NULL DEFAULT '[]',
+    number INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
@@ -483,6 +486,7 @@ ADDED_COLUMNS = (
     ("next_action", "TEXT"),
     ("last_activity_at", "TEXT"),
     ("media_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("number", "INTEGER"),
 )
 
 
@@ -515,10 +519,12 @@ class CardStore:
                 if name not in existing:
                     conn.execute(f"ALTER TABLE cards ADD COLUMN {name} {decl}")
             conn.execute("UPDATE cards SET last_activity_at = updated_at WHERE last_activity_at IS NULL")
+            init_item_numbers(conn)
 
     def _row_to_dict(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
             "key": row["key"],
+            "number": row["number"],
             "project": row["project"],
             "title": row["title"],
             "context": row["context"],
@@ -636,13 +642,14 @@ class CardStore:
         ts = now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT state, created_at, owner, waiting_on, next_action, last_activity_at FROM cards WHERE key = ?",
+                "SELECT state, created_at, owner, waiting_on, next_action, last_activity_at, number FROM cards WHERE key = ?",
                 (data["key"],),
             ).fetchone()
             if existing and existing["state"] == "decided":
                 raise ConflictError("返送処理中（decided）のカードは上書きできません")
             created = existing is None
             created_at = existing["created_at"] if existing else ts
+            number = existing["number"] if (existing is not None and existing["number"] is not None) else allocate_item_number(conn)
             unchanged = (
                 existing is not None
                 and existing["state"] == "open"
@@ -663,7 +670,7 @@ class CardStore:
                     decided_at, grace_until, delivering, t3_delivered,
                     delivered_at, notion_sync_status, last_error, retry_count,
                     created_at, updated_at,
-                    owner, waiting_on, next_action, last_activity_at, media_json
+                    owner, waiting_on, next_action, last_activity_at, media_json, number
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -673,7 +680,7 @@ class CardStore:
                     NULL, NULL, 0, 0,
                     NULL, NULL, NULL, 0,
                     ?, ?,
-                    ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(key) DO UPDATE SET
                     project = excluded.project,
@@ -708,7 +715,8 @@ class CardStore:
                     waiting_on = excluded.waiting_on,
                     next_action = excluded.next_action,
                     last_activity_at = excluded.last_activity_at,
-                    media_json = excluded.media_json
+                    media_json = excluded.media_json,
+                    number = COALESCE(cards.number, excluded.number)
                 """,
                 (
                     data["key"],
@@ -734,6 +742,7 @@ class CardStore:
                     data["next_action"],
                     last_activity_at,
                     json.dumps(media, ensure_ascii=False),
+                    number,
                 ),
             )
             self._remove_unused_media(conn)
@@ -745,6 +754,13 @@ class CardStore:
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             if row is None:
                 raise NotFoundError(f"card not found: {key}")
+            return self._row_to_dict(row)
+
+    def get_card_by_number(self, number: int) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM cards WHERE number = ?", (number,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"card not found: #{number}")
             return self._row_to_dict(row)
 
     def list_cards(self, states: list[str] | None = None) -> list[dict[str, Any]]:

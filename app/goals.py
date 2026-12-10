@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.numbers import allocate_item_number, init_item_numbers
 from app.store import (ConflictError, NotFoundError, ValidationError, local_now, long_line_errors, now_iso,
                        parse_reply_to)
 
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS goals (
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    completed_at TEXT
+    completed_at TEXT,
+    number INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);
 """
@@ -49,6 +51,7 @@ ADDED_COLUMNS = (
     ("close_requested_at", "TEXT"),
     ("close_grace_until", "TEXT"),
     ("close_error", "TEXT"),
+    ("number", "INTEGER"),
 )
 
 
@@ -86,6 +89,7 @@ class GoalStore:
             for name, decl in ADDED_COLUMNS:
                 if name not in existing:
                     conn.execute(f"ALTER TABLE goals ADD COLUMN {name} {decl}")
+            init_item_numbers(conn)
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -102,6 +106,7 @@ class GoalStore:
     def _to_dict(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "key": row["key"],
+            "number": row["number"],
             "title": row["title"],
             "description": row["description"],
             "status": row["status"],
@@ -133,6 +138,13 @@ class GoalStore:
     def get(self, key: str) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             return self._to_dict(self._row(conn, key))
+
+    def get_by_number(self, number: int) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM goals WHERE number = ?", (number,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"goal not found: #{number}")
+            return self._to_dict(row)
 
     def list(self, statuses: list[str] | None = None) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -180,10 +192,11 @@ class GoalStore:
                     (title, description.strip(), deadline, reply_to, ts, key),
                 )
             else:
+                number = allocate_item_number(conn)
                 conn.execute(
                     "INSERT INTO goals(key, title, description, deadline, reply_to_json, created_by, "
-                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (key, title, description.strip(), deadline, reply_to, created_by, ts, ts),
+                    "created_at, updated_at, number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (key, title, description.strip(), deadline, reply_to, created_by, ts, ts, number),
                 )
             return self._to_dict(self._row(conn, key)), not exists
 

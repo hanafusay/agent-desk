@@ -22,9 +22,13 @@
     // 今のタブの一覧を一度でも読めたか。読めていないときは「空です」と表示しない
     loaded: false,
     lastLoadedAt: null,
+    // URL から直接開いた対象が一覧の取得条件に含まれないときの表示用
+    directItem: null,
+    routeSeq: 0,
   };
 
-  const { api, requireList } = window.DecisionInboxApi;
+  const DEFAULT_PAGE_TITLE = "私のボール — decision-inbox";
+  const { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber } = window.DecisionInboxApi;
 
   const OTHER_OPTION_ID = "__other__";
 
@@ -63,6 +67,87 @@
     toastTimer = setTimeout(() => {
       els.toast.hidden = true;
     }, 2800);
+  }
+
+  function idBadgeHtml(number, extraClass = "") {
+    const label = formatItemId(number);
+    if (!label) return "";
+    const cls = extraClass ? `item-number ${extraClass}` : "item-number";
+    return `<span class="${cls}">${escapeHtml(label)}</span>`;
+  }
+
+  function fullItemUrl(number) {
+    return new URL(itemPath(number), window.location.origin).href;
+  }
+
+  function renderRefCopyActions(number) {
+    const idText = formatItemId(number);
+    if (!idText) return "";
+    const urlText = fullItemUrl(number);
+    return `
+      <span class="detail-ref-actions">
+        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(idText)}" data-copy-label="${escapeHtml(idText)} をコピーしました" title="${escapeHtml(idText)} をコピー">IDコピー</button>
+        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(urlText)}" data-copy-label="URLをコピーしました" title="このページのURLをコピー">URLコピー</button>
+      </span>
+    `;
+  }
+
+  async function copyText(text, successMessage) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast(successMessage);
+        return;
+      }
+    } catch (_err) {
+      // clipboard API が使えない環境では下のフォールバックへ進む
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_err) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    showToast(ok ? successMessage : "コピーできませんでした");
+  }
+
+  function bindRefCopyEvents() {
+    els.detailContent.querySelectorAll(".ref-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        copyText(btn.dataset.copyText || "", btn.dataset.copyLabel || "コピーしました");
+      });
+    });
+  }
+
+  function syncUrlAndTitle({ push = false, clear = false } = {}) {
+    const inMobileList = isMobile() && els.app.dataset.view === "list";
+    const selected = clear || inMobileList ? null : getSelectedCard();
+    const hasNum = selected && isValidItemNumber(selected.number);
+    const targetPath = hasNum ? itemPath(selected.number) : "/";
+    const targetTitle = hasNum
+      ? `${formatItemId(selected.number)} ${selected.title} — 私のボール`
+      : DEFAULT_PAGE_TITLE;
+
+    if (document.title !== targetTitle) {
+      document.title = targetTitle;
+    }
+    const current = window.location.pathname + window.location.search + window.location.hash;
+    if (current !== targetPath) {
+      const historyState = { number: hasNum ? selected.number : null };
+      if (push) {
+        window.history.pushState(historyState, "", targetPath);
+      } else {
+        window.history.replaceState(historyState, "", targetPath);
+      }
+    }
   }
 
   function escapeHtml(str) {
@@ -253,10 +338,16 @@
   }
 
   function getSelectedCard() {
-    return [...state.cards, ...allGoalItems()].find((c) => c.key === state.selectedKey) || null;
+    const found = [...state.cards, ...allGoalItems()].find((c) => c.key === state.selectedKey);
+    if (found) return found;
+    if (state.directItem && state.directItem.key === state.selectedKey) return state.directItem;
+    return null;
   }
 
   function ensureSelection() {
+    if (state.directItem && state.directItem.key === state.selectedKey) {
+      return;
+    }
     const cards = visibleCards();
     if (cards.length === 0) {
       state.selectedKey = null;
@@ -318,18 +409,26 @@
     const elapsed = card.last_activity_at
       ? `<span class="card-item-elapsed">${escapeHtml(formatElapsed(card.last_activity_at))}</span>`
       : "";
+    const linkedGoal = !hideGoal ? goalOf(card.key) : null;
+    const goalPrefix = linkedGoal && isValidItemNumber(linkedGoal.number)
+      ? `ゴール ${formatItemId(linkedGoal.number)}: `
+      : "ゴール: ";
 
     return `
       <button type="button" class="${classes.join(" ")}" role="option"
         aria-selected="${isSelected ? "true" : "false"}"
-        data-key="${escapeHtml(card.key)}">
+        data-key="${escapeHtml(card.key)}"
+        data-number="${isValidItemNumber(card.number) ? card.number : ""}">
         <div class="card-item-meta">
-          <span class="card-item-project">${escapeHtml(card.project)}</span>
+          <span class="card-item-project-group">
+            ${idBadgeHtml(card.number)}
+            <span class="card-item-project">${escapeHtml(card.project)}</span>
+          </span>
           <span class="card-item-badges">${renderBadges(card)}${elapsed}</span>
         </div>
         <div class="card-item-title">${escapeHtml(card.title)}</div>
         <div class="card-item-rec">${escapeHtml(cardSummary(card))}</div>
-        ${!hideGoal && goalOf(card.key) ? `<div class="card-item-goal">ゴール: ${escapeHtml(goalOf(card.key).title)}</div>` : ""}
+        ${linkedGoal ? `<div class="card-item-goal">${escapeHtml(goalPrefix)}${escapeHtml(linkedGoal.title)}</div>` : ""}
       </button>
     `;
   }
@@ -350,9 +449,13 @@
     return `
       <button type="button" class="card-item${isSelected ? " is-selected" : ""}" role="option"
         aria-selected="${isSelected ? "true" : "false"}"
-        data-key="${escapeHtml(goal.key)}">
+        data-key="${escapeHtml(goal.key)}"
+        data-number="${isValidItemNumber(goal.number) ? goal.number : ""}">
         <div class="card-item-meta">
-          <span class="card-item-project">${escapeHtml(goalCardCount(goal))}</span>
+          <span class="card-item-project-group">
+            ${idBadgeHtml(goal.number)}
+            <span class="card-item-project">${escapeHtml(goalCardCount(goal))}</span>
+          </span>
           <span class="card-item-badges">${goal.status === "active"
             ? `<span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>`
             : goalStatusBadge(goal)}</span>
@@ -375,9 +478,11 @@
     els.detailContent.innerHTML = `
       <header class="detail-header">
         <div class="detail-meta-row">
+          ${idBadgeHtml(goal.number, "detail-item-number")}
           <span>ゴール</span>
           ${goalStatusBadge(goal)}
           <span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>
+          ${renderRefCopyActions(goal.number)}
         </div>
         <h2 class="detail-title">${escapeHtml(goal.title)}</h2>
       </header>
@@ -395,8 +500,9 @@
       </section>
       ${goal.status === "active" ? renderGoalClose(goal) : ""}
     `;
+    bindRefCopyEvents();
     for (const btn of els.detailContent.querySelectorAll(".goal-card-list .card-item")) {
-      btn.addEventListener("click", () => openLinkedCard(btn.dataset.key));
+      btn.addEventListener("click", () => openLinkedCard(btn.dataset.key, btn.dataset.number));
     }
     for (const btn of els.detailContent.querySelectorAll("[data-close-option]")) {
       btn.addEventListener("click", () => requestGoalClose(goal, btn.dataset.closeOption));
@@ -464,11 +570,17 @@
     }
   }
 
-  function openLinkedCard(key) {
+  function openLinkedCard(key, numberStr) {
     const card = state.cards.find((c) => c.key === key);
-    if (!card) return;
-    state.lane = state.tab === "active" ? kindOf(card).lane : "closed";
-    selectCard(key);
+    if (card) {
+      state.lane = state.tab === "active" ? kindOf(card).lane : "closed";
+      selectCard(key, { pushHistory: true });
+      return;
+    }
+    const num = Number(numberStr);
+    if (isValidItemNumber(num)) {
+      openItemByNumber(num, { pushHistory: true });
+    }
   }
 
   function renderSubIssue(sub) {
@@ -691,14 +803,20 @@
       `;
     }
 
+    const detailGoalLabel = goal
+      ? `${isValidItemNumber(goal.number) ? `ゴール ${formatItemId(goal.number)}: ` : "ゴール: "}${goal.title}`
+      : "";
+
     els.detailContent.innerHTML = `
       <header class="detail-header">
         <div class="detail-meta-row">
+          ${idBadgeHtml(card.number, "detail-item-number")}
           <span>${escapeHtml(card.project)}</span>
           ${renderBadges(card)}
+          ${renderRefCopyActions(card.number)}
         </div>
         <h2 class="detail-title">${escapeHtml(card.title)}</h2>
-        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}">ゴール: ${escapeHtml(goal.title)}</button>` : ""}
+        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}">${escapeHtml(detailGoalLabel)}</button>` : ""}
         <div class="detail-submeta">
           <span>起票: ${escapeHtml(card.created_by)}</span>
           <span>返送先: ${escapeHtml(replyLabel)}</span>
@@ -749,11 +867,19 @@
         // 閉じたカードが進行中のゴールに属するときなど、ゴールが別の表示にあるときは切り替えてから開く
         const target = allGoalItems().find((g) => g.key === goalLink.dataset.goalKey);
         const tab = !target || target.status === "active" ? "active" : "history";
-        if (tab !== state.tab) await setTab(tab);
+        if (tab !== state.tab) {
+          applyTabState(tab, "goal");
+          state.selectedKey = goalLink.dataset.goalKey;
+          state.directItem = target || null;
+          if (isMobile()) setMobileView("detail");
+          await loadCards({ preserveSelectedKey: goalLink.dataset.goalKey, scrollToSelected: true, pushUrl: true });
+          return;
+        }
         state.lane = "goal";
-        selectCard(goalLink.dataset.goalKey);
+        selectCard(goalLink.dataset.goalKey, { pushHistory: true });
       });
     }
+    bindRefCopyEvents();
     bindDetailEvents(card);
   }
 
@@ -982,7 +1108,14 @@
       state.lastLoadedAt = new Date();
       hideLoadError();
 
-      if (options.advanceAfterKey) {
+      if (options.preserveSelectedKey) {
+        state.selectedKey = options.preserveSelectedKey;
+        const inVisible = visibleCards().some((c) => c.key === state.selectedKey);
+        if (inVisible) {
+          state.directItem = null;
+        }
+      } else if (options.advanceAfterKey) {
+        state.directItem = null;
         state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
         els.detailPane.scrollTop = 0;
         if (isMobile()) {
@@ -993,7 +1126,8 @@
       ensureSelection();
       renderList();
       renderDetailKeepingNoteFocus();
-      if (options.advanceAfterKey) {
+      syncUrlAndTitle({ push: Boolean(options.pushUrl) });
+      if (options.advanceAfterKey || options.scrollToSelected) {
         const selectedEl = els.cardList.querySelector(".card-item.is-selected");
         if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
       }
@@ -1037,12 +1171,86 @@
     els.loadError.textContent = "";
   }
 
-  function selectCard(key) {
+  function selectCard(key, { pushHistory = true } = {}) {
+    state.directItem = null;
     state.selectedKey = key;
-    renderList();
-    renderDetail();
     if (isMobile()) {
       setMobileView("detail");
+    }
+    renderList();
+    renderDetail();
+    syncUrlAndTitle({ push: pushHistory });
+  }
+
+  function applyTabState(tab, lane = DEFAULT_LANE[tab]) {
+    state.tab = tab;
+    state.lane = lane;
+    els.tabActive.classList.toggle("is-active", tab === "active");
+    els.tabActive.setAttribute("aria-selected", tab === "active" ? "true" : "false");
+    els.tabHistory.classList.toggle("is-active", tab === "history");
+    els.tabHistory.setAttribute("aria-selected", tab === "history" ? "true" : "false");
+    state.cards = [];
+    state.loaded = false;
+    state.lastLoadedAt = null;
+    hideLoadError();
+  }
+
+  async function openItemByNumber(num, { pushHistory = false } = {}) {
+    const seq = ++state.routeSeq;
+    try {
+      const res = await api("GET", `/api/items/${num}`);
+      if (seq !== state.routeSeq) return false;
+      let targetTab;
+      let targetLane;
+      let targetKey;
+      let directItem;
+      if (res.kind === "goal" && res.goal) {
+        const goalItem = { ...res.goal, goalKey: res.goal.key, key: goalItemKey(res.goal), isGoal: true };
+        targetTab = res.goal.status === "active" ? "active" : "history";
+        targetLane = "goal";
+        targetKey = goalItem.key;
+        directItem = goalItem;
+      } else if (res.kind === "card" && res.card) {
+        const isActive = ["open", "decided", "failed"].includes(res.card.state);
+        targetTab = isActive ? "active" : "history";
+        targetLane = isActive ? kindOf(res.card).lane : "closed";
+        targetKey = res.card.key;
+        directItem = res.card;
+      } else {
+        throw new Error(`#${num} を開けませんでした`);
+      }
+
+      const needTabSwitch = state.tab !== targetTab || !state.loaded;
+      if (needTabSwitch) {
+        applyTabState(targetTab, targetLane);
+      } else {
+        state.lane = targetLane;
+      }
+      state.selectedKey = targetKey;
+      state.directItem = directItem;
+      if (isMobile()) {
+        setMobileView("detail");
+      }
+      if (needTabSwitch) {
+        renderList();
+        renderDetail();
+        await loadCards({ preserveSelectedKey: targetKey, scrollToSelected: true, pushUrl: pushHistory });
+      } else {
+        const inVisible = visibleCards().some((c) => c.key === targetKey);
+        if (inVisible) state.directItem = null;
+        renderList();
+        renderDetail();
+        syncUrlAndTitle({ push: pushHistory });
+        const selectedEl = els.cardList.querySelector(".card-item.is-selected");
+        if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
+      }
+      return true;
+    } catch (_err) {
+      if (seq !== state.routeSeq) return false;
+      state.directItem = null;
+      await loadCards();
+      showToast(`#${num} は見つかりませんでした`);
+      return false;
     }
   }
 
@@ -1051,7 +1259,7 @@
     if (cards.length === 0) return;
     const idx = cards.findIndex((c) => c.key === state.selectedKey);
     const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, idx + delta));
-    selectCard(cards[nextIdx].key);
+    selectCard(cards[nextIdx].key, { pushHistory: false });
     const activeEl = els.cardList.querySelector(".card-item.is-selected");
     if (activeEl) {
       activeEl.scrollIntoView({ block: "nearest" });
@@ -1061,37 +1269,36 @@
   els.cardList.addEventListener("click", (e) => {
     const btn = e.target.closest(".card-item");
     if (!btn) return;
-    selectCard(btn.dataset.key);
+    selectCard(btn.dataset.key, { pushHistory: true });
   });
 
   els.laneTabs.addEventListener("click", (e) => {
     const tab = e.target.closest(".lane-tab");
     if (!tab || tab.dataset.lane === state.lane) return;
     state.lane = tab.dataset.lane;
+    state.directItem = null;
     state.selectedKey = null;
     els.cardList.scrollTop = 0;
     ensureSelection();
     renderList();
     renderDetail();
+    syncUrlAndTitle({ push: false });
   });
 
   els.mobileBackBtn.addEventListener("click", () => {
+    state.directItem = null;
+    state.selectedKey = null;
     setMobileView("list");
+    renderList();
+    renderDetail();
+    syncUrlAndTitle({ push: true, clear: true });
   });
 
   function setTab(tab) {
     if (state.tab === tab) return;
-    state.tab = tab;
-    state.lane = DEFAULT_LANE[tab];
-    els.tabActive.classList.toggle("is-active", tab === "active");
-    els.tabActive.setAttribute("aria-selected", tab === "active" ? "true" : "false");
-    els.tabHistory.classList.toggle("is-active", tab === "history");
-    els.tabHistory.setAttribute("aria-selected", tab === "history" ? "true" : "false");
+    applyTabState(tab, DEFAULT_LANE[tab]);
+    state.directItem = null;
     state.selectedKey = null;
-    state.cards = [];
-    state.loaded = false;
-    state.lastLoadedAt = null;
-    hideLoadError();
     setMobileView("list");
     // 読み込みに失敗したときに、前のタブの一覧を残さない
     renderList();
@@ -1182,12 +1389,34 @@
     }
   });
 
+  window.addEventListener("popstate", () => {
+    const num = parseItemNumber(window.location.pathname, window.location.search, window.location.hash);
+    if (num !== null) {
+      openItemByNumber(num, { pushHistory: false });
+      return;
+    }
+    state.directItem = null;
+    if (isMobile()) {
+      state.selectedKey = null;
+      setMobileView("list");
+      renderList();
+      renderDetail();
+      syncUrlAndTitle({ clear: true });
+    } else {
+      ensureSelection();
+      renderList();
+      renderDetail();
+      syncUrlAndTitle();
+    }
+  });
+
   window.matchMedia("(max-width: 859px)").addEventListener("change", () => {
     if (!isMobile()) {
       els.mobileBackBtn.hidden = true;
       ensureSelection();
       renderList();
       renderDetailKeepingNoteFocus();
+      syncUrlAndTitle();
     } else {
       els.mobileBackBtn.hidden = els.app.dataset.view !== "detail";
     }
@@ -1199,7 +1428,14 @@
       state.issueLabel = health.issue_label || state.issueLabel;
     })
     .catch(() => {})
-    .finally(() => loadCards());
+    .finally(() => {
+      const initialNum = parseItemNumber(window.location.pathname, window.location.search, window.location.hash);
+      if (initialNum !== null) {
+        openItemByNumber(initialNum, { pushHistory: false });
+      } else {
+        loadCards();
+      }
+    });
   state.pollTimer = setInterval(() => {
     if (document.visibilityState === "visible" && els.confirmModal.hidden) {
       loadCards();

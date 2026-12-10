@@ -78,6 +78,20 @@ def _extract_goal_key(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+_ITEM_NUMBER = re.compile(r"^[1-9]\d*$")
+
+
+def _extract_item_number(path: str, prefix: str, *, allow_trailing_slash: bool = False) -> int | None:
+    if not path.startswith(prefix):
+        return None
+    rest = path[len(prefix) :]
+    if allow_trailing_slash and rest.endswith("/"):
+        rest = rest[:-1]
+    if not _ITEM_NUMBER.match(rest):
+        return None
+    return int(rest)
+
+
 def log(message: str) -> None:
     """標準エラーに、タイムゾーン付きの時刻を先頭に付けて1行書く。"""
     now = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -220,7 +234,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
 
-        if path == "/" or path == "/index.html":
+        if path == "/" or path == "/index.html" or _extract_item_number(path, "/items/", allow_trailing_slash=True) is not None:
             self._send_file(STATIC_DIR / "index.html")
             return
 
@@ -269,6 +283,25 @@ class RequestHandler(BaseHTTPRequestHandler):
             goals = [self._with_cards(g) for g in self.server.goals.list(statuses or None)]
             self._send_json(200, {"goals": goals, "count": len(goals)})
             return
+
+        if path.startswith("/api/items/"):
+            num = _extract_item_number(path, "/api/items/")
+            if num is None:
+                self._send_json(404, {"error": "not_found"})
+                return
+            try:
+                card = self.server.store.get_card_by_number(num)
+                self._send_json(200, {"kind": "card", "number": num, "key": card["key"], "url": f"/items/{num}", "card": card})
+                return
+            except NotFoundError:
+                pass
+            try:
+                goal = self._with_cards(self.server.goals.get_by_number(num))
+                self._send_json(200, {"kind": "goal", "number": num, "key": goal["key"], "url": f"/items/{num}", "goal": goal})
+                return
+            except NotFoundError:
+                self._send_json(404, {"error": "not_found", "message": f"item not found: #{num}"})
+                return
 
         if path.startswith("/api/goals/"):
             goal_key, goal_action = _extract_goal_key(path)

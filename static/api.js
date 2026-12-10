@@ -36,7 +36,41 @@
     return data[field];
   }
 
-  const exported = { api, requireList };
+  function isValidItemNumber(value) {
+    return typeof value === "number" && Number.isInteger(value) && value > 0;
+  }
+
+  function formatItemId(number) {
+    return isValidItemNumber(number) ? `#${number}` : "";
+  }
+
+  function itemPath(number) {
+    return isValidItemNumber(number) ? `/items/${number}` : "/";
+  }
+
+  // /items/42 を正規URLとし、?id=42・?item=42・#42 からの流入も受け付ける。
+  function parseItemNumber(pathname, search = "", hash = "") {
+    const pathMatch = String(pathname || "").match(/^\/items\/([1-9]\d*)\/?$/);
+    if (pathMatch) {
+      return Number(pathMatch[1]);
+    }
+    if (search) {
+      const params = new URLSearchParams(String(search).replace(/^\?/, ""));
+      for (const key of ["id", "item"]) {
+        const raw = (params.get(key) || "").trim();
+        if (/^[1-9]\d*$/.test(raw)) {
+          return Number(raw);
+        }
+      }
+    }
+    const hashMatch = String(hash || "").match(/^#([1-9]\d*)$/);
+    if (hashMatch) {
+      return Number(hashMatch[1]);
+    }
+    return null;
+  }
+
+  const exported = { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber };
   root.DecisionInboxApi = exported;
   if (typeof module !== "undefined" && module.exports) {
     module.exports = exported;

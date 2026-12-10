@@ -245,11 +245,81 @@ textarea {
   color: var(--text-muted);
 }
 
+.card-item-project-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .card-item-project {
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.item-number {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background-color: var(--canvas);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.card-item.is-selected .item-number {
+  background-color: var(--surface);
+  border-color: #B9DEE1;
+  color: var(--brand-primary);
+}
+
+.detail-item-number {
+  font-size: 13px;
+  padding: 2px 8px;
+  background-color: var(--info-surface);
+  border-color: #CFE7E9;
+  color: var(--brand-primary);
+}
+
+.detail-ref-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ref-copy-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms var(--ease-out);
+}
+
+.ref-copy-btn:active {
+  transform: scale(0.97);
+}
+
+.ref-copy-btn:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 1px;
 }
 
 .card-item-badges {
@@ -845,6 +915,11 @@ textarea {
   .icon-btn:hover {
     background-color: var(--canvas);
   }
+  .ref-copy-btn:hover {
+    background-color: var(--canvas);
+    color: var(--text-primary);
+    border-color: #CFCFCF;
+  }
 }
 
 .empty-state,
@@ -1069,6 +1144,11 @@ textarea {
 
   .detail-pane {
     padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+  }
+
+  .ref-copy-btn {
+    min-height: 32px;
+    padding: 4px 10px;
   }
 
   .app-shell[data-view="list"] .detail-pane {
