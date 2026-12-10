@@ -727,6 +727,63 @@ def cmd_archived(args) -> None:
             print(f"{name} を片付け済みにした。")
 
 
+def native_member_keys(thread_id: str) -> list[str]:
+    """Codex・Antigravity のスレッドが hook で書く members のキー（codex-<ネイティブ ID>・agy-<ネイティブ ID>）。"""
+    prefixes = {"codex": "codex", "antigravity": "agy"}
+    try:
+        t3 = sqlite3.connect(f"{T3_STATE_DB.as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = t3.execute("SELECT provider, json_extract(payload_json,'$.nativeThreadRef.nativeId') "
+                              "FROM orchestration_v2_projection_provider_threads WHERE thread_id=?",
+                              (thread_id,)).fetchall()
+        finally:
+            t3.close()
+    except sqlite3.Error:
+        return []
+    return [f"{prefixes[p]}-{n}" for p, n in rows if p in prefixes and n]
+
+
+def cmd_handover(args) -> None:
+    """orchestrator: desk の front を別のスレッドへ移す。events・カード・ゴール・未読の位置はそのまま残す。"""
+    new = args.thread
+    with connect() as conn:
+        sess = me(conn)
+        if sess["role"] != "orchestrator":
+            raise SystemExit("handover は orchestrator だけが使う。")
+        desk = desk_of(conn, sess["desk_id"])
+        old = desk["front_thread"]
+        if new == old:
+            raise SystemExit(f"{new} はすでにこの desk の front。")
+        other = session_of(conn, new)
+        if other:
+            raise SystemExit(f"{new} はすでに desk {other['desk_id']} の {actor_of(other)} として登録されている。")
+        proc = subprocess.run([T3_BIN, "thread", "show", "--json", "--messages", "0", new],
+                              text=True, capture_output=True, timeout=30)
+        try:
+            json.loads(proc.stdout)["thread"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            raise SystemExit(f"T3 にスレッド {new} が見つからない: {(proc.stderr or proc.stdout).strip()[:200]}")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # last_human_at を空にし、新しい front の最初の発言で役割と直近の events・判断待ちのカードを渡し直す
+            conn.execute("UPDATE sessions SET thread_id=?, last_human_at=NULL WHERE thread_id=? AND role='front'",
+                         (new, old))
+            conn.execute("UPDATE desks SET front_thread=? WHERE id=?", (new, desk["id"]))
+            eid = add_event(conn, desk["id"], actor_of(sess), "progress", f"front を {new} へ引き継いだ",
+                            body=f"旧 front: {old}\n新 front: {new}")
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    mark_member(new)
+    # 旧 front は desk の外の普通のスレッドに戻す。members が残ると、pre-tool hook が全ツールを止める
+    for key in [old, *native_member_keys(old)]:
+        (MEMBERS_DIR / key.replace("/", "_")).unlink(missing_ok=True)
+    print(f"desk {desk['id']} の front を {old} から {new} へ引き継いだ（event {eid}）。"
+          "新しい front の最初の発言で、役割・直近の events・判断待ちのカードを渡す。"
+          f"戻すときは `agent-desk handover {old}`。")
+
+
 def mark_answered(conn, desk_id: str, request_ids: list[int], answer_id: int) -> None:
     for rid in request_ids:
         conn.execute("UPDATE events SET answered_by=? WHERE id=? AND desk_id=? AND kind='request'",
@@ -873,7 +930,8 @@ def cmd_show(args) -> None:
 
 # ---------- hooks ----------
 
-def front_context(conn, sess, include_role: bool) -> str:
+def front_context(conn, sess, handed_over: bool = False) -> str:
+    """handed_over なら、引き継いだばかりの front へ役割・直近の events・渡し済みも含めた判断待ちのカードを渡す。"""
     desk_id = sess["desk_id"]
     new = conn.execute("SELECT * FROM events WHERE desk_id=? AND id>? AND actor!='front' ORDER BY id",
                        (desk_id, sess["seen_event_id"])).fetchall()
@@ -881,14 +939,17 @@ def front_context(conn, sess, include_role: bool) -> str:
     top = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=?", (desk_id,)).fetchone()[0] or 0
     conn.execute("UPDATE sessions SET seen_event_id=? WHERE thread_id=?", (top, sess["thread_id"]))
     parts = []
-    if include_role:
-        parts.append(role_text("front"))
+    if handed_over:
+        recent = conn.execute("SELECT * FROM events WHERE desk_id=? AND id<=? ORDER BY id DESC LIMIT 10",
+                              (desk_id, sess["seen_event_id"])).fetchall()[::-1]
+        parts += [role_text("front"), f"このスレッドは desk {desk_id} の front を前のスレッドから引き継いだ。"
+                  "引き継ぎ前の直近の events:", *(["- " + fmt(r) for r in recent] or ["- なし"])]
     parts.append(f"[agent-desk desk {desk_id}] 前回から増えた events:")
     parts += ["- " + fmt(r) for r in new] or ["- なし"]
     parts.append("未解決（止まった作業・判断待ちのカード）:")
     parts += ["- " + fmt(r) for r in open_items] or ["- なし"]
     parts += [GOAL_GUIDE, *active_goal_lines()]
-    cards = present_cards(conn, desk_id, only_new=True)
+    cards = present_cards(conn, desk_id, only_new=not handed_over)
     if cards:
         parts += ["", PRESENT_GUIDE, *cards]
     return "\n".join(parts)
@@ -995,7 +1056,8 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
         if sess["role"] == "front":
             if prompt != WAKE_TEXT:
                 conn.execute("UPDATE sessions SET last_human_at=? WHERE thread_id=?", (time.time(), thread_id))
-            ctx = front_context(conn, sess, include_role=False)
+            # handover は last_human_at を空にする。最初の登録では登録時の時刻が入る
+            ctx = front_context(conn, sess, handed_over=sess["last_human_at"] is None)
             if prompt == WAKE_TEXT:
                 ctx = ("この発言「·」は利用者ではなく agent-desk の起こし文。急ぎの events を、"
                        "利用者へ1〜2行で伝える（link を添える）。判断待ちのカードは、渡された題と判断ボードのリンクだけを出す。"
@@ -1187,6 +1249,9 @@ def main(argv=None) -> None:
     ar = sub.add_parser("archived", help="orchestrator: worker のスレッドを archive したと記録する")
     ar.add_argument("names", nargs="+")
     ar.set_defaults(fn=cmd_archived)
+    ho = sub.add_parser("handover", help="orchestrator: desk の front を別のスレッドへ引き継ぐ")
+    ho.add_argument("thread", help="新しい front にする T3 のスレッド ID")
+    ho.set_defaults(fn=cmd_handover)
     an = sub.add_parser("answered", help="orchestrator: front の依頼を答え済みにする")
     an.add_argument("ids", nargs="+", type=int)
     an.set_defaults(fn=cmd_answered)

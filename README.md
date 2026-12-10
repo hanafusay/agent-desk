@@ -387,6 +387,17 @@ desk に関係ないスレッドは、DB の障害でも止めない。
 1. T3 Code で新しいスレッドを作り、`agent-desk front` とだけ送る。
 2. そのスレッドに、普段 orchestrator に頼む作業を頼む。
 
+### front を別のスレッドへ引き継ぐ
+
+1. T3 Code で新しいスレッドを作る（まだ `agent-desk front` は送らない）。
+2. orchestrator が `agent-desk handover <新しいスレッド ID>` を実行する。
+
+desk・orchestrator・worker・events・判断カード・ゴールは変えず、front の登録だけを新しいスレッドへ移す。
+旧 front が読んでいない events は、新しい front の未読として残る。
+新しい front の最初の発言では、役割・直近の events・旧 front へ渡し済みのものも含めた判断待ちのカードを渡す。
+旧 front のスレッドは desk から外れ、普通のスレッドに戻る。完了や削除はしない。
+戻すときは、旧 front のスレッド ID で同じコマンドを実行する。
+
 ### Codex で使う
 
 T3 Code の Codex にも、ユーザー単位で3種類の hooks を登録する。

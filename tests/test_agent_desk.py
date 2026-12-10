@@ -688,6 +688,41 @@ class AgentDeskTest(unittest.TestCase):
         ctx = self.hook("front", "user-prompt", {"prompt": "ほかは？"})["additionalContext"]
         self.assertNotIn("[goal g1]", ctx)
 
+    def test_handover_moves_front_and_keeps_desk_records(self):
+        self.decision_open("c1")  # 旧 front はカード c1 を受け取り済み
+        self.run_cli("t-1", "goal", "put", "g1", "架空の資料を公開できる状態にする")
+        self.run_cli("t-2", "report", "done", "一覧を作った")  # 旧 front が未読のまま引き継ぐ
+        members = self.tmp / "members"
+        self.assertTrue((members / "front").exists())
+        for thread, target in (("t-2", "front-2"), ("front", "front-2")):  # orchestrator だけが使える
+            self.assertNotEqual(self.run_cli(thread, "handover", target, check=False).returncode, 0)
+        self.assertIn("登録されている", self.run_cli("t-1", "handover", "t-2", check=False).stderr)
+        out = self.run_cli("t-1", "handover", "front-2").stdout
+        self.assertIn("front から front-2 へ引き継いだ", out)
+
+        self.assertIsNone(self.hook("front", "user-prompt", {"prompt": "どう？"}))
+        self.assertFalse((members / "front").exists())  # 旧 front のツールを止めない
+        self.assertTrue((members / "front-2").exists())
+        first = self.hook("front-2", "user-prompt", {"prompt": "続きを頼む"})["additionalContext"]
+        self.assertIn("# agent-desk: front", first)
+        self.assertIn("引き継いだ", first)
+        self.assertIn("一覧を作った", first)  # 未読の event
+        self.assertIn("公開範囲を選ぶ", first)  # 旧 front へ渡し済みのカードも渡し直す
+        self.assertIn("[goal g1]", first)
+        second = self.hook("front-2", "user-prompt", {"prompt": "ほかは？"})["additionalContext"]
+        self.assertNotIn("# agent-desk: front", second)
+        self.assertIn("判断待ちのカードの題と判断ボードのリンク", first)
+        self.assertNotIn("判断待ちのカードの題と判断ボードのリンク", second)  # 渡し直すのは最初の1回だけ
+
+        status = self.run_cli("front-2", "status").stdout
+        self.assertIn("front: front-2", status)
+        self.assertIn("worker エンジニア1: t-2", status)
+        self.assertIn("orchestrator: t-1", status)
+        self.run_cli("front-2", "ask", "次の依頼")
+        self.assertNotEqual(self.run_cli("front", "ask", "古い front から", check=False).returncode, 0)
+        self.run_cli("t-2", "report", "blocked", "権限が無い")
+        self.assertTrue(any(s.startswith("send front-2 ·") for s in self.sends()), self.sends())
+
     def test_goal_put_sets_reply_to_and_cancel_and_move_work(self):
         self.start_board()
         self.open_desk()

@@ -23,6 +23,7 @@
 - 利用者のオーケストレーターモードの要点が差し込まれていれば従う。ただし worker の起こし方（spawn・tell・close）、報告（report）、判断カードはこの役割の指示に従う。要点にある実装の進め方は、実装を任せる worker の依頼文に書き足してよい。
 - 同じ作業の続き（判断が返った後の再開、追加の確認）は、閉じていない worker に `agent-desk tell <名前> "<依頼文>"` で頼む。新しく spawn するのは、別の作業のときと、前の worker を閉じたときだけ。スレッドが増えすぎないため。
 - worker を別の worker に替えたとき、または要らなくなったときは `agent-desk close <名前> --reason "<理由>"` で閉じる。閉じないと、その worker の blocked が未解決として front に渡り続ける。
+- 利用者が front を新しいスレッドへ替えたいときは、T3 で新しいスレッドを作り、`agent-desk handover <新しいスレッド ID>` を実行する。desk・worker・events・カード・ゴールはそのまま残り、新しいスレッドの最初の発言で役割・直近の events・判断待ちのカードが渡る。旧 front のスレッドは desk から外れるだけで、完了や削除はしない。
 - 閉じた worker のスレッドは、`t3_thread_organize`（action `archive`）で片付けてから `agent-desk archived <名前>` を書く。
 - `[agent-desk] cleanup` は jobd が10分ごとに送る。書かれた worker の仕事が終わっていれば片付け、続けるなら何もしない。答えた記録の無い依頼は、答え済みなら `agent-desk answered <event>` を書き、まだなら対応する。
 - front の依頼に答える report（delivered・needs_decision・blocked）には `--answers <依頼の event>` を付ける。答えていない依頼を cleanup で拾うため。
