@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import faulthandler
 import json
 import mimetypes
 import os
@@ -7,6 +8,7 @@ import re
 import signal
 import sys
 import threading
+import time
 import urllib.parse
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +24,8 @@ STATIC_DIR = ROOT_DIR / "static"
 ALLOWED_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _CHUNK = 1024 * 1024
+# この秒数を超えた要求は、応答を書き終えた時点で所要時間をログに残す
+SLOW_REQUEST_SECONDS = 1.0
 
 
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None | bool:
@@ -113,6 +117,15 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "forbidden_origin", "origin": origin})
             return True
         return False
+
+    def handle_one_request(self) -> None:
+        started = time.monotonic()
+        try:
+            super().handle_one_request()
+        finally:
+            elapsed = time.monotonic() - started
+            if elapsed > SLOW_REQUEST_SECONDS and getattr(self, "requestline", ""):
+                log(f"slow request {elapsed:.2f}s - {self.requestline!r}")
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if os.environ.get("DECISION_INBOX_QUIET") == "1":
@@ -471,6 +484,8 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
+    # 応答が止まったとき、再起動せずに `kill -USR1 <pid>` で全スレッドのスタックをログへ書く
+    faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
 
     log(
         f"listening on http://{host}:{port} db={server.store.db_path} mode={server.delivery.delivery_mode}"

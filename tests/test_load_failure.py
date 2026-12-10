@@ -5,9 +5,12 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -97,6 +100,49 @@ class AccessLogTest(unittest.TestCase):
         lines = [line for line in buf.getvalue().splitlines() if "/api/health" in line]
         self.assertEqual(len(lines), 1, buf.getvalue())
         self.assertRegex(lines[0], rf"^{TIMESTAMP} \[decision-inbox\] 127\.0\.0\.1 - \"GET /api/health HTTP/1\.1\" 200")
+
+    def test_slow_request_is_logged_with_elapsed_seconds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("app.server.SLOW_REQUEST_SECONDS", 0.0):
+            store = CardStore(db_path=Path(tmp) / "inbox.db")
+            delivery = DeliveryService(store, grace_seconds=0.1, delivery_mode="mock")
+            server = DecisionInboxServer(("127.0.0.1", 0), store, delivery)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(buf):
+                    thread.start()
+                    port = server.server_address[1]
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/goals", timeout=5) as res:
+                        res.read()
+                    server.shutdown()
+                    thread.join(timeout=5)
+            finally:
+                delivery.shutdown()
+                server.server_close()
+        self.assertRegex(buf.getvalue(), rf"{TIMESTAMP} \[decision-inbox\] slow request \d+\.\d\ds - 'GET /api/goals HTTP/1\.1'")
+
+
+class StackDumpTest(unittest.TestCase):
+    def test_sigusr1_writes_all_thread_stacks_without_stopping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "HOST": "127.0.0.1", "PORT": "0", "DECISION_INBOX_DB": str(Path(tmp) / "inbox.db"),
+                   "DECISION_INBOX_DELIVERY_MODE": "mock"}
+            env.pop("DECISION_INBOX_ISSUE_HOOK", None)
+            err_path = Path(tmp) / "stderr.log"
+            with err_path.open("w") as err:
+                proc = subprocess.Popen([sys.executable, str(ROOT / "serve.py")], env=env, stderr=err)
+            try:
+                deadline = time.monotonic() + 10
+                while "listening on" not in err_path.read_text() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                proc.send_signal(signal.SIGUSR1)
+                while "serve_forever" not in err_path.read_text() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertIsNone(proc.poll())
+            finally:
+                proc.terminate()
+                proc.wait(timeout=10)
+            self.assertIn("serve_forever", err_path.read_text())
 
 
 if __name__ == "__main__":
