@@ -208,8 +208,22 @@ def t3_send(thread_id: str, text: str) -> None:
         raise SystemExit(f"t3 thread send に失敗: {(proc.stderr or proc.stdout).strip()}")
 
 
-def t3_start(project: str, title: str, text: str) -> str:
-    proc = subprocess.run([T3_BIN, "thread", "start", *T3_START_ARGS, "--title", title, "--json", project, "-"],
+def t3_start_args(provider: str | None = None, model: str | None = None) -> list[str]:
+    """既定の起動引数（AGENT_DESK_T3_START_ARGS）の provider と model を、指定があれば差し替える。"""
+    args = list(T3_START_ARGS)
+    for flag, value in (("--provider", provider), ("--model", model)):
+        if not value:
+            continue
+        if flag in args and args.index(flag) + 1 < len(args):
+            args[args.index(flag) + 1] = value
+        else:
+            args += [flag, value]
+    return args
+
+
+def t3_start(project: str, title: str, text: str, provider: str | None = None, model: str | None = None) -> str:
+    proc = subprocess.run([T3_BIN, "thread", "start", *t3_start_args(provider, model), "--title", title,
+                           "--json", project, "-"],
                           input=text, text=True, capture_output=True, timeout=60)
     if proc.returncode != 0:
         raise SystemExit(f"t3 thread start に失敗: {(proc.stderr or proc.stdout).strip()}")
@@ -658,7 +672,8 @@ def cmd_spawn(args) -> None:
         desk = desk_of(conn, sess["desk_id"])
         if conn.execute("SELECT 1 FROM sessions WHERE desk_id=? AND name=?", (desk["id"], args.name)).fetchone():
             raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
-        tid = t3_start(args.project or desk["project"], args.name, start_message("worker", desk["id"], text))
+        tid = t3_start(args.project or desk["project"], args.name, start_message("worker", desk["id"], text),
+                       args.provider, args.model)
         conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name) VALUES(?,?,'worker',?)",
                      (tid, desk["id"], args.name))
         mark_member(tid)
@@ -1039,6 +1054,8 @@ def main(argv=None) -> None:
     s.add_argument("name")
     s.add_argument("task", help="依頼文。- なら標準入力")
     s.add_argument("--project", help="worker を動かすプロジェクト（パス）。省略時は desk と同じ")
+    s.add_argument("--provider", help="T3 の provider（例 claudeAgent・antigravity・cursor）。省略時は既定の起動引数のまま")
+    s.add_argument("--model", help="モデル（例 claude-sonnet-5-5・gemini-4-neon・grok-4.7）。省略時は既定の起動引数のまま")
     s.set_defaults(fn=cmd_spawn)
     t = sub.add_parser("tell", help="orchestrator: 動いている worker に続きを頼む")
     t.add_argument("name")

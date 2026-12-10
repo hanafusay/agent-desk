@@ -299,7 +299,7 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 ### 役割と流れ
 
 - front：利用者と話す。依頼は `agent-desk ask` で原文のまま渡す。作業とファイル編集は hook が止める。
-- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
+- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（`--provider` と `--model` で作業ごとにモデルを選べる）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
@@ -429,7 +429,7 @@ python3 -m unittest tests/test_agent_desk.py
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
 | `DECISION_INBOX_PUBLIC_URL` | 未設定 | PC とスマホの両方から開ける判断ボードのアドレス（例 `https://my-mac.example.ts.net:18780`）。設定すると、会話に出す判断ボードのリンクをこのアドレスにする |
-| `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数 |
+| `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model` は、この中の同じ引数を差し替える |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |

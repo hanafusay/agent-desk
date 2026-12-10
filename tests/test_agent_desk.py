@@ -32,6 +32,7 @@ if [ "$2" = "show" ]; then
 fi
 body=$(cat)
 if [ "$2" = "start" ]; then
+  echo "$@" >> "$log.args"
   n=$(grep -c '^start' "$log")
   printf 'start %s\\n' "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
   echo "{\\"threadId\\": \\"t-$((n+1))\\"}"
@@ -149,6 +150,22 @@ class AgentDeskTest(unittest.TestCase):
         starts = [l for l in self.log.read_text().splitlines() if l.startswith("start")]
         self.assertTrue(starts[0].startswith("start /dev:orchestrator-mode  請求書の一覧を作って"))
         self.assertTrue(starts[1].startswith("start 一覧を作る"))
+
+    def start_args(self):
+        return Path(str(self.log) + ".args").read_text().splitlines()
+
+    def test_worker_uses_default_model_unless_given(self):
+        self.open_desk()
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5", self.start_args()[1])
+        self.run_cli("t-1", "spawn", "調査1", "資料を読む", "--provider", "antigravity", "--model", "gemini-4-neon")
+        line = self.start_args()[2]
+        self.assertIn("--provider antigravity --model gemini-4-neon", line)
+        self.assertNotIn("claude", line)
+
+    def test_model_alone_keeps_default_provider(self):
+        self.open_desk()
+        self.run_cli("t-1", "spawn", "調査1", "資料を読む", "--model", "claude-sonnet-5-5")
+        self.assertIn("--provider claudeAgent --model claude-sonnet-5-5", self.start_args()[2])
 
     def test_unregistered_thread_is_untouched(self):
         self.assertIsNone(self.hook("other", "user-prompt", {"prompt": "こんにちは"}))

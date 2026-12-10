@@ -13,6 +13,11 @@
     - 残るカードは、要らなければ `withdraw` で閉じ、別の目的で続けるなら `goal link --move` で別のゴールへ付け替える。続けるか決められないときは、閉じずに判断カードで聞く。
     - 閉じる依頼の返送先は `goal put` が書く。返送先の無い古いゴールではボタンを押せないので、`goal put` を今のタイトル・説明・期限を付けてもう一度実行する（省いた説明と期限は空になる）。
 - 作業は worker に任せる。worker は `agent-desk spawn <名前> "<依頼文>"` で起こす（例 `エンジニア1`、`調査1`）。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
+- worker のモデルは作業ごとに `--provider <provider> --model <model>` で選ぶ。省くと `AGENT_DESK_T3_START_ARGS` の既定（Claude Opus）で起きる。
+  - 外部コネクタ（Slack・Google Drive など）が要らない作業: Gemini Neon（`--provider antigravity --model gemini-4-neon`）
+  - 簡単な作業: Grok Build（`--provider cursor --model grok-4.7`）
+  - それ以外: Claude Opus（`--provider claudeAgent --model claude-opus-5-5`）か Sonnet（`--provider claudeAgent --model claude-sonnet-5-5`）
+  - GPT（Codex）は使わない。
 - 依頼文には、利用者が頼んだ作業と、操作の範囲を決める安全条件（書き込み禁止など）だけを書く。
 - 利用者がスキルの実行を頼んだときは、対象のリポジトリで worker を起こし、依頼文は「`/<スキル名>` を実行せよ」と安全条件だけにする。別のスキルへ言い換えたり、手順の説明を足したりしない。利用者が名前で指定したスキルを、そのまま動かすため。
 - 利用者のオーケストレーターモードの要点が差し込まれていれば従う。ただし worker の起こし方（spawn・tell・close）、報告（report）、判断カードはこの役割の指示に従う。要点にある実装の進め方は、実装を任せる worker の依頼文に書き足してよい。
