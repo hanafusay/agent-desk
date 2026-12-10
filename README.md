@@ -404,7 +404,11 @@ Codex の `/hooks` で agent-desk の SessionStart・UserPromptSubmit・PreToolU
 
 Codex の `exec_command` は hooks に `Bash` と `tool_input.command` として届くため、Claude Code と同じ呼び出し元確認を使う。
 `apply_patch` と Codex 形式の T3 MCP 名にも役割ごとの制限を適用する。
-`T3CODE_THREAD_ID` は T3 Code が渡す値を使い、Codex の `session_id` で置き換えない。
+T3 Code は Codex の app-server を全スレッドで共有し、`T3CODE_THREAD_ID` をシェルのコマンドにだけ渡す。
+そのため hook の環境変数には `T3CODE_THREAD_ID` が無い。
+hook は Codex が渡す `session_id`（Codex のスレッド ID）を、T3 Code の記録（`~/.t3/userdata/statev2.sqlite`）で T3 のスレッド ID に引き直す。
+CLI は今までどおり、コマンドに渡る `T3CODE_THREAD_ID` を使う。
+T3 Code の更新でこの記録の形が変わると、Codex のスレッドだけ呼び出し元を確かめられなくなる。
 既存スレッドのプロバイダーを切り替えた場合も、同じ desk の役割と履歴を引き継ぐ。
 
 動作確認は `agent-desk status` で行う。

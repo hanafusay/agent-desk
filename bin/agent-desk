@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
+T3_STATE_DB = Path(os.environ.get("AGENT_DESK_T3_STATE_DB", "~/.t3/userdata/statev2.sqlite")).expanduser()
 T3_BIN = os.environ.get("AGENT_DESK_T3", "t3")
 T3_START_ARGS = os.environ.get("AGENT_DESK_T3_START_ARGS", "--provider claudeAgent --model claude-opus-5-5").split()
 CLEANUP_IDLE_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_IDLE_SECONDS", "1800"))
@@ -893,8 +894,29 @@ def hook_output(event: str, context: str) -> None:
                      ensure_ascii=False))
 
 
-def hook_user_prompt(payload: dict) -> None:
+def hook_thread_id(payload: dict) -> str | None:
+    """Claude Code は T3 がスレッドごとに起こすので、hook の環境変数に T3CODE_THREAD_ID がある。
+    Codex の app-server は全スレッドで共有され、T3CODE_THREAD_ID はシェルのコマンドにしか渡らない。
+    """
     thread_id = os.environ.get("T3CODE_THREAD_ID")
+    native_id = payload.get("session_id")
+    if thread_id or not isinstance(native_id, str) or not native_id:
+        return thread_id
+    try:
+        t3 = sqlite3.connect(f"{T3_STATE_DB.as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            row = t3.execute("SELECT thread_id FROM orchestration_v2_projection_provider_threads "
+                             "WHERE provider='codex' AND json_extract(payload_json,'$.nativeThreadRef.nativeId')=? "
+                             "ORDER BY updated_at DESC LIMIT 1", (native_id,)).fetchone()
+        finally:
+            t3.close()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
+def hook_user_prompt(payload: dict) -> None:
+    thread_id = hook_thread_id(payload)
     if not thread_id:
         return
     prompt = (payload.get("prompt") or "").strip()
@@ -935,7 +957,7 @@ def hook_user_prompt(payload: dict) -> None:
 
 def hook_session_start(payload: dict) -> None:
     with connect() as conn:
-        sess = session_of(conn, os.environ.get("T3CODE_THREAD_ID"))
+        sess = session_of(conn, hook_thread_id(payload))
         if not sess:
             return
         if sess["role"] == "front":
@@ -989,11 +1011,11 @@ def is_plain_agent_desk(command: str) -> bool:
     return bool(tokens) and tokens[0] in ("agent-desk", str(Path(__file__).resolve()))
 
 
-WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "decision-inbox put")
+WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "statev2.sqlite", "decision-inbox put")
 
 
 def hook_pre_tool(payload: dict) -> None:
-    thread_id = os.environ.get("T3CODE_THREAD_ID")
+    thread_id = hook_thread_id(payload)
     try:
         # 毎回のツール呼び出しで走るため、DB が詰まっていても hook の timeout（10秒）より先に返す
         with connect(timeout=2) as conn:

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -55,7 +56,8 @@ class AgentDeskTest(unittest.TestCase):
                     "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",
                     # 本番の判断ボードに届かないよう、使わないポートを既定にする。判断のテストは start_board で差し替える
-                    "DECISION_INBOX_URL": "http://127.0.0.1:9"}
+                    "DECISION_INBOX_URL": "http://127.0.0.1:9",
+                    "AGENT_DESK_T3_STATE_DB": str(self.tmp / "statev2.sqlite")}
         self.board = None
 
     def tearDown(self):
@@ -418,7 +420,8 @@ class AgentDeskTest(unittest.TestCase):
         self.assertNotIn("なりすまし", self.log.read_text())
         deny = lambda out: out and out["permissionDecision"] == "deny"
         for cmd in ("T3CODE_THREAD_ID=t-1 agent-desk tell エンジニア1 x", "export AGENT_DESK_DB=/tmp/x",
-                    "sqlite3 ~/.local/state/agent-desk/desk.sqlite3 'select 1'", "t3  thread  send t-1 hi"):
+                    "sqlite3 ~/.local/state/agent-desk/desk.sqlite3 'select 1'",
+                    "sqlite3 ~/.t3/userdata/statev2.sqlite 'select 1'", "t3  thread  send t-1 hi"):
             self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": cmd}})), cmd)
 
     def test_one_command_can_call_agent_desk_twice(self):
@@ -427,6 +430,40 @@ class AgentDeskTest(unittest.TestCase):
         self.hook("t-1", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": cmd}})
         self.run_cli("t-1", "close", "エンジニア1", via_hook=False)
         self.run_cli("t-1", "archived", "エンジニア1", via_hook=False)
+
+    def codex_hook(self, native_id, event, payload):
+        env = {k: v for k, v in self.env.items() if k != "T3CODE_THREAD_ID"}
+        p = subprocess.run([sys.executable, str(BIN), "hook", event], text=True, capture_output=True, env=env,
+                           input=json.dumps({**payload, "session_id": native_id}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
+
+    def map_codex_threads(self, mapping):
+        conn = sqlite3.connect(self.env["AGENT_DESK_T3_STATE_DB"])
+        conn.execute("CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY,"
+                     " thread_id TEXT, provider TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)")
+        conn.executemany("INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,?,?,?,?)",
+                         [(f"pt-{native}", thread, "codex", "2026-12-10T00:00:00Z",
+                           json.dumps({"nativeThreadRef": {"driver": "codex", "nativeId": native}}))
+                          for native, thread in mapping.items()])
+        conn.commit()
+        conn.close()
+
+    def test_codex_hooks_find_the_thread_from_session_id(self):
+        self.map_codex_threads({"codex-front": "front", "codex-orch": "t-1"})
+        out = self.codex_hook("codex-front", "user-prompt", {"prompt": "agent-desk front", "cwd": "/tmp"})
+        self.assertIn("front として登録", out["additionalContext"])
+        self.assertEqual(self.codex_hook("codex-front", "pre-tool", {"tool_name": "Edit"})["permissionDecision"],
+                         "deny")
+        self.codex_hook("codex-front", "pre-tool", {"tool_name": "Bash",
+                                                     "tool_input": {"command": "agent-desk ask 一覧を作って"}})
+        self.run_cli("front", "ask", "一覧を作って", via_hook=False)
+        self.run_cli("t-1", "spawn", "エンジニア1", "一覧を作る")
+        self.assertIn("役割: orchestrator", self.codex_hook("codex-orch", "session-start", {})["additionalContext"])
+        self.codex_hook("codex-orch", "pre-tool", {"tool_name": "Bash", "tool_input": {
+            "command": "agent-desk close エンジニア1 --reason '終わった'"}})
+        self.run_cli("t-1", "close", "エンジニア1", "--reason", "終わった", via_hook=False)
+        self.assertIsNone(self.codex_hook("codex-other", "pre-tool", {"tool_name": "Edit"}))
 
     def test_db_failure_blocks_desk_threads_only(self):
         self.open_desk()
