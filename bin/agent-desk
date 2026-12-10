@@ -1018,22 +1018,30 @@ WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "st
 
 def hook_pre_tool(payload: dict) -> None:
     thread_id = hook_thread_id(payload)
+    session_id = payload.get("session_id")
+    codex_key = (f"codex-{session_id}" if not os.environ.get("T3CODE_THREAD_ID")
+                 and isinstance(session_id, str) and session_id else None)
+    member_keys = [k for k in (thread_id, codex_key) if k]
     try:
         # 毎回のツール呼び出しで走るため、DB が詰まっていても hook の timeout（10秒）より先に返す
         with connect(timeout=2) as conn:
             sess = session_of(conn, thread_id)
             if not sess:
-                if is_member_file(thread_id):
+                if any(is_member_file(k) for k in member_keys):
                     deny("このスレッドは agent-desk の一員だが、DB に登録が無い（DB が消えたか差し替えられた）。"
                          "ツールを止めた。利用者に伝えて待つ。")
                 return
-            if not is_member_file(thread_id):
-                mark_member(thread_id)
+            for key in member_keys:
+                if not is_member_file(key):
+                    mark_member(key)
             tool = canonical_tool_name(payload.get("tool_name", ""))
             command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
             if not isinstance(command, str):
                 command = ""
             subs = agent_desk_subcommands(command)
+            if "hook" in subs:
+                deny("`agent-desk hook` は T3 と Codex・Claude Code が呼ぶもので、Bash からは呼ばない。")
+                return
             if subs:
                 now = time.time()
                 conn.execute("DELETE FROM bash_calls WHERE at<?", (now - CALL_TTL_SECONDS,))
@@ -1041,7 +1049,7 @@ def hook_pre_tool(payload: dict) -> None:
                 conn.executemany("INSERT INTO bash_calls(thread_id,command,at) VALUES(?,?,?)",
                                  [(thread_id, sub, now) for sub in subs])
     except Exception as e:  # noqa: BLE001 — DB の障害でも desk のスレッドだけは止める
-        if is_member_file(thread_id):
+        if any(is_member_file(k) for k in member_keys):
             deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
                  "利用者に伝えて待つ。")
         return

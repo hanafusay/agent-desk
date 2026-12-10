@@ -465,6 +465,22 @@ class AgentDeskTest(unittest.TestCase):
         self.run_cli("t-1", "close", "エンジニア1", "--reason", "終わった", via_hook=False)
         self.assertIsNone(self.codex_hook("codex-other", "pre-tool", {"tool_name": "Edit"}))
 
+    def test_desk_threads_cannot_run_hooks_from_bash(self):
+        self.open_desk()
+        for thread in ("front", "t-1", "t-2"):
+            out = self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {
+                "command": "echo {} | agent-desk hook pre-tool"}})
+            self.assertEqual(out["permissionDecision"], "deny", thread)
+
+    def test_codex_desk_thread_is_blocked_when_t3_state_is_unreadable(self):
+        self.map_codex_threads({"codex-front": "front"})
+        self.codex_hook("codex-front", "user-prompt", {"prompt": "agent-desk front", "cwd": "/tmp"})
+        self.codex_hook("codex-front", "pre-tool", {"tool_name": "Read"})
+        Path(self.env["AGENT_DESK_T3_STATE_DB"]).unlink()
+        self.assertEqual(self.codex_hook("codex-front", "pre-tool", {"tool_name": "Read"})["permissionDecision"],
+                         "deny")
+        self.assertIsNone(self.codex_hook("codex-other", "pre-tool", {"tool_name": "Edit"}))
+
     def test_db_failure_blocks_desk_threads_only(self):
         self.open_desk()
         db = Path(self.env["AGENT_DESK_DB"])
