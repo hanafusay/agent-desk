@@ -14,6 +14,8 @@ from typing import Any, Iterator
 
 VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn")
 ACTIVE_STATES = ("open", "decided", "failed")
+# 返答済みタブ（返送済み・取り下げ）の並び。回答した時刻だけを見る
+ANSWERED_STATES = frozenset({"delivered", "withdrawn"})
 VALID_PRIORITIES = ("high", "normal")
 VALID_REPLY_KINDS = ("t3", "tmux", "file")
 VALID_OWNERS = ("human", "agent", "external")
@@ -65,6 +67,11 @@ def local_now() -> dt.datetime:
 
 def now_iso() -> str:
     return local_now().isoformat(timespec="milliseconds")
+
+
+def answered_at(card: dict[str, Any]) -> str:
+    """返答済みタブの並び時刻。回答があればその時刻、取り下げは閉じた時刻。"""
+    return card.get("decided_at") or card.get("updated_at") or ""
 
 
 def parse_iso(value: str) -> dt.datetime:
@@ -741,16 +748,24 @@ class CardStore:
             return self._row_to_dict(row)
 
     def list_cards(self, states: list[str] | None = None) -> list[dict[str, Any]]:
+        answered_only = False
         with self._lock, self._connect() as conn:
             if states:
                 filtered = [s for s in states if s in VALID_STATES]
                 if not filtered:
                     return []
+                answered_only = set(filtered) <= ANSWERED_STATES
                 placeholders = ",".join("?" for _ in filtered)
                 rows = conn.execute(f"SELECT * FROM cards WHERE state IN ({placeholders})", filtered).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM cards").fetchall()
         cards = [self._row_to_dict(r) for r in rows]
+
+        if answered_only:
+            # 同時刻だけ key で固定する。担当・状態・優先度・期限は見ない
+            cards.sort(key=lambda c: c["key"])
+            cards.sort(key=answered_at, reverse=True)
+            return cards
 
         def sort_key(c: dict[str, Any]) -> tuple[int, int, int, str, str]:
             owner_rank = 0 if c["owner"] == DECISION_OWNER else 1

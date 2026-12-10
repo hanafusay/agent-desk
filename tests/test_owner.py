@@ -110,6 +110,29 @@ class OwnerTest(unittest.TestCase):
         self.store.upsert_card("decision", decision_card())
         self.assertEqual([c["key"] for c in self.store.list_cards(["open"])], ["decision", "work"])
 
+    def test_answered_tab_is_newest_answer_first(self) -> None:
+        """返答済みは回答時刻の新しい順だけ。優先度・期限・担当・状態では分けない。"""
+        self.store.upsert_card("old-high", decision_card(priority="high", deadline="2020-01-01"))
+        self.store.decide_card("old-high", "approve", grace_seconds=0)
+        self.store.mark_delivered("old-high")
+        time.sleep(0.02)
+        self.store.upsert_card("mid-work", work_card(priority="high", deadline="2020-01-02"))
+        self.store.withdraw_card("mid-work")
+        time.sleep(0.02)
+        self.store.upsert_card("new-normal", decision_card(priority="normal"))
+        self.store.decide_card("new-normal", "approve", grace_seconds=0)
+        time.sleep(0.02)
+        # 返送が後でも、並びは回答した時刻のまま
+        self.store.mark_delivered("new-normal")
+        self.store.mark_delivered("old-high")
+
+        answered = self.store.list_cards(["withdrawn", "delivered"])
+        self.assertEqual([c["key"] for c in answered], ["new-normal", "mid-work", "old-high"])
+        self.assertEqual(
+            [c["decided_at"] or c["updated_at"] for c in answered],
+            sorted((c["decided_at"] or c["updated_at"] for c in answered), reverse=True),
+        )
+
     def test_state_changes_move_last_activity(self) -> None:
         created, _ = self.store.upsert_card("work", work_card())
         time.sleep(0.01)
