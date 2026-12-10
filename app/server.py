@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import urllib.parse
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,12 @@ def _extract_goal_key(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def log(message: str) -> None:
+    """標準エラーに、タイムゾーン付きの時刻を先頭に付けて1行書く。"""
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    sys.stderr.write(f"{now} [decision-inbox] {message}\n")
+
+
 class DecisionInboxServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
@@ -110,7 +117,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if os.environ.get("DECISION_INBOX_QUIET") == "1":
             return
-        sys.stderr.write(f"[decision-inbox] {self.address_string()} - {format % args}\n")
+        log(f"{self.address_string()} - {format % args}")
 
     def _send_json(self, status: int, payload: Any) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -459,15 +466,15 @@ def main() -> int:
     server = create_server(host=host, port=port)
 
     def _handle_stop(signum: int, _frame: Any) -> None:
-        sys.stderr.write(f"[decision-inbox] received signal {signum}, shutting down...\n")
+        log(f"received signal {signum}, shutting down...")
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
-    sys.stderr.write(
-        f"[decision-inbox] listening on http://{host}:{port} db={server.store.db_path} mode={server.delivery.delivery_mode}"
-        f" issue_hook={server.delivery.issue_hook or 'none'} allowed_hosts={','.join(sorted(server.allowed_hosts))}\n"
+    log(
+        f"listening on http://{host}:{port} db={server.store.db_path} mode={server.delivery.delivery_mode}"
+        f" issue_hook={server.delivery.issue_hook or 'none'} allowed_hosts={','.join(sorted(server.allowed_hosts))}"
     )
     try:
         server.serve_forever()

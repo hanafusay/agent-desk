@@ -19,7 +19,12 @@
     graceSeconds: 5,
     issueLabel: "Issue",
     renderedDetailSig: null,
+    // 今のタブの一覧を一度でも読めたか。読めていないときは「空です」と表示しない
+    loaded: false,
+    lastLoadedAt: null,
   };
+
+  const { api, requireList } = window.DecisionInboxApi;
 
   const OTHER_OPTION_ID = "__other__";
 
@@ -46,6 +51,7 @@
     confirmCancelBtn: document.getElementById("confirm-cancel-btn"),
     confirmSubmitBtn: document.getElementById("confirm-submit-btn"),
     toast: document.getElementById("toast"),
+    loadError: document.getElementById("load-error"),
   };
 
   let toastTimer = null;
@@ -91,21 +97,6 @@
   function setMobileView(view) {
     els.app.dataset.view = view;
     els.mobileBackBtn.hidden = !(isMobile() && view === "detail");
-  }
-
-  async function api(method, path, body) {
-    const opts = { method, headers: {} };
-    if (body !== undefined) {
-      opts.headers["Content-Type"] = "application/json";
-      opts.body = JSON.stringify(body);
-    }
-    const res = await fetch(path, opts);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data.details ? data.details.join(" / ") : data.message || data.error || `HTTP ${res.status}`;
-      throw new Error(msg);
-    }
-    return data;
   }
 
   function formatDeadline(deadline) {
@@ -288,6 +279,7 @@
     work: ["進行中の作業はありません", "エージェントの作業と外部の返事待ちが、ここに並びます。"],
     closed: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
     closedGoal: ["閉じたゴールはまだありません", "完了・取りやめにしたゴールがここに並びます。"],
+    notLoaded: ["一覧をまだ読み込めていません", "サーバーから一覧を読めると、ここに並びます。"],
   };
 
   function renderList() {
@@ -301,7 +293,7 @@
       els.cardList.innerHTML = "";
       els.listEmpty.hidden = false;
       const lane = state.tab === "history" && state.lane === "goal" ? "closedGoal" : state.lane;
-      const [title, desc] = EMPTY_TEXT[lane];
+      const [title, desc] = state.loaded ? EMPTY_TEXT[lane] : EMPTY_TEXT.notLoaded;
       els.listEmpty.querySelector(".empty-title").textContent = title;
       els.listEmpty.querySelector(".empty-desc").textContent = desc;
       return;
@@ -971,16 +963,24 @@
 
   async function loadCards(options = {}) {
     const queryStates = state.tab === "active" ? ACTIVE_STATES : HISTORY_STATES;
+    const loadTab = state.tab;
     try {
+      // 閉じたカードが属するゴールの名前も出すため、ゴールは状態で絞らずに読む
       const [data, goalsData] = await Promise.all([
         api("GET", `/api/cards?state=${queryStates}`),
-        // ゴールを読めないとき（ゴールの API が無い古いサーバーなど）も、カードは表示する
-        // 閉じたカードが属するゴールの名前も出すため、状態で絞らずに読む
-        api("GET", "/api/goals").catch(() => ({ goals: [] })),
+        api("GET", "/api/goals"),
       ]);
+      // カードとゴールの両方を読めたときだけ一覧を差し替える。
+      // 片方でも読めないときは前の一覧を残し、0件と表示しない
+      const cards = requireList(data, "cards");
+      const goals = requireList(goalsData, "goals");
+      if (state.tab !== loadTab) return;
       const prevKeys = visibleCards().map((c) => c.key);
-      state.cards = data.cards || [];
-      state.goals = goalsData.goals || [];
+      state.cards = cards;
+      state.goals = goals;
+      state.loaded = true;
+      state.lastLoadedAt = new Date();
+      hideLoadError();
 
       if (options.advanceAfterKey) {
         state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
@@ -1016,8 +1016,25 @@
         }
       }
     } catch (err) {
-      showToast(`読み込みに失敗しました: ${err.message}`);
+      if (state.tab !== loadTab) return;
+      showLoadError(err);
     }
+  }
+
+  function formatClock(date) {
+    return date.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  // 次に読めるまで出し続ける。詳細ペインは作り直さない（入力中のメモを消さないため）
+  function showLoadError(err) {
+    const kept = state.lastLoadedAt ? `${formatClock(state.lastLoadedAt)} 時点の一覧を表示しています。` : "";
+    els.loadError.textContent = `一覧を読み込めませんでした（${formatClock(new Date())}）: ${err.message}。${kept}`;
+    els.loadError.hidden = false;
+  }
+
+  function hideLoadError() {
+    els.loadError.hidden = true;
+    els.loadError.textContent = "";
   }
 
   function selectCard(key) {
@@ -1072,7 +1089,13 @@
     els.tabHistory.setAttribute("aria-selected", tab === "history" ? "true" : "false");
     state.selectedKey = null;
     state.cards = [];
+    state.loaded = false;
+    state.lastLoadedAt = null;
+    hideLoadError();
     setMobileView("list");
+    // 読み込みに失敗したときに、前のタブの一覧を残さない
+    renderList();
+    renderDetail();
     return loadCards();
   }
 

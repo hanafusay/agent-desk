@@ -1009,6 +1009,20 @@ textarea {
   gap: 12px;
 }
 
+.load-error {
+  flex: none;
+  padding: 8px 20px;
+  background-color: var(--error-bg);
+  color: var(--error-text);
+  border-bottom: 1px solid var(--danger);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.load-error[hidden] {
+  display: none;
+}
+
 .toast {
   position: fixed;
   right: 20px;
