@@ -1036,6 +1036,12 @@ def hook_session_start(payload: dict, agy: bool = False) -> None:
                         agy=agy)
 
 
+def allow_tool(agy: bool) -> None:
+    """Antigravity の PreToolUse は decision が必須で、{} を返すとツールを拒否する。Claude・Codex は何も出さない。"""
+    if agy:
+        print(json.dumps({"decision": "allow"}))
+
+
 def deny(reason: str, agy: bool = False) -> None:
     if agy:
         print(json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False))
@@ -1094,8 +1100,8 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
                 if any(is_member_file(k) for k in member_keys):
                     deny("このスレッドは agent-desk の一員だが、DB に登録が無い（DB が消えたか差し替えられた）。"
                          "ツールを止めた。利用者に伝えて待つ。", agy=agy)
-                elif agy:
-                    print("{}")
+                else:
+                    allow_tool(agy)
                 return
             for key in member_keys:
                 if not is_member_file(key):
@@ -1122,8 +1128,8 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
         if any(is_member_file(k) for k in member_keys):
             deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
                  "利用者に伝えて待つ。", agy=agy)
-        elif agy:
-            print("{}")
+        else:
+            allow_tool(agy)
         return
     if sess["role"] == "front":
         if tool in FRONT_BLOCKED_TOOLS:
@@ -1141,8 +1147,7 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
             deny("worker は他のスレッドへ送らず、判断カードも作らず、agent-desk の記録や"
                  "スレッド ID を直接触らない。`agent-desk report <kind> \"<1行>\"` で記録する。", agy=agy)
             return
-    if agy:
-        print("{}")
+    allow_tool(agy)
 
 
 def cmd_hook(args) -> None:

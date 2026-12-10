@@ -43,6 +43,9 @@ fi
 """
 
 
+ALLOW = {"decision": "allow"}
+
+
 class AgentDeskTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -473,17 +476,17 @@ class AgentDeskTest(unittest.TestCase):
                                        {"toolCall": {"name": "edit_file", "args": {}}})["decision"], "deny")
         self.assertEqual(self.agy_hook("agy-front", "pre-tool",
                                        {"toolCall": {"name": "run_command",
-                                                     "args": {"CommandLine": "agent-desk ask 一覧を作って"}}}), {})
+                                                     "args": {"CommandLine": "agent-desk ask 一覧を作って"}}}), ALLOW)
         self.run_cli("front", "ask", "一覧を作って", via_hook=False)
         self.run_cli("t-1", "spawn", "エンジニア1", "一覧を作る")
         sess_out = self.agy_hook("agy-orch", "session-start", {})
         self.assertIn("役割: orchestrator", sess_out["injectSteps"][0]["systemMessage"]["systemMessage"])
         self.assertEqual(self.agy_hook("agy-orch", "pre-tool",
                                        {"toolCall": {"name": "run_command",
-                                                     "args": {"CommandLine": "agent-desk close エンジニア1 --reason '終わった'"}}}), {})
+                                                     "args": {"CommandLine": "agent-desk close エンジニア1 --reason '終わった'"}}}), ALLOW)
         self.run_cli("t-1", "close", "エンジニア1", "--reason", "終わった", via_hook=False)
         self.assertEqual(self.agy_hook("agy-other", "pre-tool",
-                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), ALLOW)
 
     def test_antigravity_role_guards(self):
         self.open_desk()
@@ -501,15 +504,15 @@ class AgentDeskTest(unittest.TestCase):
             self.assertEqual(self.agy_hook("agy-front", "pre-tool", {"toolCall": tc})["decision"], "deny", tc)
         self.assertEqual(self.agy_hook("agy-front", "pre-tool",
                                        {"toolCall": {"name": "run_command",
-                                                     "args": {"CommandLine": "agent-desk status"}}}), {})
+                                                     "args": {"CommandLine": "agent-desk status"}}}), ALLOW)
         for name in ("t3_thread_send", "t3_thread_launch", "create_threads"):
             tc = {"name": "call_mcp_tool", "args": {"ServerName": "t3-code", "ToolName": "tool_call",
                                                     "Arguments": {"name": name, "arguments": {}}}}
             self.assertEqual(self.agy_hook("agy-worker", "pre-tool", {"toolCall": tc})["decision"], "deny", name)
         self.assertEqual(self.agy_hook("agy-worker", "pre-tool",
-                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), ALLOW)
         self.assertEqual(self.agy_hook("agy-orch", "pre-tool",
-                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), ALLOW)
 
     def test_antigravity_desk_thread_is_blocked_when_t3_state_is_unreadable(self):
         self.map_codex_threads({"agy-front": "front"}, provider="antigravity")
@@ -519,7 +522,18 @@ class AgentDeskTest(unittest.TestCase):
         self.assertEqual(self.agy_hook("agy-front", "pre-tool",
                                        {"toolCall": {"name": "read_file", "args": {}}})["decision"], "deny")
         self.assertEqual(self.agy_hook("agy-other", "pre-tool",
-                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), ALLOW)
+
+    def test_antigravity_pre_tool_always_returns_a_decision(self):
+        # Antigravity は decision の無い出力（{} や空）をツールの拒否として扱うため、許可も明示する
+        self.open_desk()
+        self.map_codex_threads({"agy-front": "front", "agy-worker": "t-2"}, provider="antigravity")
+        status = {"toolCall": {"name": "run_command", "args": {"CommandLine": "agent-desk status"}}}
+        for native_id in ("agy-front", "agy-worker", "agy-other"):
+            self.assertEqual(self.agy_hook(native_id, "pre-tool", status), ALLOW, native_id)
+        # Claude Code の形式では、許可のときに何も出さない
+        self.assertIsNone(self.hook("t-2", "pre-tool", {"tool_name": "Bash",
+                                                         "tool_input": {"command": "agent-desk status"}}))
 
     def test_codex_hooks_find_the_thread_from_session_id(self):
         self.map_codex_threads({"codex-front": "front", "codex-orch": "t-1"})
