@@ -46,9 +46,12 @@ KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "
 NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
 WAKE_FRONT = {"blocked", "failed", "delivered", "needs_decision"}
 FRONT_BLOCKED_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "spawn_agent",
+                       "edit_file", "write_file", "replace_file_content", "multi_replace_file_content",
+                       "write_to_file", "invoke_subagent", "define_subagent", "run_workflow", "swarm",
                        "mcp__t3-code__t3_thread_send", "mcp__t3-code__t3_thread_launch",
-                       "mcp__t3-code__delegate_task"}
-WORKER_BLOCKED_TOOLS = {"mcp__t3-code__t3_thread_send", "mcp__t3-code__t3_thread_launch"}
+                       "mcp__t3-code__create_threads", "mcp__t3-code__delegate_task"}
+WORKER_BLOCKED_TOOLS = {"mcp__t3-code__t3_thread_send", "mcp__t3-code__t3_thread_launch",
+                        "mcp__t3-code__create_threads"}
 
 
 def canonical_tool_name(name: str) -> str:
@@ -891,25 +894,70 @@ def front_context(conn, sess, include_role: bool) -> str:
     return "\n".join(parts)
 
 
-def hook_output(event: str, context: str) -> None:
+def is_antigravity_payload(payload: dict) -> bool:
+    return ("conversationId" in payload or "toolCall" in payload
+            or payload.get("hookEventName") == "PreInvocation")
+
+
+def agy_prompt(text: str) -> str:
+    """Antigravity と T3 Code が発言の前後に足す囲みを外し、利用者の文面だけにする。"""
+    outer = re.match(r"\s*<USER_REQUEST>(.*)</USER_REQUEST>", text, re.S)
+    if outer:
+        text = outer.group(1)
+    text = re.sub(r"\A\s*<t3_code_instructions>.*?</t3_code_instructions>", "", text, flags=re.S)
+    inner = re.match(r"\s*<user_request>(.*)</user_request>\s*(?:<runtime_info>.*)?\Z", text, re.S)
+    if inner:
+        text = inner.group(1)
+    text = re.sub(r"\A\s*\[T3 Code:[^\]]*\]\s*", "", text)
+    return text.strip()
+
+
+def agy_tool_and_command(payload: dict) -> tuple[str, str]:
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    name = tool_call.get("name") or ""
+    args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+    if name == "run_command":
+        cmd = args.get("CommandLine", "")
+        return "Bash", cmd if isinstance(cmd, str) else ""
+    if name == "call_mcp_tool" and args.get("ServerName") == "t3-code":
+        mcp_tool = args.get("ToolName") or ""
+        inner_args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
+        if mcp_tool == "tool_call" and isinstance(inner_args.get("name"), str) and inner_args["name"]:
+            return "mcp__t3-code__" + inner_args["name"], ""
+        if isinstance(mcp_tool, str) and mcp_tool:
+            return "mcp__t3-code__" + mcp_tool, ""
+    return canonical_tool_name(name), ""
+
+
+def hook_output(event: str, context: str, agy: bool = False) -> None:
+    if agy:
+        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": context}}]}, ensure_ascii=False))
+        return
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}},
                      ensure_ascii=False))
 
 
 def hook_thread_id(payload: dict) -> str | None:
     """Claude Code は T3 がスレッドごとに起こすので、hook の環境変数に T3CODE_THREAD_ID がある。
-    Codex の app-server は全スレッドで共有され、T3CODE_THREAD_ID はシェルのコマンドにしか渡らない。
+    Codex の app-server や Antigravity の共有プロセスで環境変数が渡らないときは、
+    T3 の statev2.sqlite からネイティブ ID で T3 のスレッド ID を引き直す。
     """
     thread_id = os.environ.get("T3CODE_THREAD_ID")
-    native_id = payload.get("session_id")
-    if thread_id or not isinstance(native_id, str) or not native_id:
+    if thread_id:
         return thread_id
+    provider, native_id = None, None
+    if isinstance(payload.get("session_id"), str) and payload["session_id"]:
+        provider, native_id = "codex", payload["session_id"]
+    elif isinstance(payload.get("conversationId"), str) and payload["conversationId"]:
+        provider, native_id = "antigravity", payload["conversationId"]
+    if not provider or not native_id:
+        return None
     try:
         t3 = sqlite3.connect(f"{T3_STATE_DB.as_uri()}?mode=ro", uri=True, timeout=2)
         try:
             row = t3.execute("SELECT thread_id FROM orchestration_v2_projection_provider_threads "
-                             "WHERE provider='codex' AND json_extract(payload_json,'$.nativeThreadRef.nativeId')=? "
-                             "ORDER BY updated_at DESC LIMIT 1", (native_id,)).fetchone()
+                             "WHERE provider=? AND json_extract(payload_json,'$.nativeThreadRef.nativeId')=? "
+                             "ORDER BY updated_at DESC LIMIT 1", (provider, native_id)).fetchone()
         finally:
             t3.close()
     except sqlite3.Error:
@@ -917,11 +965,16 @@ def hook_thread_id(payload: dict) -> str | None:
     return row[0] if row else None
 
 
-def hook_user_prompt(payload: dict) -> None:
+def hook_user_prompt(payload: dict, agy: bool = False) -> None:
+    if agy and isinstance(payload.get("invocationNum"), int) and payload["invocationNum"] > 0:
+        print("{}")
+        return
     thread_id = hook_thread_id(payload)
     if not thread_id:
+        if agy:
+            print("{}")
         return
-    prompt = (payload.get("prompt") or "").strip()
+    prompt = agy_prompt(payload.get("lastUserInput") or "") if agy else (payload.get("prompt") or "").strip()
     with connect() as conn:
         sess = session_of(conn, thread_id)
         if prompt == "agent-desk front" and not sess:
@@ -933,9 +986,11 @@ def hook_user_prompt(payload: dict) -> None:
             mark_member(thread_id)
             sess = session_of(conn, thread_id)
             hook_output("UserPromptSubmit", f"このスレッドを agent-desk の front として登録した（desk {desk_id}）。"
-                        "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"))
+                        "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"), agy=agy)
             return
         if not sess:
+            if agy:
+                print("{}")
             return
         if sess["role"] == "front":
             if prompt != WAKE_TEXT:
@@ -948,19 +1003,21 @@ def hook_user_prompt(payload: dict) -> None:
             else:
                 ctx = ("急ぎ（blocked・failed・delivered・needs_decision）は返事の先頭で、それ以外は話題と関係なければ"
                        "返事の最後に1行だけ添える。\n") + ctx
-            hook_output("UserPromptSubmit", ctx)
+            hook_output("UserPromptSubmit", ctx, agy=agy)
         else:
             ctx = (f"[agent-desk desk {sess['desk_id']} / {actor_of(sess)}] "
                    "役割の指示は `agent-desk role`。報告は `agent-desk report` で書き、他のスレッドへ直接送らない。")
             if sess["role"] == "orchestrator":
                 ctx += "\n" + "\n".join([GOAL_GUIDE, *active_goal_lines()])
-            hook_output("UserPromptSubmit", ctx)
+            hook_output("UserPromptSubmit", ctx, agy=agy)
 
 
-def hook_session_start(payload: dict) -> None:
+def hook_session_start(payload: dict, agy: bool = False) -> None:
     with connect() as conn:
         sess = session_of(conn, hook_thread_id(payload))
         if not sess:
+            if agy:
+                print("{}")
             return
         if sess["role"] == "front":
             recent = conn.execute("SELECT * FROM events WHERE desk_id=? ORDER BY id DESC LIMIT 10",
@@ -973,12 +1030,16 @@ def hook_session_start(payload: dict) -> None:
             cards = present_cards(conn, sess["desk_id"], only_new=False)
             if cards:
                 lines += ["", PRESENT_GUIDE, *cards]
-            hook_output("SessionStart", "\n".join(lines))
+            hook_output("SessionStart", "\n".join(lines), agy=agy)
         else:
-            hook_output("SessionStart", f"desk: {sess['desk_id']} / 役割: {actor_of(sess)}\n" + role_text(sess["role"]))
+            hook_output("SessionStart", f"desk: {sess['desk_id']} / 役割: {actor_of(sess)}\n" + role_text(sess["role"]),
+                        agy=agy)
 
 
-def deny(reason: str) -> None:
+def deny(reason: str, agy: bool = False) -> None:
+    if agy:
+        print(json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False))
+        return
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                              "permissionDecisionReason": reason}}, ensure_ascii=False))
 
@@ -1016,12 +1077,15 @@ def is_plain_agent_desk(command: str) -> bool:
 WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "statev2.sqlite", "decision-inbox put")
 
 
-def hook_pre_tool(payload: dict) -> None:
+def hook_pre_tool(payload: dict, agy: bool = False) -> None:
     thread_id = hook_thread_id(payload)
     session_id = payload.get("session_id")
+    conv_id = payload.get("conversationId")
     codex_key = (f"codex-{session_id}" if not os.environ.get("T3CODE_THREAD_ID")
                  and isinstance(session_id, str) and session_id else None)
-    member_keys = [k for k in (thread_id, codex_key) if k]
+    agy_key = (f"agy-{conv_id}" if not os.environ.get("T3CODE_THREAD_ID")
+               and isinstance(conv_id, str) and conv_id else None)
+    member_keys = [k for k in (thread_id, codex_key, agy_key) if k]
     try:
         # 毎回のツール呼び出しで走るため、DB が詰まっていても hook の timeout（10秒）より先に返す
         with connect(timeout=2) as conn:
@@ -1029,18 +1093,24 @@ def hook_pre_tool(payload: dict) -> None:
             if not sess:
                 if any(is_member_file(k) for k in member_keys):
                     deny("このスレッドは agent-desk の一員だが、DB に登録が無い（DB が消えたか差し替えられた）。"
-                         "ツールを止めた。利用者に伝えて待つ。")
+                         "ツールを止めた。利用者に伝えて待つ。", agy=agy)
+                elif agy:
+                    print("{}")
                 return
             for key in member_keys:
                 if not is_member_file(key):
                     mark_member(key)
-            tool = canonical_tool_name(payload.get("tool_name", ""))
-            command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
-            if not isinstance(command, str):
-                command = ""
+            if agy:
+                tool, command = agy_tool_and_command(payload)
+            else:
+                tool = canonical_tool_name(payload.get("tool_name", ""))
+                command = (payload.get("tool_input") or {}).get("command", "") if tool == "Bash" else ""
+                if not isinstance(command, str):
+                    command = ""
             subs = agent_desk_subcommands(command)
             if "hook" in subs:
-                deny("`agent-desk hook` は T3 と Codex・Claude Code が呼ぶもので、Bash からは呼ばない。")
+                deny("`agent-desk hook` は T3 と Codex・Claude Code・Antigravity が呼ぶもので、Bash からは呼ばない。",
+                     agy=agy)
                 return
             if subs:
                 now = time.time()
@@ -1051,19 +1121,28 @@ def hook_pre_tool(payload: dict) -> None:
     except Exception as e:  # noqa: BLE001 — DB の障害でも desk のスレッドだけは止める
         if any(is_member_file(k) for k in member_keys):
             deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
-                 "利用者に伝えて待つ。")
+                 "利用者に伝えて待つ。", agy=agy)
+        elif agy:
+            print("{}")
         return
     if sess["role"] == "front":
         if tool in FRONT_BLOCKED_TOOLS:
-            deny("front は作業や他スレッドへの送信をしない。作業の依頼は `agent-desk ask` で orchestrator へ渡す。")
-        elif tool == "Bash" and not is_plain_agent_desk(command):
-            deny("front の Bash は `agent-desk` だけ。ファイルを読むなら Read を使う。作業は `agent-desk ask` で渡す。")
+            deny("front は作業や他スレッドへの送信をしない。作業の依頼は `agent-desk ask` で orchestrator へ渡す。",
+                 agy=agy)
+            return
+        if tool == "Bash" and not is_plain_agent_desk(command):
+            deny("front の Bash は `agent-desk` だけ。ファイルを読むなら Read を使う。作業は `agent-desk ask` で渡す。",
+                 agy=agy)
+            return
     elif sess["role"] == "worker":
         flat = " ".join(command.split())
         if (tool in WORKER_BLOCKED_TOOLS or re.search(r"\bt3\b.*\bthread\b.*\bsend\b", flat)
                 or any(w in flat for w in WORKER_FORBIDDEN_WORDS)):
             deny("worker は他のスレッドへ送らず、判断カードも作らず、agent-desk の記録や"
-                 "スレッド ID を直接触らない。`agent-desk report <kind> \"<1行>\"` で記録する。")
+                 "スレッド ID を直接触らない。`agent-desk report <kind> \"<1行>\"` で記録する。", agy=agy)
+            return
+    if agy:
+        print("{}")
 
 
 def cmd_hook(args) -> None:
@@ -1071,8 +1150,11 @@ def cmd_hook(args) -> None:
         payload = json.load(sys.stdin)
     except json.JSONDecodeError:
         payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    agy = args.format == "antigravity" or (args.format == "auto" and is_antigravity_payload(payload))
     {"user-prompt": hook_user_prompt, "session-start": hook_session_start,
-     "pre-tool": hook_pre_tool}[args.event](payload)
+     "pre-tool": hook_pre_tool}[args.event](payload, agy=agy)
 
 
 def main(argv=None) -> None:
@@ -1151,6 +1233,7 @@ def main(argv=None) -> None:
     g.set_defaults(fn=cmd_goal)
     h = sub.add_parser("hook")
     h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])
+    h.add_argument("--format", choices=["auto", "claude", "antigravity"], default="auto")
     h.set_defaults(fn=cmd_hook)
     args = p.parse_args(argv)
     args.fn(args)

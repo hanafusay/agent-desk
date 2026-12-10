@@ -438,16 +438,88 @@ class AgentDeskTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else None
 
-    def map_codex_threads(self, mapping):
+    def map_codex_threads(self, mapping, provider="codex"):
         conn = sqlite3.connect(self.env["AGENT_DESK_T3_STATE_DB"])
-        conn.execute("CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY,"
+        conn.execute("CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY,"
                      " thread_id TEXT, provider TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL)")
         conn.executemany("INSERT INTO orchestration_v2_projection_provider_threads VALUES(?,?,?,?,?)",
-                         [(f"pt-{native}", thread, "codex", "2026-12-10T00:00:00Z",
-                           json.dumps({"nativeThreadRef": {"driver": "codex", "nativeId": native}}))
+                         [(f"pt-{provider}-{native}", thread, provider, "2026-12-10T00:00:00Z",
+                           json.dumps({"nativeThreadRef": {"driver": provider, "nativeId": native}}))
                           for native, thread in mapping.items()])
         conn.commit()
         conn.close()
+
+    def agy_hook(self, native_id, event, payload, thread_id=None):
+        env = {k: v for k, v in self.env.items() if k != "T3CODE_THREAD_ID"}
+        if thread_id is not None:
+            env["T3CODE_THREAD_ID"] = thread_id
+        p = subprocess.run([sys.executable, str(BIN), "hook", event, "--format", "antigravity"],
+                           text=True, capture_output=True, env=env,
+                           input=json.dumps({**payload, "conversationId": native_id}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_antigravity_hooks_find_the_thread_from_conversation_id(self):
+        self.map_codex_threads({"agy-front": "front", "agy-orch": "t-1"}, provider="antigravity")
+        wrapped = ("<USER_REQUEST><t3_code_instructions>rules</t3_code_instructions>\n"
+                   "<user_request>\nagent-desk front\n</user_request><runtime_info>info</runtime_info></USER_REQUEST>")
+        out = self.agy_hook("agy-front", "user-prompt",
+                            {"lastUserInput": wrapped, "invocationNum": 0, "cwd": "/tmp"})
+        self.assertIn("front として登録", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+        # 同じターンの2回目以降のモデル呼び出しでは再注入しない
+        self.assertEqual(self.agy_hook("agy-front", "user-prompt",
+                                       {"lastUserInput": wrapped, "invocationNum": 1}), {})
+        self.assertEqual(self.agy_hook("agy-front", "pre-tool",
+                                       {"toolCall": {"name": "edit_file", "args": {}}})["decision"], "deny")
+        self.assertEqual(self.agy_hook("agy-front", "pre-tool",
+                                       {"toolCall": {"name": "run_command",
+                                                     "args": {"CommandLine": "agent-desk ask 一覧を作って"}}}), {})
+        self.run_cli("front", "ask", "一覧を作って", via_hook=False)
+        self.run_cli("t-1", "spawn", "エンジニア1", "一覧を作る")
+        sess_out = self.agy_hook("agy-orch", "session-start", {})
+        self.assertIn("役割: orchestrator", sess_out["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(self.agy_hook("agy-orch", "pre-tool",
+                                       {"toolCall": {"name": "run_command",
+                                                     "args": {"CommandLine": "agent-desk close エンジニア1 --reason '終わった'"}}}), {})
+        self.run_cli("t-1", "close", "エンジニア1", "--reason", "終わった", via_hook=False)
+        self.assertEqual(self.agy_hook("agy-other", "pre-tool",
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+
+    def test_antigravity_role_guards(self):
+        self.open_desk()
+        self.map_codex_threads({"agy-front": "front", "agy-orch": "t-1", "agy-worker": "t-2"}, provider="antigravity")
+        front_blocked = [
+            {"name": "edit_file", "args": {}},
+            {"name": "write_file", "args": {}},
+            {"name": "invoke_subagent", "args": {}},
+            {"name": "call_mcp_tool", "args": {"ServerName": "t3-code", "ToolName": "delegate_task", "Arguments": {}}},
+            {"name": "call_mcp_tool", "args": {"ServerName": "t3-code", "ToolName": "tool_call",
+                                               "Arguments": {"name": "t3_thread_send", "arguments": {}}}},
+            {"name": "run_command", "args": {"CommandLine": "ls"}},
+        ]
+        for tc in front_blocked:
+            self.assertEqual(self.agy_hook("agy-front", "pre-tool", {"toolCall": tc})["decision"], "deny", tc)
+        self.assertEqual(self.agy_hook("agy-front", "pre-tool",
+                                       {"toolCall": {"name": "run_command",
+                                                     "args": {"CommandLine": "agent-desk status"}}}), {})
+        for name in ("t3_thread_send", "t3_thread_launch", "create_threads"):
+            tc = {"name": "call_mcp_tool", "args": {"ServerName": "t3-code", "ToolName": "tool_call",
+                                                    "Arguments": {"name": name, "arguments": {}}}}
+            self.assertEqual(self.agy_hook("agy-worker", "pre-tool", {"toolCall": tc})["decision"], "deny", name)
+        self.assertEqual(self.agy_hook("agy-worker", "pre-tool",
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+        self.assertEqual(self.agy_hook("agy-orch", "pre-tool",
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
+
+    def test_antigravity_desk_thread_is_blocked_when_t3_state_is_unreadable(self):
+        self.map_codex_threads({"agy-front": "front"}, provider="antigravity")
+        self.agy_hook("agy-front", "user-prompt", {"lastUserInput": "agent-desk front", "invocationNum": 0, "cwd": "/tmp"})
+        self.agy_hook("agy-front", "pre-tool", {"toolCall": {"name": "read_file", "args": {}}})
+        Path(self.env["AGENT_DESK_T3_STATE_DB"]).unlink()
+        self.assertEqual(self.agy_hook("agy-front", "pre-tool",
+                                       {"toolCall": {"name": "read_file", "args": {}}})["decision"], "deny")
+        self.assertEqual(self.agy_hook("agy-other", "pre-tool",
+                                       {"toolCall": {"name": "edit_file", "args": {}}}), {})
 
     def test_codex_hooks_find_the_thread_from_session_id(self):
         self.map_codex_threads({"codex-front": "front", "codex-orch": "t-1"})

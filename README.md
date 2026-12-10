@@ -415,6 +415,21 @@ T3 Code の更新でこの記録の形が変わると、Codex のスレッドだ
 orchestrator と worker を新規作成するプロバイダーは `AGENT_DESK_T3_START_ARGS` の設定に従うため、front の切り替えだけでは変更されない。
 仕様の根拠は [Codex hooks](https://learn.chatgpt.com/docs/hooks) の「Tool coverage」「Review and trust hooks」を参照。
 
+### Antigravity（Gemini）で使う
+
+T3 Code の Antigravity（Gemini 4 Neon など）にも、3種類の Lifecycle Hooks（`SessionStart`・`PreInvocation`・`PreToolUse`）を登録する。
+リポジトリのルートから実行する。
+
+```sh
+python3 bin/install-antigravity-hooks
+```
+
+登録先は `~/.gemini/config/hooks.json` と、T3 Code が参照する `~/.t3/userdata/providers/antigravity/*/config/hooks.json`。
+既存の hooks は残し、`agent-desk` の設定だけを冪等に書き込む。
+`PreInvocation` はターン最初の呼び出し（`invocationNum == 0`）だけで文脈を注入し、`PreToolUse` は `run_command` の `CommandLine` を `bash_calls` に記録する。
+環境変数 `T3CODE_THREAD_ID` が hook へ渡らない場合も、`conversationId` を T3 Code の記録（`~/.t3/userdata/statev2.sqlite`）で T3 のスレッド ID に引き直す。
+`edit_file`・`write_file`・`invoke_subagent`・`call_mcp_tool`（`t3-code` の `t3_thread_send`・`delegate_task` など）にも役割ごとの制限を適用する。
+
 ### 外し方
 
 `~/.claude/settings.json` の hooks から、`agent-desk/bin/agent-desk hook` を含む3件を消す。
