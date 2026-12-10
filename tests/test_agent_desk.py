@@ -697,6 +697,11 @@ class AgentDeskTest(unittest.TestCase):
         for thread, target in (("t-2", "front-2"), ("front", "front-2")):  # orchestrator だけが使える
             self.assertNotEqual(self.run_cli(thread, "handover", target, check=False).returncode, 0)
         self.assertIn("登録されている", self.run_cli("t-1", "handover", "t-2", check=False).stderr)
+        dry = self.run_cli("t-1", "handover", "front-2", "--dry-run").stdout
+        self.assertIn("登録は変えていない", dry)
+        self.assertIn("未読の events 1 件、判断待ちのカード 1 件", dry)
+        self.assertIn("front: front", self.run_cli("t-1", "status").stdout)
+        self.assertTrue((members / "front").exists())
         out = self.run_cli("t-1", "handover", "front-2").stdout
         self.assertIn("front から front-2 へ引き継いだ", out)
 

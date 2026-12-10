@@ -763,6 +763,15 @@ def cmd_handover(args) -> None:
             json.loads(proc.stdout)["thread"]
         except (json.JSONDecodeError, KeyError, TypeError):
             raise SystemExit(f"T3 にスレッド {new} が見つからない: {(proc.stderr or proc.stdout).strip()[:200]}")
+        if args.dry_run:
+            front = session_of(conn, old)
+            unread = conn.execute("SELECT COUNT(*) FROM events WHERE desk_id=? AND id>? AND actor!='front'",
+                                  (desk["id"], front["seen_event_id"])).fetchone()[0]
+            print(f"確認だけで、登録は変えていない。実行すると desk {desk['id']} の front を {old} から {new} へ移す。\n"
+                  f"引き継ぐもの: 未読の events {unread} 件、判断待ちのカード {len(open_card_keys(conn, desk['id']))} 件、"
+                  f"未解決 {len(unresolved(conn, desk['id']))} 件。"
+                  + (f"\n旧 front は今動いている。返事を書き終えてから実行する。" if t3_busy(old) else ""))
+            return
         conn.execute("BEGIN IMMEDIATE")
         try:
             # last_human_at を空にし、新しい front の最初の発言で役割と直近の events・判断待ちのカードを渡し直す
@@ -1251,6 +1260,7 @@ def main(argv=None) -> None:
     ar.set_defaults(fn=cmd_archived)
     ho = sub.add_parser("handover", help="orchestrator: desk の front を別のスレッドへ引き継ぐ")
     ho.add_argument("thread", help="新しい front にする T3 のスレッド ID")
+    ho.add_argument("--dry-run", action="store_true", help="確かめるだけで登録を変えない")
     ho.set_defaults(fn=cmd_handover)
     an = sub.add_parser("answered", help="orchestrator: front の依頼を答え済みにする")
     an.add_argument("ids", nargs="+", type=int)

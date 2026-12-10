@@ -390,7 +390,8 @@ desk に関係ないスレッドは、DB の障害でも止めない。
 ### front を別のスレッドへ引き継ぐ
 
 1. T3 Code で新しいスレッドを作る（まだ `agent-desk front` は送らない）。
-2. orchestrator が `agent-desk handover <新しいスレッド ID>` を実行する。
+2. orchestrator が `agent-desk handover <新しいスレッド ID> --dry-run` で、登録を変えずに引き継ぐ件数と旧 front が動いていないかを確かめる。
+3. 旧 front が返事を書き終えてから、orchestrator が `agent-desk handover <新しいスレッド ID>` を実行する。
 
 desk・orchestrator・worker・events・判断カード・ゴールは変えず、front の登録だけを新しいスレッドへ移す。
 旧 front が読んでいない events は、新しい front の未読として残る。
