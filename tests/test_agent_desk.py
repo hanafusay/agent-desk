@@ -496,6 +496,19 @@ class AgentDeskTest(unittest.TestCase):
                                                            "tool_input": {"command": "t3 thread send t-1 hi"}})))
         self.assertIsNone(self.hook("t-1", "pre-tool", {"tool_name": "Edit"}))
 
+    def test_codex_role_guards(self):
+        self.open_desk()
+        for tool in ("apply_patch", "spawn_agent", "mcp__t3_code__delegate_task",
+                     "mcp__t3_code_direct__delegate_task", "mcp__t3_code__t3_thread_send"):
+            self.assertEqual(self.hook("front", "pre-tool", {"tool_name": tool})["permissionDecision"], "deny")
+        for tool in ("mcp__t3_code__t3_thread_send", "mcp__t3_code__t3_thread_launch"):
+            self.assertEqual(self.hook("t-2", "pre-tool", {"tool_name": tool})["permissionDecision"], "deny")
+        self.assertIsNone(self.hook("t-2", "pre-tool", {"tool_name": "apply_patch"}))
+        # Codex の exec_command は hook に Bash / command 形式で届く。
+        self.hook("front", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": "agent-desk status"}})
+        self.run_cli("front", "status", via_hook=False)
+        self.assertNotEqual(self.run_cli("front", "status", via_hook=False, check=False).returncode, 0)
+
     def test_goal_stays_in_front_and_orchestrator_context_until_completed(self):
         self.start_board()
         self.open_desk()

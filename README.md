@@ -387,6 +387,30 @@ desk に関係ないスレッドは、DB の障害でも止めない。
 1. T3 Code で新しいスレッドを作り、`agent-desk front` とだけ送る。
 2. そのスレッドに、普段 orchestrator に頼む作業を頼む。
 
+### Codex で使う
+
+T3 Code の Codex にも、ユーザー単位で3種類の hooks を登録する。
+リポジトリのルートから実行する。
+
+```sh
+python3 bin/install-codex-hooks
+```
+
+登録先は `$CODEX_HOME/hooks.json`（未設定なら `~/.codex/hooks.json`）。
+既存の hooks は残し、同じコマンドは重ねて登録しない。
+Codex の `/hooks` で agent-desk の SessionStart・UserPromptSubmit・PreToolUse を確認して trust し、セッションを再開する。
+信頼の記録はインストーラーでは書き換えない。
+未承認の hooks は Codex が実行しないため、CLI は呼び出し記録が無いとして拒否する。
+
+Codex の `exec_command` は hooks に `Bash` と `tool_input.command` として届くため、Claude Code と同じ呼び出し元確認を使う。
+`apply_patch` と Codex 形式の T3 MCP 名にも役割ごとの制限を適用する。
+`T3CODE_THREAD_ID` は T3 Code が渡す値を使い、Codex の `session_id` で置き換えない。
+既存スレッドのプロバイダーを切り替えた場合も、同じ desk の役割と履歴を引き継ぐ。
+
+動作確認は `agent-desk status` で行う。
+orchestrator と worker を新規作成するプロバイダーは `AGENT_DESK_T3_START_ARGS` の設定に従うため、front の切り替えだけでは変更されない。
+仕様の根拠は [Codex hooks](https://learn.chatgpt.com/docs/hooks) の「Tool coverage」「Review and trust hooks」を参照。
+
 ### 外し方
 
 `~/.claude/settings.json` の hooks から、`agent-desk/bin/agent-desk hook` を含む3件を消す。

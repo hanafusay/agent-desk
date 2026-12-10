@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Codex のユーザー設定へ desk の hooks だけを追加する。信頼設定は Codex で行う。"""
+import json
+import os
+from pathlib import Path
+import shlex
+import tempfile
+
+
+def install(path: Path) -> bool:
+    data = json.loads(path.read_text()) if path.exists() else {}
+    hooks = data.setdefault("hooks", {})
+    executable = shlex.quote(str(Path(__file__).resolve().with_name("agent-desk")))
+    changed = False
+    for event, command in (("SessionStart", "session-start"),
+                           ("UserPromptSubmit", "user-prompt"),
+                           ("PreToolUse", "pre-tool")):
+        groups = hooks.setdefault(event, [])
+        entry = {"type": "command", "command": f"{executable} hook {command}", "timeout": 10}
+        if not any(entry["command"] == hook.get("command") for group in groups
+                   for hook in group.get("hooks", [])):
+            groups.append({"hooks": [entry]})
+            changed = True
+    if changed:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # 途中の JSON を Codex に読ませない。
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+            json.dump(data, out, ensure_ascii=False, indent=2)
+            out.write("\n")
+            temporary = Path(out.name)
+        try:
+            temporary.chmod(path.stat().st_mode & 0o777 if path.exists() else 0o600)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return changed
+
+
+if __name__ == "__main__":
+    destination = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "hooks.json"
+    changed = install(destination)
+    print(f"{destination}: " + ("3種類の hook を登録しました。" if changed else "登録済みです。"))
+    print("Codex の /hooks で agent-desk の3件を確認して trust し、セッションを再開してください。")
