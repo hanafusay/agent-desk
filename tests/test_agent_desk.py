@@ -28,7 +28,9 @@ from app.store import CardStore, compute_outbound_hash  # noqa: E402
 FAKE_T3 = """#!/bin/sh
 log="$FAKE_T3_LOG"
 if [ "$2" = "show" ]; then
-  if [ -n "$FAKE_T3_BUSY" ]; then echo '{"thread": {"activeRunId": "r1"}}'; else echo '{"thread": {"activeRunId": null}}'; fi
+  if [ -n "$FAKE_T3_SHOW_JSON" ]; then echo "$FAKE_T3_SHOW_JSON"
+  elif [ -n "$FAKE_T3_BUSY" ]; then echo '{"thread": {"activeRunId": "r1"}}'
+  else echo '{"thread": {"activeRunId": null}}'; fi
   exit 0
 fi
 body=$(cat)
@@ -379,10 +381,63 @@ class AgentDeskTest(unittest.TestCase):
         del self.env["FAKE_T3_BUSY"]
         self.run_cli("x", "tick")
         self.run_cli("x", "tick")
-        self.assertEqual(len([s for s in self.cleanup_sends() if "エンジニア1: event" in s]), 1)
+        asks = [s for s in self.cleanup_sends() if "エンジニア1: event" in s]
+        self.assertEqual(len(asks), 1)
+        self.assertIn("(t-2)", asks[0])
         self.run_cli("t-1", "tell", "エンジニア1", "続きもやって")  # 自動では閉じない
         self.run_cli("t-1", "archived", "エンジニア1")
         self.assertIn("閉じた worker 1 件", self.run_cli("t-1", "status").stdout)
+
+    def test_done_worker_cleanup_resends_after_interval_including_migrated_rows(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "done", "一覧を作成")
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "エンジニア1: event" in s]), 1)
+        # 再送間隔（既定6時間）の経過前は重ねて送らない
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "エンジニア1: event" in s]), 1)
+        # 再送間隔が過ぎたら知らせ直す（自動では閉じない）
+        self.env["AGENT_DESK_CLEANUP_RESEND_SECONDS"] = "0"
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "エンジニア1: event" in s]), 2)
+        # 移行前の既存行（stale_asked_event_id はあるが stale_asked_at が NULL）も経過後に知らせ直す
+        conn = sqlite3.connect(self.env["AGENT_DESK_DB"])
+        conn.execute("UPDATE sessions SET stale_asked_at=NULL WHERE thread_id='t-2'")
+        conn.commit()
+        conn.close()
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "エンジニア1: event" in s]), 3)
+
+    def test_silent_failed_or_stopped_worker_is_reported_by_cleanup(self):
+        self.open_desk()
+        # 0 events のまま T3 スレッドが failed で止まった worker を拾う
+        self.env["FAKE_T3_SHOW_JSON"] = json.dumps(
+            {"thread": {"activeRunId": None, "status": "failed", "updatedAt": "2026-12-08T00:00:00Z"}})
+        self.run_cli("x", "tick")
+        self.run_cli("x", "tick")
+        asks = [s for s in self.cleanup_sends() if "report なし（T3: failed） (t-2)" in s]
+        self.assertEqual(len(asks), 1)
+        # progress のまま completed で止まった worker も拾う（実行中は拾わない）
+        self.run_cli("t-2", "report", "progress", "調査中")
+        self.env["FAKE_T3_SHOW_JSON"] = json.dumps(
+            {"thread": {"activeRunId": "r2", "status": "running", "updatedAt": "2026-12-08T00:00:00Z"}})
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "progress のまま停止" in s]), 0)
+        self.env["FAKE_T3_SHOW_JSON"] = json.dumps(
+            {"thread": {"activeRunId": None, "status": "completed", "updatedAt": "2026-12-08T00:00:00Z"}})
+        self.run_cli("x", "tick")
+        prog_asks = [s for s in self.cleanup_sends() if "progress のまま停止（T3: completed）: 調査中 (t-2)" in s]
+        self.assertEqual(len(prog_asks), 1)
+
+    def test_blocked_worker_is_not_flagged_while_busy(self):
+        self.open_desk()
+        self.run_cli("t-2", "report", "blocked", "確認待ち")
+        self.env["FAKE_T3_BUSY"] = "1"
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "確認待ち" in s]), 0)
+        del self.env["FAKE_T3_BUSY"]
+        self.run_cli("x", "tick")
+        self.assertEqual(len([s for s in self.cleanup_sends() if "確認待ち" in s]), 1)
 
     def test_unanswered_request_is_reminded_once(self):
         self.open_desk()

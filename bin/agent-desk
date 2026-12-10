@@ -30,7 +30,7 @@ T3_START_ARGS = os.environ.get("AGENT_DESK_T3_START_ARGS", "--provider claudeAge
 CLEANUP_IDLE_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_IDLE_SECONDS", "1800"))
 STALE_BLOCKED_SECONDS = int(os.environ.get("AGENT_DESK_STALE_BLOCKED_SECONDS", "7200"))
 CLEANUP_INTERVAL_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_INTERVAL_SECONDS", "600"))
-CLEANUP_RESEND_SECONDS = 6 * 3600
+CLEANUP_RESEND_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_RESEND_SECONDS", str(6 * 3600)))
 INTAKE_SCRIPT = os.path.expanduser(os.environ.get("AGENT_DESK_INTAKE_SCRIPT", "").strip())
 INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
 # orchestrator を起こす最初の依頼の1行目に置くコマンド。利用者のオーケストレーターモードを始める Skill の呼び出し
@@ -86,7 +86,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   close_reason TEXT,
   archive_asked_at REAL,
   archived_at REAL,
-  stale_asked_event_id INTEGER NOT NULL DEFAULT 0
+  stale_asked_event_id INTEGER NOT NULL DEFAULT 0,
+  stale_asked_at REAL,
+  created_at REAL
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,7 +141,8 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
                                 "cleanup_at": "REAL NOT NULL DEFAULT 0", "sweep_at": "REAL NOT NULL DEFAULT 0"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL"})
     add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
-                                   "archived_at": "REAL", "stale_asked_event_id": "INTEGER NOT NULL DEFAULT 0"})
+                                   "archived_at": "REAL", "stale_asked_event_id": "INTEGER NOT NULL DEFAULT 0",
+                                   "stale_asked_at": "REAL", "created_at": "REAL"})
     return conn
 
 
@@ -241,15 +244,36 @@ def t3_start(project: str, title: str, text: str, provider: str | None = None, m
         return out.split()[-1]
 
 
-def t3_busy(thread_id: str) -> bool:
-    """スレッドが動いている（実行中・承認待ち・裏の処理あり）か。読めなければ動いている扱いにする。"""
+def t3_thread_info(thread_id: str) -> dict | None:
+    """T3 のスレッド情報を読む。読めなければ None。"""
     proc = subprocess.run([T3_BIN, "thread", "show", "--json", "--messages", "0", thread_id],
                           text=True, capture_output=True, timeout=30)
     try:
         t = json.loads(proc.stdout)["thread"]
     except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    return t if isinstance(t, dict) else None
+
+
+def t3_is_busy(info: dict | None) -> bool:
+    """読めたスレッド情報が動いている（実行中・承認待ち・裏の処理あり）か。読めなければ動いている扱いにする。"""
+    if not info:
         return True
-    return bool(t.get("activeRunId") or t.get("pendingRequestCount") or t.get("pendingBackgroundTasks"))
+    return bool(info.get("activeRunId") or info.get("pendingRequestCount") or info.get("pendingBackgroundTasks"))
+
+
+def t3_busy(thread_id: str) -> bool:
+    """スレッドが動いている（実行中・承認待ち・裏の処理あり）か。読めなければ動いている扱いにする。"""
+    return t3_is_busy(t3_thread_info(thread_id))
+
+
+def parse_iso_ts(value: str | None) -> float | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def role_text(role: str) -> str:
@@ -442,11 +466,28 @@ def wake_if_due(conn, desk_id: str) -> bool:
     return True
 
 
+SILENT_FAILED_STATUSES = {"failed", "interrupted", "cancelled"}
+SILENT_DONE_STATUSES = {"completed"}
+
+
+def stale_remind_due(w, event_id: int, last_at: float, now: float) -> bool:
+    """同じ event（または 0=report なし）について、前回通知から再送間隔が過ぎているか。"""
+    if event_id > 0 and w["stale_asked_event_id"] < event_id:
+        return True
+    asked_at = w["stale_asked_at"]
+    if asked_at is not None:
+        return asked_at + CLEANUP_RESEND_SECONDS <= now
+    # 移行前の既存行（stale_asked_event_id はあるが stale_asked_at が空）は、最後の event から再送間隔後に知らせ直す
+    if event_id > 0 and w["stale_asked_event_id"] >= event_id:
+        return last_at + CLEANUP_RESEND_SECONDS <= now
+    return True
+
+
 def cleanup_if_due(conn, desk_id: str, now: float) -> None:
     """片付けの候補と、答えていない依頼を orchestrator に1行ずつ知らせる。
 
     worker を閉じるかどうかは orchestrator が決める。done の後に別件の delivered が書かれることがあり、
-    機械では「その worker の仕事が終わった」と決められないため。同じ event について聞くのは1回だけ。
+    機械では「その worker の仕事が終わった」と決められないため。同じ候補は再送間隔（既定6時間）ごとに知らせ直す。
     """
     desk = desk_of(conn, desk_id)
     if not desk["orchestrator_thread"] or desk["cleanup_at"] + CLEANUP_INTERVAL_SECONDS > now:
@@ -458,12 +499,45 @@ def cleanup_if_due(conn, desk_id: str, now: float) -> None:
     for w in workers:
         last = conn.execute("SELECT * FROM events WHERE desk_id=? AND actor=? ORDER BY id DESC LIMIT 1",
                             (desk_id, actor_of(w))).fetchone()
-        if not last or w["stale_asked_event_id"] >= last["id"]:
-            continue
-        if last["kind"] == "done" and last["at"] + CLEANUP_IDLE_SECONDS <= now and not t3_busy(w["thread_id"]):
-            finished.append((w, last))
-        elif last["kind"] in ("blocked", "failed") and last["at"] + STALE_BLOCKED_SECONDS <= now:
-            stale.append((w, last))
+        if last and last["kind"] == "done":
+            if (last["at"] + CLEANUP_IDLE_SECONDS <= now
+                    and stale_remind_due(w, last["id"], last["at"], now)
+                    and not t3_busy(w["thread_id"])):
+                finished.append((w, last))
+        elif last and last["kind"] in ("blocked", "failed"):
+            if (last["at"] + STALE_BLOCKED_SECONDS <= now
+                    and stale_remind_due(w, last["id"], last["at"], now)
+                    and not t3_busy(w["thread_id"])):
+                stale.append((w, last["id"], f"event {last['id']} {last['kind']}: {last['summary']}"))
+        else:
+            # report を書かずに（または progress のまま）T3 スレッドが失敗・中断・完了で止まった worker
+            event_id = last["id"] if last else 0
+            base_at = last["at"] if last else w["created_at"]
+            if base_at is not None and base_at + CLEANUP_IDLE_SECONDS > now:
+                continue
+            if not stale_remind_due(w, event_id, base_at or 0.0, now):
+                continue
+            info = t3_thread_info(w["thread_id"])
+            if t3_is_busy(info):
+                continue
+            status = info.get("status")
+            if status in SILENT_FAILED_STATUSES:
+                threshold = CLEANUP_IDLE_SECONDS
+            elif status in SILENT_DONE_STATUSES:
+                threshold = STALE_BLOCKED_SECONDS
+            else:
+                continue
+            thread_at = parse_iso_ts(info.get("updatedAt")) or parse_iso_ts(info.get("createdAt"))
+            last_at = max(v for v in (base_at, thread_at) if v is not None) if (base_at or thread_at) else None
+            if last_at is None or last_at + threshold > now:
+                continue
+            if not stale_remind_due(w, event_id, last_at, now):
+                continue
+            if last:
+                detail = f"event {last['id']} progress のまま停止（T3: {status}）: {last['summary']}"
+            else:
+                detail = f"report なし（T3: {status}）"
+            stale.append((w, event_id, detail))
     to_archive = conn.execute(
         "SELECT * FROM sessions WHERE desk_id=? AND role='worker' AND closed_at IS NOT NULL AND archived_at IS NULL "
         "AND (archive_asked_at IS NULL OR archive_asked_at<?)", (desk_id, now - CLEANUP_RESEND_SECONDS)).fetchall()
@@ -476,10 +550,10 @@ def cleanup_if_due(conn, desk_id: str, now: float) -> None:
     archive_how = "t3_thread_organize（action archive）で片付けて `agent-desk archived <名前>...` を書く"
     if finished:
         lines.append(f"done のまま動きの無い worker。仕事が終わっていれば{archive_how}。続けるなら何もしない:")
-        lines += [f"- {w['name']}: event {e['id']} done: {e['summary']}" for w, e in finished]
+        lines += [f"- {w['name']}: event {e['id']} done: {e['summary']} ({w['thread_id']})" for w, e in finished]
     if stale:
         lines.append(f"止まったまま動きの無い worker。もう要らなければ{archive_how}。続けるなら何もしない:")
-        lines += [f"- {w['name']}: event {e['id']} {e['kind']}: {e['summary']}" for w, e in stale]
+        lines += [f"- {w['name']}: {detail} ({w['thread_id']})" for w, _, detail in stale]
     if to_archive:
         lines.append(f"閉じたがスレッドが残っている worker。{archive_how}:")
         lines += [f"- {w['name']}: {w['thread_id']}" for w in to_archive]
@@ -488,8 +562,12 @@ def cleanup_if_due(conn, desk_id: str, now: float) -> None:
                      "まだなら対応して report に `--answers <event>` を付ける:")
         lines += [f"- event {e['id']}: {e['summary'][:60]}" for e in unanswered]
     t3_send(desk["orchestrator_thread"], "\n".join(lines))
-    for w, e in finished + stale:
-        conn.execute("UPDATE sessions SET stale_asked_event_id=? WHERE thread_id=?", (e["id"], w["thread_id"]))
+    for w, e in finished:
+        conn.execute("UPDATE sessions SET stale_asked_event_id=?, stale_asked_at=? WHERE thread_id=?",
+                     (e["id"], now, w["thread_id"]))
+    for w, event_id, _ in stale:
+        conn.execute("UPDATE sessions SET stale_asked_event_id=MAX(stale_asked_event_id, ?), stale_asked_at=? "
+                     "WHERE thread_id=?", (event_id, now, w["thread_id"]))
     for w in to_archive:
         conn.execute("UPDATE sessions SET archive_asked_at=? WHERE thread_id=?", (now, w["thread_id"]))
     for e in unanswered:
@@ -680,8 +758,8 @@ def cmd_spawn(args) -> None:
             raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
         tid = t3_start(args.project or desk["project"], args.name, start_message("worker", desk["id"], text),
                        args.provider, args.model)
-        conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name) VALUES(?,?,'worker',?)",
-                     (tid, desk["id"], args.name))
+        conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at) VALUES(?,?,'worker',?,?)",
+                     (tid, desk["id"], args.name, time.time()))
         mark_member(tid)
         print(f"{args.name} を起こした: thread {tid}")
 
@@ -821,8 +899,8 @@ def cmd_report(args) -> None:
         if args.kind == "needs_decision":
             card = needs_decision_card(args.card, desk["orchestrator_thread"])
         if sess["closed_at"] and not sess["archived_at"]:
-            conn.execute("UPDATE sessions SET closed_at=NULL, close_reason=NULL, archive_asked_at=NULL "
-                         "WHERE thread_id=?", (sess["thread_id"],))
+            conn.execute("UPDATE sessions SET closed_at=NULL, close_reason=NULL, archive_asked_at=NULL, "
+                         "stale_asked_at=NULL WHERE thread_id=?", (sess["thread_id"],))
         eid = add_event(conn, desk["id"], actor, args.kind, args.summary,
                         body=args.body, link=args.link, card_key=args.card)
         if card:

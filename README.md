@@ -351,12 +351,13 @@ front が返事を書いている間は起こさない。jobd の `agent-desk:ti
 ### worker の片付け
 
 jobd の `agent-desk:tick` が10分ごとに、次のものを orchestrator へ `[agent-desk] cleanup` で知らせる。
-同じ event について知らせるのは1回だけ。
+同じ worker の片付け候補は6時間ごとに知らせ直す。
 
 - done を書いて30分動きが無く、スレッドが実行中でない worker
-- blocked・failed のまま2時間動きの無い worker
+- blocked・failed のまま2時間動きが無く、スレッドが実行中でない worker
+- report を書かずに（または progress のまま）T3 スレッドが失敗・中断（30分）・完了（2時間）で止まった worker
 - 閉じたが archive されていない worker（6時間ごとに知らせ直す）
-- 答えた記録（`--answers`・`answered`）の無い、30分以上前の front の依頼
+- 答えた記録（`--answers`・`answered`）の無い、30分以上前の front の依頼（1回だけ）
 
 worker を閉じるかは orchestrator が決める。
 done の後に別件の delivered が書かれることがあり、機械では仕事の終わりを決められないため。
@@ -472,6 +473,7 @@ python3 -m unittest tests/test_agent_desk.py
 | `DECISION_INBOX_PUBLIC_URL` | 未設定 | PC とスマホの両方から開ける判断ボードのアドレス（例 `https://my-mac.example.ts.net:18780`）。設定すると、会話に出す判断ボードのリンクをこのアドレスにする |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model` は、この中の同じ引数を差し替える |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
+| `AGENT_DESK_CLEANUP_RESEND_SECONDS` | `21600` | 同じ worker の片付け候補・未 archive を知らせ直す間隔（秒） |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |
 | `AGENT_DESK_INTAKE_SCRIPT` | 未設定 | `agent-desk intake` が呼ぶ受付スクリプトのパス。未設定のときは受付機能を使えない |
