@@ -164,6 +164,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
                                    "stale_asked_at": "REAL", "created_at": "REAL", "project": "TEXT",
                                    "cycle_at": "REAL", "cycle_failures": "INTEGER NOT NULL DEFAULT 0",
                                    "cycle_alert_event": "INTEGER"})
+    add_columns(conn, "projects", {"guide": "TEXT"})
     return conn
 
 
@@ -962,16 +963,17 @@ def alert_cycle(conn, w, reason: str) -> None:
         return
     desk = desk_of(conn, w["desk_id"])
     eid = add_event(conn, desk["id"], actor_of(w), "blocked", reason)
+    # worker 自身の報告と別の件にする。復旧したときに、worker が書いた blocked まで閉じないため
+    conn.execute("UPDATE events SET request_id=id WHERE id=?", (eid,))
+    conn.execute("UPDATE sessions SET cycle_alert_event=? WHERE thread_id=?", (eid, w["thread_id"]))
     line = f"[agent-desk] {actor_of(w)} blocked: {reason} (event {eid})"
     threads = [desk["orchestrator_thread"]]
     if w["project"]:
         threads.append(project_named(conn, desk["id"], w["project"])["thread_id"])
     if not [t for t in threads if run_step(desk["id"], t3_send, t, line)]:
         conn.execute("DELETE FROM events WHERE id=?", (eid,))
+        conn.execute("UPDATE sessions SET cycle_alert_event=NULL WHERE thread_id=?", (w["thread_id"],))
         raise SystemExit(f"巡回の知らせをどこにも送れなかった。次の回で送り直す: {reason}")
-    # worker 自身の報告と別の件にする。復旧したときに、worker が書いた blocked まで閉じないため
-    conn.execute("UPDATE events SET request_id=id WHERE id=?", (eid,))
-    conn.execute("UPDATE sessions SET cycle_alert_event=? WHERE thread_id=?", (eid, w["thread_id"]))
 
 
 def cmd_tick(args) -> None:
