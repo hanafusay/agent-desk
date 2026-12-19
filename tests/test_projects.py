@@ -389,8 +389,10 @@ class ProjectTest(DeskCase):
         self.run_cli("t-1", "report", "needs_decision", "選ぶ", "--card", "c1")
         self.spawn("調査1", "調べる")  # t-3
         for thread in ("proj", "t-2", "t-3"):
-            self.assertIn("decided は作った人が書く",
+            self.assertIn("作った人が書く",
                           self.run_cli(thread, "report", "decided", "社内だけ", "--card", "c1", check=False).stderr)
+        self.assertIn("作った人が書く",
+                      self.run_cli("t-3", "report", "needs_decision", "選ぶ", "--card", "c1", check=False).stderr)
         self.assertIn("card c1", self.front_text().split("未解決")[1])
         self.run_cli("t-1", "report", "decided", "社内だけ", "--card", "c1")
         self.assertNotIn("card c1", self.front_text().split("未解決")[1])
@@ -441,8 +443,23 @@ class ProjectTest(DeskCase):
         self.show(status="failed")
         for _ in range(2):
             self.cycle()
+        self.run_cli("t-2", "report", "progress", "続けた", "--answers", "2")
+        self.assertIn("途中で止まった", self.front_text().split("未解決")[1])
         self.run_cli("t-1", "answered", "2")
         self.assertNotIn("途中で止まった", self.front_text().split("未解決")[1])
+
+    def test_cycle_alert_is_sent_once_when_one_destination_is_unreachable(self):
+        for unreachable, reached in (("t-1", "proj"), ("proj", "t-1")):
+            with self.subTest(unreachable=unreachable):
+                self.setUp()
+                self.open_project("--adopt", "エンジニア1")
+                self.show(status="failed")
+                fake = Path(self.env["AGENT_DESK_T3"])
+                fake.write_text(fake.read_text().replace(
+                    "body=$(cat)", f'body=$(cat)\ncase " $* " in *" {unreachable} "*) exit 1;; esac'))
+                for _ in range(4):
+                    self.cycle()
+                self.assertEqual(len([s for s in self.sends_to(reached) if "途中で止まった" in s]), 1)
 
     def test_cycle_alert_is_not_repeated_when_only_the_front_is_unreachable(self):
         self.open_desk()

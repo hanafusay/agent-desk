@@ -963,13 +963,12 @@ def alert_cycle(conn, w, reason: str) -> None:
     desk = desk_of(conn, w["desk_id"])
     eid = add_event(conn, desk["id"], actor_of(w), "blocked", reason)
     line = f"[agent-desk] {actor_of(w)} blocked: {reason} (event {eid})"
-    try:
-        if w["project"]:
-            send_to_project(desk, project_named(conn, desk["id"], w["project"]), line)
-        t3_send(desk["orchestrator_thread"], line)
-    except BaseException:
+    threads = [desk["orchestrator_thread"]]
+    if w["project"]:
+        threads.append(project_named(conn, desk["id"], w["project"])["thread_id"])
+    if not [t for t in threads if run_step(desk["id"], t3_send, t, line)]:
         conn.execute("DELETE FROM events WHERE id=?", (eid,))
-        raise
+        raise SystemExit(f"巡回の知らせをどこにも送れなかった。次の回で送り直す: {reason}")
     # worker 自身の報告と別の件にする。復旧したときに、worker が書いた blocked まで閉じないため
     conn.execute("UPDATE events SET request_id=id WHERE id=?", (eid,))
     conn.execute("UPDATE sessions SET cycle_alert_event=? WHERE thread_id=?", (eid, w["thread_id"]))
@@ -1444,7 +1443,7 @@ def cmd_handover(args) -> None:
 
 def mark_answered(conn, desk_id: str, request_ids: list[int], answer_id: int) -> None:
     for rid in request_ids:
-        conn.execute("UPDATE events SET answered_by=? WHERE id=? AND desk_id=? AND (kind='request' OR request_id=id)",
+        conn.execute("UPDATE events SET answered_by=? WHERE id=? AND desk_id=? AND kind='request'",
                      (answer_id, rid, desk_id))
 
 
@@ -1454,6 +1453,8 @@ def cmd_answered(args) -> None:
         if sess["role"] != "orchestrator":
             raise SystemExit("answered は orchestrator だけが使う。")
         mark_answered(conn, sess["desk_id"], args.ids, 0)
+        conn.executemany("UPDATE events SET answered_by=0 WHERE id=? AND desk_id=? AND request_id=id",
+                         [(i, sess["desk_id"]) for i in args.ids])
         print(f"event {', '.join(map(str, args.ids))} を答え済みにした。")
 
 
@@ -1472,7 +1473,8 @@ def cmd_report(args) -> None:
         elif own and args.request_id is None and args.kind in PROJECT_REPORTS and (waiting := open_requests(conn, own)):
             raise SystemExit("どの依頼の報告かを --for <event> で書く。どれでもなければ --for 0:\n"
                              + "\n".join("- " + fmt(r) for r in waiting))
-        if args.kind == "decided" and args.card and sess["role"] == "worker":
+        if sess["role"] == "worker" and args.card and (
+                args.kind == "decided" or args.kind == "needs_decision" and args.card in open_card_keys(conn, desk["id"])):
             check_card_author(conn, desk["id"], args.card, actor)
         card = None
         if args.kind == "needs_decision":
@@ -1504,7 +1506,7 @@ def check_card_author(conn, desk_id: str, key: str, actor: str) -> None:
     author = conn.execute("SELECT actor FROM events WHERE desk_id=? AND kind='needs_decision' AND card_key=? "
                           "ORDER BY id DESC LIMIT 1", (desk_id, key)).fetchone()
     if author and author["actor"] != actor:
-        raise SystemExit(f"カード {key} は {author['actor']} が作った。decided は作った人が書く。")
+        raise SystemExit(f"カード {key} は {author['actor']} が作った。needs_decision と decided は作った人が書く。")
 
 
 def needs_decision_card(key: str | None, reply_threads: set[str | None], owner: str = "orchestrator") -> dict:
