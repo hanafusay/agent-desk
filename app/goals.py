@@ -22,7 +22,7 @@ from app.store import (ConflictError, NotFoundError, ValidationError, local_now,
 GOAL_STATUSES = ("active", "completed", "cancelled")
 # 判断ボードから orchestrator へ送る「閉じてほしい」の種類。ボードはゴールを直接閉じない
 CLOSE_OPTIONS = {"complete": "完了にする", "cancel": "やめる"}
-_DEADLINE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS goals (
@@ -52,6 +52,9 @@ ADDED_COLUMNS = (
     ("close_grace_until", "TEXT"),
     ("close_error", "TEXT"),
     ("number", "INTEGER"),
+    ("done_when", "TEXT"),
+    ("verify_at", "TEXT"),
+    ("next_check", "TEXT"),
 )
 
 
@@ -70,13 +73,27 @@ def _one_line(field: str, value: Any, errors: list[str], required: bool) -> str 
     return text
 
 
-def _deadline(value: Any, errors: list[str]) -> str | None:
+def _date(field: str, value: Any, errors: list[str]) -> str | None:
     if value in (None, ""):
         return None
-    if not isinstance(value, str) or not _DEADLINE.match(value):
-        errors.append("deadline は YYYY-MM-DD で指定してください")
+    if isinstance(value, str) and _ISO_DATE.match(value):
+        try:
+            dt.date.fromisoformat(value)
+            return value
+        except ValueError:
+            pass
+    errors.append(f"{field} は実在する日付を YYYY-MM-DD で指定してください")
+    return None
+
+
+def _optional_text(field: str, value: Any, errors: list[str]) -> str | None:
+    if value is None:
         return None
-    return value
+    if not isinstance(value, str):
+        errors.append(f"{field} は文字列で指定してください")
+        return None
+    errors.extend(long_line_errors(field, value))
+    return value.strip() or None
 
 
 class GoalStore:
@@ -111,6 +128,9 @@ class GoalStore:
             "description": row["description"],
             "status": row["status"],
             "deadline": row["deadline"],
+            "done_when": row["done_when"],
+            "verify_at": row["verify_at"],
+            "next_check": row["next_check"],
             "progress": json.loads(row["progress_json"]),
             "card_keys": json.loads(row["card_keys_json"]),
             "created_by": row["created_by"],
@@ -160,44 +180,37 @@ class GoalStore:
         return goals
 
     def upsert(self, key: str, payload: Any) -> tuple[dict[str, Any], bool]:
-        """タイトル・説明・期限・返送先を作るか書き換える。状態・進捗・紐付くカードはここでは変えない。
-
-        reply_to を省いたときは、登録済みの返送先を残す。
-        """
+        """タイトル・説明・期限・返送先を作るか書き換える。状態・進捗・紐付くカードはここでは変えない。"""
         if not isinstance(payload, dict):
             raise ValidationError(["リクエスト本文は JSON オブジェクトで指定してください"])
         errors: list[str] = []
         if not key.strip():
             errors.append("key は必須です")
         title = _one_line("title", payload.get("title"), errors, required=True)
-        description = payload.get("description") or ""
-        if not isinstance(description, str):
-            errors.append("description は文字列で指定してください")
-            description = ""
-        errors.extend(long_line_errors("description", description))
-        deadline = _deadline(payload.get("deadline"), errors)
+        fields: dict[str, Any] = {"title": title}
+        if "description" in payload:
+            fields["description"] = _optional_text("description", payload["description"], errors) or ""
+        if "deadline" in payload:
+            fields["deadline"] = _date("deadline", payload["deadline"], errors)
+        for name in ("done_when", "verify_at"):
+            if name in payload:
+                fields[name] = _optional_text(name, payload[name], errors)
         created_by = _one_line("created_by", payload.get("created_by"), errors, required=True)
-        reply_to = None
         if payload.get("reply_to") is not None:
-            reply_to = json.dumps(parse_reply_to(payload["reply_to"], errors), ensure_ascii=False)
+            fields["reply_to_json"] = json.dumps(parse_reply_to(payload["reply_to"], errors), ensure_ascii=False)
         if errors:
             raise ValidationError(errors)
         ts = now_iso()
         with self._lock, self._connect() as conn:
             exists = conn.execute("SELECT 1 FROM goals WHERE key = ?", (key,)).fetchone() is not None
+            fields["updated_at"] = ts
             if exists:
-                conn.execute(
-                    "UPDATE goals SET title = ?, description = ?, deadline = ?, "
-                    "reply_to_json = COALESCE(?, reply_to_json), updated_at = ? WHERE key = ?",
-                    (title, description.strip(), deadline, reply_to, ts, key),
-                )
+                sets = ", ".join(f"{name} = ?" for name in fields)
+                conn.execute(f"UPDATE goals SET {sets} WHERE key = ?", (*fields.values(), key))
             else:
-                number = allocate_item_number(conn)
-                conn.execute(
-                    "INSERT INTO goals(key, title, description, deadline, reply_to_json, created_by, "
-                    "created_at, updated_at, number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (key, title, description.strip(), deadline, reply_to, created_by, ts, ts, number),
-                )
+                fields |= {"key": key, "created_by": created_by, "created_at": ts, "number": allocate_item_number(conn)}
+                conn.execute(f"INSERT INTO goals({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})",
+                             tuple(fields.values()))
             return self._to_dict(self._row(conn, key)), not exists
 
     @staticmethod
@@ -219,6 +232,20 @@ class GoalStore:
             progress = self._append_progress(row, line, ts)
             conn.execute("UPDATE goals SET progress_json = ?, updated_at = ? WHERE key = ?",
                          (progress, ts, key))
+            return self._to_dict(self._row(conn, key))
+
+    def set_next_check(self, key: str, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict) or "next_check" not in payload:
+            raise ValidationError(["next_check は必須です（日付か null）"])
+        errors: list[str] = []
+        value = _date("next_check", payload["next_check"], errors)
+        if errors:
+            raise ValidationError(errors)
+        with self._lock, self._connect() as conn:
+            row = self._row(conn, key)
+            if row["status"] != "active":
+                raise ConflictError(f"ゴール {key} は {row['status']} のため、次に確かめる日を変えられません")
+            conn.execute("UPDATE goals SET next_check = ? WHERE key = ?", (value, key))
             return self._to_dict(self._row(conn, key))
 
     def link_card(self, key: str, card_key: Any, move: bool = False) -> dict[str, Any]:

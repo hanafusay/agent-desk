@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS desks (
   closed_at REAL,
   woken_event_id INTEGER NOT NULL DEFAULT 0,
   cleanup_at REAL NOT NULL DEFAULT 0,
-  sweep_at REAL NOT NULL DEFAULT 0
+  sweep_at REAL NOT NULL DEFAULT 0,
+  goal_full_month TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
   thread_id TEXT PRIMARY KEY,
@@ -156,7 +157,8 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     add_columns(conn, "desks", {"woken_event_id": "INTEGER NOT NULL DEFAULT 0",
-                                "cleanup_at": "REAL NOT NULL DEFAULT 0", "sweep_at": "REAL NOT NULL DEFAULT 0"})
+                                "cleanup_at": "REAL NOT NULL DEFAULT 0", "sweep_at": "REAL NOT NULL DEFAULT 0",
+                                "goal_full_month": "TEXT"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL", "request_to": "TEXT",
                                  "request_id": "INTEGER"})
     add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
@@ -188,6 +190,10 @@ def session_of(conn, thread_id: str | None):
 
 def desk_of(conn, desk_id: str):
     return conn.execute("SELECT * FROM desks WHERE id=?", (desk_id,)).fetchone()
+
+
+def current_desk(conn):
+    return conn.execute("SELECT * FROM desks WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 1").fetchone()
 
 
 def project_named(conn, desk_id: str, name: str):
@@ -469,6 +475,13 @@ def active_goal_lines() -> list[str]:
         return [f"- 読めない: {e}"]
 
 
+GOAL_TEXT_FIELDS = (("説明", "description"), ("達成条件", "done_when"), ("確かめる場所", "verify_at"))
+
+
+def goal_text_line(indent: str, label: str, text: str) -> str:
+    return f"{indent}{label}: " + text.replace("\n", f"\n{indent}    ")
+
+
 def goal_call(method: str, path: str, payload: dict | None = None) -> dict:
     status, res = board_request(method, path, payload)
     if status not in (200, 201):
@@ -487,17 +500,29 @@ def cmd_goal(args) -> None:
             raise SystemExit(f"判断ボードからゴールを読めない（HTTP {status}）: {res}")
         for g in res.get("goals", []):
             print(f"[{g['status']}] " + fmt_goal(g))
+            for label, field in GOAL_TEXT_FIELDS:
+                if g.get(field):
+                    print(goal_text_line("    ", label, g[field]))
+            if g.get("next_check"):
+                print(f"    次に確かめる日: {g['next_check']}")
             for c in g.get("cards", []):
                 print(f"    card {c['key']} ({c['state']}): {c['title']}")
         return
     if sess["role"] != "orchestrator":
         raise SystemExit("ゴールを書けるのは orchestrator だけ。front は依頼を ask で渡す。")
     if args.goal_cmd == "put":
-        description = sys.stdin.read() if args.description == "-" else (args.description or "")
+        description = sys.stdin.read() if args.description == "-" else args.description
         # 判断ボードの「完了にする」「やめる」をこのスレッドへ返すため、put のたびに返送先を書き直す
-        g = goal_call("PUT", goal_path(args.key), {"title": args.title, "description": description,
-                                                   "deadline": args.deadline, "created_by": f"orchestrator {desk_id}",
-                                                   "reply_to": {"kind": "t3", "thread_id": sess["thread_id"]}})
+        given = {"description": description, "deadline": args.deadline,
+                 "done_when": args.done_when, "verify_at": args.verify_at}
+        g = goal_call("PUT", goal_path(args.key), {
+            "title": args.title, "created_by": f"orchestrator {desk_id}",
+            "reply_to": {"kind": "t3", "thread_id": sess["thread_id"]},
+            **{field: value for field, value in given.items() if value is not None}})
+    elif args.goal_cmd == "next-check":
+        g = goal_call("POST", goal_path(args.key, "next-check"),
+                      {"next_check": None if args.date == "none" else args.date})
+        print(f"次に確かめる日: {g.get('next_check') or 'なし'}")
     elif args.goal_cmd == "progress":
         g = goal_call("POST", goal_path(args.key, "progress"), {"text": args.text})
     elif args.goal_cmd == "link":
@@ -670,7 +695,7 @@ def send_cleanup(conn, desk, project, now: float, finished, stale, to_settle, un
         lines.append(f"閉じたがスレッドが残っている worker。{settle_how}:")
         lines += [f"- {w['name']}: {w['thread_id']}" for w in to_settle]
     if unanswered:
-        lines.append("答えた記録の無い front の依頼。答え済みなら `agent-desk answered <event>...`、"
+        lines.append("答えた記録の無い依頼。答え済みなら `agent-desk answered <event>...`、"
                      "まだなら対応して report に `--answers <event>` を付ける:")
         lines += [f"- event {e['id']}: {e['summary'][:60]}" for e in unanswered]
     if project:
@@ -1138,7 +1163,7 @@ def cmd_intake(args) -> None:
     """
     require_intake_script()
     with connect() as conn:
-        desk = conn.execute("SELECT * FROM desks WHERE closed_at IS NULL ORDER BY created_at DESC LIMIT 1").fetchone()
+        desk = current_desk(conn)
     if not desk:
         return  # desk が無いあいだは拾わない。拾うと台帳で受付済みになり、渡し先が無くなる
     notices = [ev for ev in run_intake("poll", timeout=args.timeout)
@@ -1169,6 +1194,105 @@ def cmd_intake(args) -> None:
         if lines:
             to_orchestrator(conn, desk, "\n".join(lines), "受付（intake）からの依頼を受け持つ。\n" + "\n".join(lines))
     print(f"受付から {len(ids)} 件を desk {desk['id']} に渡した。")
+
+
+GOAL_STALE_DAYS = 3
+GOAL_REVIEW_ACTOR = "goal-review"
+CARD_JUDGED_STATES = {"delivered", "withdrawn"}
+
+
+def iso_day(value: str) -> date:
+    return date.fromisoformat(value[:10])
+
+
+def last_progress_or_created_day(g: dict) -> date:
+    progress = g.get("progress") or []
+    return iso_day(progress[-1]["at"] if progress else g["created_at"])
+
+
+def goal_review_reasons(g: dict, today: date) -> list[str]:
+    reasons = []
+    if g.get("deadline") and g["deadline"] < today.isoformat():
+        reasons.append("期限切れ")
+    moved = last_progress_or_created_day(g)
+    if (today - moved).days >= GOAL_STALE_DAYS:
+        reasons.append(f"{GOAL_STALE_DAYS}日以上動きが無い（最後の動き {moved.isoformat()}、{(today - moved).days}日前）")
+    cards = g.get("cards") or []
+    if cards and all(c["state"] in CARD_JUDGED_STATES for c in cards):
+        reasons.append("カードがすべて判断済み")
+    return reasons
+
+
+def select_goals_for_review(goals: list[dict], today: date, full: bool) -> tuple[list[tuple[dict, list[str]]], list[dict]]:
+    picked, deferred = [], []
+    for g in goals:
+        if g.get("next_check") and g["next_check"] > today.isoformat():
+            deferred.append(g)
+            continue
+        reasons = goal_review_reasons(g, today)
+        if reasons or full:
+            picked.append((g, reasons))
+    return picked, deferred
+
+
+def goal_review_entry(n: int, g: dict, reasons: list[str]) -> list[str]:
+    cards = g.get("cards") or []
+    open_cards = [f"{c['key']}（{c['state']}）" for c in cards if c["state"] not in CARD_JUDGED_STATES]
+    progress = g.get("progress") or []
+    latest = f"{progress[-1]['at'][:10]} {progress[-1]['text']}" if progress else "なし"
+    return [f"{n}. #{g['number']} {g['title']} [goal {g['key']}]",
+            "   当たった条件: " + ("／".join(reasons) or "なし（全件の回のため）"),
+            f"   期限: {g.get('deadline') or 'なし'}",
+            *(goal_text_line("   ", label, g.get(field) or "未記入") for label, field in GOAL_TEXT_FIELDS),
+            f"   カード: 開いている {', '.join(open_cards) or 'なし'} / 閉じた {len(cards) - len(open_cards)}枚",
+            f"   最新の進捗: {latest}"]
+
+
+def goal_review_body(picked, deferred: list[dict], today: date, full: bool) -> str:
+    lines = ["これは判断ボードの記載だけを並べた材料で、ゴールを達成したかは判定していない。",
+             f"今日: {today.isoformat()}（{'全件' if full else '週次'}の棚卸し、対象 {len(picked)}件）", ""]
+    for n, (g, reasons) in enumerate(picked, 1):
+        lines += goal_review_entry(n, g, reasons)
+    if deferred:
+        lines += ["", "次に確かめる日の前なので除いたゴール:"]
+        lines += [f"- #{g['number']} {g['title']}（次に確かめる日 {g['next_check']}）" for g in deferred]
+    return "\n".join(lines)
+
+
+def cmd_goal_review(args) -> None:
+    if os.environ.get("T3CODE_THREAD_ID"):
+        raise SystemExit("goal-review は定期実行だけが使う。スレッドからは `agent-desk goal list` で読む。")
+    with connect() as conn:
+        desk = current_desk(conn)
+    if not desk or not desk["orchestrator_thread"]:
+        print("最新の desk に orchestrator がいないので、棚卸しは送らない。")
+        return
+    status, res = board_request("GET", "/api/goals?status=active")
+    if status != 200:
+        raise SystemExit(f"判断ボードからゴールを読めない（HTTP {status}）: {res}")
+    today = date.today()
+    month = today.strftime("%Y-%m")
+    full = desk["goal_full_month"] != month
+    picked, deferred = select_goals_for_review(res.get("goals", []), today, full)
+    if not picked:
+        print("確かめるゴールは無い。")
+        return
+    label = "全件" if full else "週次"
+    with connect() as conn:
+        eid = add_event(conn, desk["id"], GOAL_REVIEW_ACTOR, "request", f"ゴールの棚卸し（{label}）{len(picked)}件",
+                        body=goal_review_body(picked, deferred, today, full))
+        line = (f"[agent-desk] goal review: ゴールの棚卸し（{label}）{len(picked)}件 (event {eid})。"
+                f"材料は `agent-desk show {eid}`、進め方は `agent-desk role` で読む。")
+        try:
+            t3_send(desk["orchestrator_thread"], line)
+        except subprocess.TimeoutExpired:
+            print(f"t3 の応答が時間内に無かった。event {eid} は残した。", file=sys.stderr)
+        except (SystemExit, OSError) as e:
+            conn.execute("DELETE FROM events WHERE id=?", (eid,))
+            raise SystemExit(f"goal review を orchestrator へ送れなかった。次の回で送り直す: {e}")
+        if full:
+            conn.execute("UPDATE desks SET goal_full_month=? WHERE id=?", (month, desk["id"]))
+    print(f"ゴール {len(picked)}件（{label}）を desk {desk['id']} の orchestrator へ渡した。")
 
 
 REPO_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~/])(~?/(?!/)[^\s'\"`<>()（）「」『』、。，,]+)")
@@ -1852,7 +1976,8 @@ def is_plain_agent_desk(command: str) -> bool:
     return bool(tokens) and tokens[0] in ("agent-desk", str(Path(__file__).resolve()))
 
 
-NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\\\"']*\s+[\\\"']*(?:hook|cycle)\b")
+INTERNAL_COMMANDS = {"hook", "cycle", "goal-review"}
+NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\\\"']*\s+[\\\"']*(?:hook|cycle|goal-review)\b")
 CARD_PUT_COMMAND = "decision-inbox put"
 WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "statev2.sqlite", CARD_PUT_COMMAND)
 
@@ -1890,8 +2015,8 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
                     command = ""
             subs = agent_desk_subcommands(command)
             nested = not is_plain_agent_desk(command) and NESTED_INTERNAL_CALL_RE.search(command)
-            if "hook" in subs or "cycle" in subs or nested:
-                deny("`agent-desk hook` と `agent-desk cycle` は T3・エージェントの hook・定期実行が呼ぶもので、Bash からは呼ばない。",
+            if INTERNAL_COMMANDS & set(subs) or nested:
+                deny("`agent-desk hook`・`cycle`・`goal-review` は T3・エージェントの hook・定期実行が呼ぶもので、Bash からは呼ばない。",
                      agy=agy)
                 return
             if subs:
@@ -2028,8 +2153,13 @@ def main(argv=None) -> None:
     gp = gs.add_parser("put", help="ゴールを作る、またはタイトル・説明・期限を書き換える")
     gp.add_argument("key")
     gp.add_argument("title", help="目的を1行で")
-    gp.add_argument("--description", help="依頼の要点と達成の条件。- なら標準入力")
-    gp.add_argument("--deadline", help="YYYY-MM-DD")
+    gp.add_argument("--description", help="依頼の要点。- なら標準入力。省くと今の値を残し、空文字で消す")
+    gp.add_argument("--deadline", help="YYYY-MM-DD。省くと今の値を残し、空文字で消す")
+    gp.add_argument("--done-when", help="達成条件。省くと今の値を残し、空文字で消す")
+    gp.add_argument("--verify-at", help="達成を確かめる場所。省くと今の値を残し、空文字で消す")
+    gn = gs.add_parser("next-check", help="次に確かめる日を決める。none で消す")
+    gn.add_argument("key")
+    gn.add_argument("date", help="YYYY-MM-DD か none")
     gr = gs.add_parser("progress", help="進捗を日付つきで1行足す")
     gr.add_argument("key")
     gr.add_argument("text")
@@ -2045,6 +2175,8 @@ def main(argv=None) -> None:
     gli = gs.add_parser("list", help="active のゴールと紐付くカード")
     gli.add_argument("--all", action="store_true", help="completed・cancelled も表示する")
     g.set_defaults(fn=cmd_goal)
+    sub.add_parser("goal-review", help="jobd から週1回: 確かめるべきゴールの材料を orchestrator へ渡す"
+                   ).set_defaults(fn=cmd_goal_review)
     h = sub.add_parser("hook")
     h.add_argument("event", choices=["user-prompt", "session-start", "pre-tool"])
     h.add_argument("--format", choices=["auto", "claude", "antigravity"], default="auto")

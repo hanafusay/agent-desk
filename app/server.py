@@ -61,7 +61,7 @@ def _extract_card_key(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-GOAL_ACTIONS = ("progress", "cards", "complete", "cancel", "close", "close-undo", "close-retry")
+GOAL_ACTIONS = ("progress", "cards", "complete", "cancel", "close", "close-undo", "close-retry", "next-check")
 
 
 def _extract_goal_key(path: str) -> tuple[str | None, str | None]:
@@ -387,6 +387,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 delivery.cancel_goal_close(key)
                 return self._with_cards(goals.undo_close(key))
             self._handle_goal(_undo)
+        elif action == "next-check":
+            self._handle_goal(lambda: self._with_cards(goals.set_next_check(key, body)))
         else:
             def _retry() -> dict[str, Any]:
                 goal = goals.retry_close(key)

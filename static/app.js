@@ -184,13 +184,15 @@
     els.mobileBackBtn.hidden = !(isMobile() && view === "detail");
   }
 
+  function formatMonthDay(value) {
+    const parts = value.split("-");
+    return parts.length === 3 ? `${Number(parts[1])}/${Number(parts[2])}` : value;
+  }
+
   function formatDeadline(deadline) {
     if (!deadline) return "期限なし";
-    const parts = deadline.split("-");
-    if (parts.length === 3) {
-      return `${Number(parts[1])}/${Number(parts[2])}まで`;
-    }
-    return deadline;
+    const monthDay = formatMonthDay(deadline);
+    return monthDay === deadline ? deadline : `${monthDay}まで`;
   }
 
   const DECISION_KIND = {
@@ -475,6 +477,16 @@
     const linkedHtml = linked.length
       ? `<div class="goal-card-list">${linked.map((c) => renderCardItem(c, { hideGoal: true })).join("")}</div>`
       : `<p class="section-body goal-empty">紐付くカードはありません。</p>`;
+    const goalTextSection = (label, value) =>
+      value
+        ? `<section class="surface-section">
+        <h3 class="section-label">${escapeHtml(label)}</h3>
+        <p class="section-body">${linkify(value)}</p>
+      </section>`
+        : "";
+    const nextCheckBadge = goal.status === "active" && goal.next_check
+      ? `<span class="badge badge-neutral">次に確かめる ${escapeHtml(formatMonthDay(goal.next_check))}</span>`
+      : "";
     els.detailContent.innerHTML = `
       <header class="detail-header">
         <div class="detail-meta-row">
@@ -482,14 +494,17 @@
           <span>ゴール</span>
           ${goalStatusBadge(goal)}
           <span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>
+          ${nextCheckBadge}
           ${renderRefCopyActions(goal.number)}
         </div>
         <h2 class="detail-title">${escapeHtml(goal.title)}</h2>
       </header>
       <section class="surface-section">
-        <h3 class="section-label">説明と達成の条件</h3>
+        <h3 class="section-label">${goal.done_when ? "説明" : "説明と達成の条件"}</h3>
         <p class="section-body">${linkify(goal.description || "")}</p>
       </section>
+      ${goalTextSection("達成条件", goal.done_when)}
+      ${goalTextSection("確かめる場所", goal.verify_at)}
       <section class="info-section">
         <h3 class="section-label">進捗</h3>
         <ul class="goal-progress">${progressHtml}</ul>

@@ -160,6 +160,42 @@ class GoalStoreTest(unittest.TestCase):
         CardStore(db_path=path)
         goal = GoalStore(path).get("old")
         self.assertEqual((goal["title"], goal["reply_to"], goal["close_request"]), ("旧ゴール", None, None))
+        self.assertEqual((goal["done_when"], goal["verify_at"], goal["next_check"]), (None, None, None))
+
+    def test_put_again_keeps_done_when_verify_at_and_next_check(self) -> None:
+        self.goals.upsert("g1", {**GOAL, "done_when": "公開を確認できる\n関係者が見られる", "verify_at": "架空の管理画面"})
+        self.goals.set_next_check("g1", {"next_check": "2026-12-21"})
+        goal, _ = self.goals.upsert("g1", {**GOAL, "title": "題を直した"})
+        self.assertEqual(goal["done_when"], "公開を確認できる\n関係者が見られる")
+        self.assertEqual((goal["verify_at"], goal["next_check"]), ("架空の管理画面", "2026-12-21"))
+        goal, _ = self.goals.upsert("g1", {**GOAL, "done_when": "新しい条件"})
+        self.assertEqual((goal["done_when"], goal["verify_at"]), ("新しい条件", "架空の管理画面"))
+
+    def test_empty_or_null_clears_done_when_and_verify_at(self) -> None:
+        self.goals.upsert("g1", {**GOAL, "done_when": "条件", "verify_at": "場所"})
+        goal, _ = self.goals.upsert("g1", {**GOAL, "done_when": "", "verify_at": None})
+        self.assertEqual((goal["done_when"], goal["verify_at"]), (None, None))
+        self.assertEqual(goal["description"], GOAL["description"])
+
+    def test_text_fields_reject_non_string_and_long_lines(self) -> None:
+        for payload in ({**GOAL, "done_when": 3}, {**GOAL, "verify_at": "あ" * 90}):
+            with self.assertRaises(ValidationError):
+                self.goals.upsert("g1", payload)
+
+    def test_next_check_rules(self) -> None:
+        self.goals.upsert("g1", GOAL)
+        for bad in ({}, {"next_check": "2026-02-31"}, {"next_check": "12/21"}, {"next_check": 5}):
+            with self.assertRaises(ValidationError):
+                self.goals.set_next_check("g1", bad)
+        with self.assertRaises(ValidationError):
+            self.goals.upsert("g1", {**GOAL, "deadline": "2026-02-31"})
+        self.goals.set_next_check("g1", {"next_check": "2026-12-21"})
+        self.assertIsNone(self.goals.set_next_check("g1", {"next_check": None})["next_check"])
+        with self.assertRaises(NotFoundError):
+            self.goals.set_next_check("none", {"next_check": None})
+        self.goals.complete("g1", "終わった")
+        with self.assertRaises(ConflictError):
+            self.goals.set_next_check("g1", {"next_check": "2026-12-21"})
 
     def test_restart_resends_waiting_request_and_fails_interrupted_one(self) -> None:
         for key in ("waiting", "sending"):
@@ -246,6 +282,29 @@ class GoalApiTest(unittest.TestCase):
         self.call("PUT", "/api/goals/g1", GOAL)
         self.assertEqual(self.call("POST", "/api/goals/g1/unknown", {})[0], 404)
         self.assertEqual(self.call("GET", "/api/goals?status=closed")[0], 400)
+
+    def test_next_check_endpoint_is_not_close_retry(self) -> None:
+        self.call("PUT", "/api/goals/g1", {**GOAL, "reply_to": REPLY})
+        status, res = self.call("POST", "/api/goals/g1/next-check", {"next_check": "2026-12-21"})
+        self.assertEqual((status, res["goal"]["next_check"]), (200, "2026-12-21"))
+        self.assertIsNone(res["goal"]["close_request"])
+        self.assertEqual(self.call("PUT", "/api/goals/g1", GOAL)[1]["goal"]["next_check"], "2026-12-21")
+        status, res = self.call("POST", "/api/goals/g1/next-check", {"next_check": None})
+        self.assertEqual((status, res["goal"]["next_check"]), (200, None))
+
+    def test_next_check_endpoint_errors(self) -> None:
+        self.call("PUT", "/api/goals/g1", GOAL)
+        self.assertEqual(self.call("POST", "/api/goals/g1/next-check", {})[0], 400)
+        self.assertEqual(self.call("POST", "/api/goals/g1/next-check", {"next_check": "2026-02-31"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/goals/missing/next-check", {"next_check": None})[0], 404)
+        self.call("POST", "/api/goals/g1/cancel", {"reason": "やめた"})
+        self.assertEqual(self.call("POST", "/api/goals/g1/next-check", {"next_check": None})[0], 409)
+
+    def test_put_over_api_returns_and_clears_new_fields(self) -> None:
+        status, res = self.call("PUT", "/api/goals/g1", {**GOAL, "done_when": "条件", "verify_at": "場所"})
+        self.assertEqual((res["goal"]["done_when"], res["goal"]["verify_at"]), ("条件", "場所"))
+        self.assertEqual(self.call("PUT", "/api/goals/g1", {**GOAL, "done_when": ""})[1]["goal"]["done_when"], None)
+        self.assertEqual(self.call("PUT", "/api/goals/g1", {**GOAL, "deadline": "2026-02-31"})[0], 400)
 
     def test_close_buttons_wait_grace_then_send_to_reply_to(self) -> None:
         sent: list[tuple[str, str]] = []

@@ -280,6 +280,7 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | ゴールの一覧（紐付くカードの中身つき。`status` はカンマ区切りで複数指定できる） | `GET /api/goals?status=active` | `agent-desk goal list` |
 | ゴールの作成・書き換え | `PUT /api/goals/{key}` | `agent-desk goal put` |
 | ゴールの進捗の追記 | `POST /api/goals/{key}/progress` | `agent-desk goal progress` |
+| ゴールの次に確かめる日の設定（`{"next_check": "2026-12-21"}`。`null` で消す） | `POST /api/goals/{key}/next-check` | `agent-desk goal next-check` |
 | ゴールにカードを紐付ける（`"move": true` で別のゴールから付け替える） | `POST /api/goals/{key}/cards` | `agent-desk goal link [--move]` |
 | ゴールを completed にする | `POST /api/goals/{key}/complete` | `agent-desk goal complete` |
 | ゴールを cancelled（取りやめ）にする | `POST /api/goals/{key}/cancel` | `agent-desk goal cancel` |
@@ -377,11 +378,26 @@ agent-desk cycle <worker の名前> - < prompt.md
 カードを閉じても、目的を達成するまでゴールは開いたまま残る。
 
 - 項目はタイトル・説明・状態（active・completed・cancelled）・日付つきの進捗・期限・閉じる依頼の返送先（`reply_to`）と、紐付くカード。
+- 任意の項目として、達成条件（`done_when`）・確かめる場所（`verify_at`）・次に確かめる日（`next_check`）を持てる。
+- `goal put` で省いた説明・期限・達成条件・確かめる場所は、登録済みの値が残る。空文字を渡すと消える。
 - 保存先は判断ボードの SQLite（`goals`）で、desk ごとに分けない。desk を作り直しても残る。
 - hook は、front には毎ターン、orchestrator には依頼や報告が届くたびに、active のゴールを渡す。
 - 判断ボードの「ゴール」タブに、対応中では active のゴールが、閉じたものでは completed・cancelled のゴールが並ぶ。カードには属するゴールの名前が出る。
 - ゴールの「完了にする」「やめる」は、判断と同じ猶予の後に `reply_to` へ閉じる依頼を送るだけで、ゴールは閉じない。
 - 書けるのは orchestrator だけ。作り方と閉じ方は `roles/orchestrator.md` にある。
+
+#### ゴールの棚卸し
+
+ゴールが開いたまま溜まらないよう、jobd の `agent-desk:goal-review`（`agent-desk goal-review`）が週1回、確かめるゴールの材料を orchestrator に知らせる。
+
+- desk ごとに、その月に最初に送れた回は active の全件、ほかの回は次のどれかに当たるゴールを対象にする。
+  - 期限切れ
+  - 最後の進捗（無ければ作成）から3日以上たっている
+  - 紐付くカードが1枚以上あり、すべて判断済みか取り下げ済み
+- 次に確かめる日が先のゴールは、その日まで対象から除き、除いたことだけを書く。
+- 材料は event（actor は `goal-review`）の本文に残し、orchestrator には1行で知らせる。答えた記録が無ければ、cleanup が1回知らせ直す。
+- 対象が無い回は何も送らない。送れなかった回は event を残さず、失敗で終わる。送信が時間切れになった回は、届いたか分からないため event を残す。
+- 達成したか、要らなくなったかは判定しない。orchestrator が実物で確かめて決める。
 
 ### worker の片付け
 
@@ -392,7 +408,7 @@ jobd の `agent-desk:tick` が10分ごとに、次のものを orchestrator へ 
 - blocked・failed のまま2時間動きが無く、スレッドが実行中でない worker
 - report を書かずに（または progress のまま）T3 スレッドが失敗・中断（30分）・完了（2時間）で止まった worker
 - 閉じたが settle されていない worker（6時間ごとに知らせ直す）
-- 答えた記録（`--answers`・`answered`）の無い、30分以上前の front の依頼（1回だけ）
+- 答えた記録（`--answers`・`answered`）の無い、30分以上前の依頼（front・受付・ゴールの棚卸し。1回だけ）
 
 worker を閉じるかは orchestrator が決める。
 done の後に別件の delivered が書かれることがあり、機械では仕事の終わりを決められないため。
@@ -492,7 +508,7 @@ python3 bin/install-antigravity-hooks
 
 `~/.claude/settings.json` の hooks から、`agent-desk/bin/agent-desk hook` を含む3件を消す。
 `~/.local/bin/agent-desk` のリンクを消す。
-jobd の `agent-desk:tick` を止める。
+jobd の `agent-desk:tick`・`agent-desk:intake`・`agent-desk:goal-review` を止める。
 
 ### テスト
 
