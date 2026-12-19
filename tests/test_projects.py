@@ -448,6 +448,27 @@ class ProjectTest(DeskCase):
         self.run_cli("t-1", "answered", "2")
         self.assertNotIn("途中で止まった", self.front_text().split("未解決")[1])
 
+    def test_cycle_alerts_again_when_it_keeps_failing_after_the_alert_was_closed(self):
+        self.open_desk()
+        self.show(status="failed")
+        for _ in range(2):
+            self.cycle()
+        self.run_cli("t-1", "answered", "2")
+        for _ in range(4):
+            self.cycle()
+        self.assertEqual(len([s for s in self.sends_to("t-1") if "途中で止まった" in s]), 2)
+
+    def test_cycle_alert_reaches_the_orchestrator_when_the_project_is_removed_meanwhile(self):
+        self.open_project("--adopt", "エンジニア1")
+        self.show(status="failed")
+        self.cycle()
+        fake = Path(self.env["AGENT_DESK_T3"])
+        fake.write_text(fake.read_text().replace(
+            "body=$(cat)",
+            'body=$(cat)\n[ "$3" = t-2 ] && sqlite3 "$AGENT_DESK_DB" "DELETE FROM projects"'))
+        self.cycle()
+        self.assertEqual(len([s for s in self.sends_to("t-1") if "途中で止まった" in s]), 1)
+
     def test_cycle_alert_is_sent_once_when_one_destination_is_unreachable(self):
         for unreachable, reached in (("t-1", "proj"), ("proj", "t-1")):
             with self.subTest(unreachable=unreachable):
