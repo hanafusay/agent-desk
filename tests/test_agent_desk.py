@@ -196,6 +196,7 @@ class AgentDeskTest(unittest.TestCase):
                                   mentions=f"{app_b}/src/main.py:42")
         self.assert_spawn_refused("修正1", "https://github.com/example-org/app-b/pull/12。QA を続ける",
                                   mentions="github.com/example-org/app-b")
+        # --reads に挙げられるのはリポジトリだけ。リポジトリを含む親のディレクトリでは通さない
         self.assert_spawn_refused("修正1", f"{app_b}/README.md を直す", "--reads", str(self.tmp),
                                   mentions=f"{app_b}/README.md")
 
@@ -203,7 +204,7 @@ class AgentDeskTest(unittest.TestCase):
         app_a = self.git_repo("app-a")
         self.open_desk(cwd=self.tmp)
         p = self.spawn("修正1", f"{app_a}/src/main.py を直す", check=False)
-        self.assertIn("--project は Git リポジトリではない", p.stderr)
+        self.assertIn("--project は Git リポジトリのパスではない", p.stderr)
 
     def test_spawn_accepts_task_for_its_own_repository(self):
         app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
@@ -221,11 +222,13 @@ class AgentDeskTest(unittest.TestCase):
         app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
         agent_config = self.git_repo(".agent-config")
         self.open_desk(cwd=app_a)
-        self.spawn("修正1", f"Read {agent_config}/skills/x/worker.md first. "
-                   f"{app_b}/docs/a.md と https://github.com/example-org/app-c/issues/1 を読んで直す",
+        self.spawn("修正1", f"Read {agent_config}/skills/x/worker.md first. {app_b}/.agents/skills/y/SKILL.md に従う")
+        self.assert_started_in(app_a)
+        self.spawn("修正2", f"{app_b}/docs/a.md と https://github.com/example-org/app-c/issues/1 を読んで直す",
                    "--reads", str(app_b), "--reads", "https://github.com/example-org/app-c")
-        self.spawn("修正2", "画像 https://github.com/user-attachments/assets/abc を PR に付ける")
-        self.assertEqual(len(self.start_args()), 4)
+        self.assert_started_in(app_a)
+        self.spawn("修正3", "画像 https://github.com/user-attachments/assets/abc を PR に付ける")
+        self.assert_started_in(app_a)
 
     def test_model_alone_keeps_default_provider(self):
         self.open_desk()

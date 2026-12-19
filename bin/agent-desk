@@ -749,8 +749,9 @@ def cmd_intake(args) -> None:
 
 
 REPO_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~/])(~?/(?!/)[^\s'\"`<>()（）「」『』、。，,]+)")
-GITHUB_REPO_RE = re.compile(r"(?<![A-Za-z0-9_.-])github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
-GITHUB_NON_REPO_OWNERS = {"orgs", "user-attachments", "settings", "apps", "marketplace", "sponsors", "topics"}
+GITHUB_REPO_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?<![^/]/)github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+GITHUB_NON_REPO_OWNERS = {"orgs", "users", "user-attachments", "settings", "apps", "marketplace", "sponsors", "topics",
+                          "notifications", "search", "issues", "pulls", "features", "login"}
 
 
 def github_id(text: str) -> str | None:
@@ -775,15 +776,16 @@ def repo_ids(ref: str) -> set[str]:
 
 
 def path_repo_ids(path: str) -> set[str]:
-    """worktree は元のリポジトリと同じになる。ドットで始まるディレクトリ（エージェントの設定）のリポジトリは空。"""
+    """worktree は元のリポジトリと同じになる。絶対パスでなければ空。"""
     p = Path(path).expanduser()
+    if not p.is_absolute():
+        return set()
     while not p.is_dir():
         if p.parent == p:
             return set()
         p = p.parent
     common = git("-C", str(p), "rev-parse", "--path-format=absolute", "--git-common-dir")
-    top = git("-C", str(p), "rev-parse", "--show-toplevel")
-    if not common or not top or Path(top).name.startswith("."):
+    if not common:
         return set()
     ids = {str(Path(common).resolve())}
     if gid := github_id(git("--git-dir", common, "remote", "get-url", "origin") or ""):
@@ -792,9 +794,11 @@ def path_repo_ids(path: str) -> set[str]:
 
 
 def mentioned_repos(text: str) -> dict[str, set[str]]:
-    found = {path: path_repo_ids(path) for path in REPO_PATH_RE.findall(text)}
-    found |= {m[0]: {gid} for m in GITHUB_REPO_RE.finditer(text) if (gid := github_id(m[0]))}
-    return {ref: ids for ref, ids in found.items() if ids}
+    """依頼文のパスと GitHub の URL が指すリポジトリ。ドットで始まるディレクトリ（~/.claude の Skill など
+    エージェントの設定）を通るパスは、作業の対象ではなく指示の参照なので数えない。"""
+    paths = [p for p in REPO_PATH_RE.findall(text) if not any(part.startswith(".") for part in Path(p).parts)]
+    refs = paths + [m[0] for m in GITHUB_REPO_RE.finditer(text)]
+    return {ref: ids for ref in refs if (ids := repo_ids(ref))}
 
 
 def check_spawn_target(project: str, reads: list[str], text: str) -> None:
@@ -803,7 +807,7 @@ def check_spawn_target(project: str, reads: list[str], text: str) -> None:
     allowed = home.union(*map(repo_ids, reads))
     others = sorted(ref for ref, ids in mentioned_repos(text).items() if not ids & allowed)
     if others:
-        note = "" if home else "（--project は Git リポジトリではない）"
+        note = "" if home else "（--project は Git リポジトリのパスではない）"
         raise SystemExit(f"依頼文に --project {project}{note} とは別のリポジトリがある: {', '.join(others)}\n"
                          "そのリポジトリで作業するなら、そのリポジトリを --project に指定して起こす。"
                          "読むだけなら、--reads <そのパスか URL> を付けて起こす（複数なら繰り返す）。")
