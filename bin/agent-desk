@@ -1250,7 +1250,7 @@ def mentioned_repos(text: str) -> dict[str, set[str]]:
 
 
 def check_spawn_target(project: str, reads: list[str], text: str) -> None:
-    home = repo_ids(project)
+    home = path_repo_ids(project)
     allowed = home.union(*map(repo_ids, reads))
     others = sorted(ref for ref, ids in mentioned_repos(text).items() if not ids & allowed)
     if others:
@@ -1270,7 +1270,7 @@ def manager(conn):
 
 
 def check_spawn_owner(conn, desk_id: str, own, project: str) -> None:
-    target = repo_ids(project)
+    target = path_repo_ids(project)
     if own:
         if not target & path_repo_ids(own["path"]):
             raise SystemExit(f"{own['name']} が起こせるのは {own['path']} の worker だけ。"
@@ -1469,6 +1469,8 @@ def cmd_report(args) -> None:
             raise SystemExit("front は report を使わない。依頼は ask で渡す。")
         if args.kind == "request":
             raise SystemExit("request は front の ask で書く。")
+        if args.answers and sess["role"] != "orchestrator":
+            raise SystemExit("--answers は orchestrator だけが使う。")
         desk = desk_of(conn, sess["desk_id"])
         actor = actor_of(sess)
         own = project_of_thread(conn, sess["thread_id"])

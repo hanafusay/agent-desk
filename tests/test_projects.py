@@ -397,6 +397,18 @@ class ProjectTest(DeskCase):
         self.run_cli("t-1", "report", "decided", "社内だけ", "--card", "c1")
         self.assertNotIn("card c1", self.front_text().split("未解決")[1])
 
+    def test_worker_cannot_answer_a_request_to_a_project(self):
+        self.open_project()
+        self.run_cli("t-1", "tell", "app-a", "一覧を直す")
+        refused = self.run_cli("t-2", "report", "done", "終わった", "--answers", "2", check=False)
+        self.assertIn("orchestrator だけ", refused.stderr)
+        self.assertIn("一覧を直す", self.run_cli("proj", "report", "done", "済み", check=False).stderr)
+
+    def test_project_given_as_a_github_name_is_not_taken_for_the_repository(self):
+        self.open_project()
+        refused = self.run_cli("proj", "spawn", "エンジニア9", "直す", "--project", "github.com/example-org/app-a", check=False)
+        self.assertIn("起こせるのは", refused.stderr)
+
     def test_decision_report_must_name_its_request(self):
         self.start_board()
         self.open_project()
@@ -443,7 +455,7 @@ class ProjectTest(DeskCase):
         self.show(status="failed")
         for _ in range(2):
             self.cycle()
-        self.run_cli("t-2", "report", "progress", "続けた", "--answers", "2")
+        self.run_cli("t-2", "report", "progress", "続けた", "--answers", "2", check=False)
         self.assertIn("途中で止まった", self.front_text().split("未解決")[1])
         self.run_cli("t-1", "answered", "2")
         self.assertNotIn("途中で止まった", self.front_text().split("未解決")[1])
