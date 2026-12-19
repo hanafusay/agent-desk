@@ -387,7 +387,8 @@ class ProjectTest(DeskCase):
         self.open_project("--adopt", "エンジニア1")
         self.put_card("c1")
         self.run_cli("t-1", "report", "needs_decision", "選ぶ", "--card", "c1")
-        for thread in ("proj", "t-2"):
+        self.spawn("調査1", "調べる")  # t-3
+        for thread in ("proj", "t-2", "t-3"):
             self.assertIn("decided は作った人が書く",
                           self.run_cli(thread, "report", "decided", "社内だけ", "--card", "c1", check=False).stderr)
         self.assertIn("card c1", self.front_text().split("未解決")[1])
@@ -412,15 +413,45 @@ class ProjectTest(DeskCase):
         self.run_cli(*adopt)
         self.assertNotIn("card c1", self.front_text().split("未解決")[1])
 
+    def test_cycling_worker_is_reminded_of_the_stop_it_reported(self):
+        self.env["AGENT_DESK_CLEANUP_RESEND_SECONDS"] = "0"
+        self.open_desk()
+        self.show(status="completed")
+        self.cycle()
+        self.run_cli("t-2", "report", "blocked", "鍵が無い")
+        self.run_cli("x", "tick")
+        self.assertTrue(any("鍵が無い" in s for s in self.cleanup_sends()))
+
     def test_cycle_recovery_keeps_the_stop_the_worker_reported(self):
+        self.open_desk()
+        self.show(status="failed")
+        self.run_cli("t-2", "report", "blocked", "鍵が無い")
+        for _ in range(2):
+            self.cycle()
+        self.assertIn("途中で止まった", self.front_text().split("未解決")[1])
+        self.run_cli("t-2", "report", "blocked", "権限も無い")
+        self.show(status="completed")
+        self.cycle()
+        unresolved = self.front_text().split("未解決")[1]
+        self.assertIn("権限も無い", unresolved)
+        self.assertNotIn("途中で止まった", unresolved)
+
+    def test_cycle_alert_left_after_the_schedule_stopped_can_be_closed(self):
         self.open_desk()
         self.show(status="failed")
         for _ in range(2):
             self.cycle()
-        self.run_cli("t-2", "report", "blocked", "鍵が無い")
-        self.show(status="completed")
-        self.cycle()
-        self.assertIn("鍵が無い", self.front_text().split("未解決")[1])
+        self.run_cli("t-1", "answered", "2")
+        self.assertNotIn("途中で止まった", self.front_text().split("未解決")[1])
+
+    def test_cycle_alert_is_not_repeated_when_only_the_front_is_unreachable(self):
+        self.open_desk()
+        self.show(status="failed")
+        fake = Path(self.env["AGENT_DESK_T3"])
+        fake.write_text(fake.read_text().replace("body=$(cat)", 'body=$(cat)\ncase "$*" in *front*) exit 1;; esac'))
+        for _ in range(4):
+            self.cycle()
+        self.assertEqual(len([s for s in self.sends_to("t-1") if "途中で止まった" in s]), 1)
 
     def test_cycle_alert_that_could_not_be_sent_is_sent_next_time(self):
         self.open_desk()
@@ -442,7 +473,7 @@ class ProjectTest(DeskCase):
             return out and out["permissionDecision"]
 
         for command in ("bash -c 'agent-desk cycle app-a x'", "echo x | xargs /repo/bin/agent-desk cycle app-a",
-                        "bash -c 'agent-desk hook pre-tool'"):
+                        "bash -c 'agent-desk hook pre-tool'", 'bash -c "agent-desk \\"cycle\\" app-a x"'):
             self.assertEqual(decision(command), "deny", command)
         self.assertIsNone(decision("agent-desk report progress 'agent-desk cycle を足した'"))
 

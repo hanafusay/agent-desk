@@ -249,7 +249,7 @@ def unresolved(conn, desk_id: str, project: str | None = None) -> list[sqlite3.R
         if r["kind"] == "decided" and r["card_key"]:
             open_cards.pop(r["card_key"], None)
     closed = {r["id"] for r in conn.execute(
-        "SELECT id FROM events WHERE desk_id=? AND request_to IS NOT NULL AND answered_by IS NOT NULL", (desk_id,))}
+        "SELECT id FROM events WHERE desk_id=? AND answered_by IS NOT NULL", (desk_id,))}
     stuck = [r for r in last_by_work.values() if r["kind"] in ("blocked", "failed") and r["request_id"] not in closed]
     return sorted(stuck + list(open_cards.values()), key=lambda r: r["id"])
 
@@ -592,12 +592,14 @@ def remind_workers(conn, desk, now: float) -> None:
     """
     desk_id = desk["id"]
     workers = conn.execute("SELECT * FROM sessions WHERE desk_id=? AND role='worker' AND closed_at IS NULL "
-                           "AND thread_id NOT IN (SELECT thread_id FROM projects) "
-                           "AND (cycle_at IS NULL OR cycle_at<?)", (desk_id, now - CYCLE_RESIDENT_SECONDS)).fetchall()
+                           "AND thread_id NOT IN (SELECT thread_id FROM projects)", (desk_id,)).fetchall()
     finished, stale = [], []
     for w in workers:
-        last = conn.execute("SELECT * FROM events WHERE desk_id=? AND actor=? ORDER BY id DESC LIMIT 1",
+        last = conn.execute("SELECT * FROM events WHERE desk_id=? AND actor=? AND request_id IS NULL ORDER BY id DESC LIMIT 1",
                             (desk_id, actor_of(w))).fetchone()
+        cycling = w["cycle_at"] is not None and w["cycle_at"] + CYCLE_RESIDENT_SECONDS >= now
+        if cycling and not (last and last["kind"] in ("blocked", "failed")):
+            continue
         if last and last["kind"] == "done":
             if (last["at"] + CLEANUP_IDLE_SECONDS <= now
                     and stale_remind_due(w, last["id"], last["at"], now)
@@ -951,10 +953,8 @@ def cmd_cycle(args) -> None:
             alert_cycle(conn, w, f"巡回が{failures}回続けて途中で止まった（T3: {info['status']}）")
         elif not failures and w["cycle_alert_event"] is not None:
             conn.execute("UPDATE sessions SET cycle_alert_event=NULL WHERE thread_id=?", (w["thread_id"],))
-            last = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=? AND actor=?",
-                                (w["desk_id"], actor_of(w))).fetchone()[0]
-            if last == w["cycle_alert_event"]:
-                add_event(conn, w["desk_id"], actor_of(w), "progress", "止まっていた巡回が再開した")
+            add_event(conn, w["desk_id"], actor_of(w), "progress", "止まっていた巡回が再開した",
+                      request_id=w["cycle_alert_event"])
 
 
 def alert_cycle(conn, w, reason: str) -> None:
@@ -962,13 +962,16 @@ def alert_cycle(conn, w, reason: str) -> None:
         return
     desk = desk_of(conn, w["desk_id"])
     eid = add_event(conn, desk["id"], actor_of(w), "blocked", reason)
+    line = f"[agent-desk] {actor_of(w)} blocked: {reason} (event {eid})"
     try:
         if w["project"]:
-            t3_send(desk["orchestrator_thread"], f"[agent-desk] {actor_of(w)} blocked: {reason} (event {eid})")
-        after_event(conn, desk, eid, "blocked", actor_of(w), reason, project=w["project"])
+            send_to_project(desk, project_named(conn, desk["id"], w["project"]), line)
+        t3_send(desk["orchestrator_thread"], line)
     except BaseException:
         conn.execute("DELETE FROM events WHERE id=?", (eid,))
         raise
+    # worker 自身の報告と別の件にする。復旧したときに、worker が書いた blocked まで閉じないため
+    conn.execute("UPDATE events SET request_id=id WHERE id=?", (eid,))
     conn.execute("UPDATE sessions SET cycle_alert_event=? WHERE thread_id=?", (eid, w["thread_id"]))
 
 
@@ -1441,7 +1444,7 @@ def cmd_handover(args) -> None:
 
 def mark_answered(conn, desk_id: str, request_ids: list[int], answer_id: int) -> None:
     for rid in request_ids:
-        conn.execute("UPDATE events SET answered_by=? WHERE id=? AND desk_id=? AND kind='request'",
+        conn.execute("UPDATE events SET answered_by=? WHERE id=? AND desk_id=? AND (kind='request' OR request_id=id)",
                      (answer_id, rid, desk_id))
 
 
@@ -1469,7 +1472,7 @@ def cmd_report(args) -> None:
         elif own and args.request_id is None and args.kind in PROJECT_REPORTS and (waiting := open_requests(conn, own)):
             raise SystemExit("どの依頼の報告かを --for <event> で書く。どれでもなければ --for 0:\n"
                              + "\n".join("- " + fmt(r) for r in waiting))
-        if args.kind == "decided" and args.card and (own or sess["project"]):
+        if args.kind == "decided" and args.card and sess["role"] == "worker":
             check_card_author(conn, desk["id"], args.card, actor)
         card = None
         if args.kind == "needs_decision":
@@ -1841,7 +1844,7 @@ def is_plain_agent_desk(command: str) -> bool:
     return bool(tokens) and tokens[0] in ("agent-desk", str(Path(__file__).resolve()))
 
 
-NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\"']?\s+[\"']?(?:hook|cycle)\b")
+NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\\\"']*\s+[\\\"']*(?:hook|cycle)\b")
 CARD_PUT_COMMAND = "decision-inbox put"
 WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "statev2.sqlite", CARD_PUT_COMMAND)
 
