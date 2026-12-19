@@ -145,8 +145,8 @@ class AgentDeskTest(unittest.TestCase):
     def sends(self):
         return [l.rstrip() for l in self.log.read_text().splitlines() if l.startswith("send")]
 
-    def open_desk(self):
-        out = self.hook("front", "user-prompt", {"prompt": "agent-desk front", "cwd": "/tmp"})
+    def open_desk(self, cwd="/tmp"):
+        out = self.hook("front", "user-prompt", {"prompt": "agent-desk front", "cwd": str(cwd)})
         self.assertIn("front として登録", out["additionalContext"])
         self.run_cli("front", "ask", "請求書の一覧を作って")
         # 偽の t3 は最初の start に t-1 を返す
@@ -169,47 +169,63 @@ class AgentDeskTest(unittest.TestCase):
         self.assertIn("--provider antigravity --model gemini-4-neon", line)
         self.assertNotIn("claude", line)
 
-    def git_repo(self, name):
-        repo = self.tmp / name
+    def git_repo(self, name, parent=None):
+        repo = (parent or self.tmp) / name
         repo.mkdir()
-        for cmd in (["init", "-q"], ["remote", "add", "origin", f"https://github.com/example-org/{name}.git"],
+        for cmd in (["init", "-q"], ["remote", "add", "origin", f"git@github.com:example-org/{name}.git"],
                     ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "i"]):
             subprocess.run(["git", "-C", str(repo), *cmd], check=True)
         return repo
 
-    def desk_in(self, project):
-        self.hook("front", "user-prompt", {"prompt": "agent-desk front", "cwd": str(project)})
-        self.run_cli("front", "ask", "架空アプリの不具合を直して")
+    def spawn(self, name, task, *args, check=True):
+        return self.run_cli("t-1", "spawn", name, task, *args, check=check)
 
-    def spawn_refused(self, *args):
-        starts = len(self.start_args())
-        p = self.run_cli("t-1", "spawn", "エンジニア1", *args, check=False)
+    def assert_spawn_refused(self, name, task, *args, mentions):
+        p = self.spawn(name, task, *args, check=False)
         self.assertNotEqual(p.returncode, 0)
-        self.assertEqual(len(self.start_args()), starts)
-        conn = sqlite3.connect(self.env["AGENT_DESK_DB"])
-        self.assertIsNone(conn.execute("SELECT 1 FROM sessions WHERE name='エンジニア1'").fetchone())
-        conn.close()
-        return p.stderr
+        self.assertIn(f"別のリポジトリがある: {mentions}", p.stderr)
+        self.assertIn(f"worker {name} はこの desk にいない", self.run_cli("t-1", "tell", name, "続き", check=False).stderr)
+
+    def assert_started_in(self, project):
+        self.assertIn(f"--json {project} -", self.start_args()[-1])
 
     def test_spawn_refuses_task_for_another_repository(self):
         app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
-        self.desk_in(app_a)
-        err = self.spawn_refused(f"{app_b}/src/main.py の不具合を直して PR を出す")
-        self.assertIn(str(app_b), err)
-        self.assertIn("--project", err)
-        self.spawn_refused("https://github.com/example-org/app-b/pull/12 の QA を続ける")
-        self.spawn_refused("修正する", "--repo", str(app_b))
+        self.open_desk(cwd=app_a)
+        self.assert_spawn_refused("修正1", f"対象は{app_b}/src/main.py:42 を直して PR を出す",
+                                  mentions=f"{app_b}/src/main.py:42")
+        self.assert_spawn_refused("修正1", "https://github.com/example-org/app-b/pull/12。QA を続ける",
+                                  mentions="github.com/example-org/app-b")
+        self.assert_spawn_refused("修正1", f"{app_b}/README.md を直す", "--reads", str(self.tmp),
+                                  mentions=f"{app_b}/README.md")
+
+    def test_spawn_refuses_repository_task_from_a_non_repository_project(self):
+        app_a = self.git_repo("app-a")
+        self.open_desk(cwd=self.tmp)
+        p = self.spawn("修正1", f"{app_a}/src/main.py を直す", check=False)
+        self.assertIn("--project は Git リポジトリではない", p.stderr)
 
     def test_spawn_accepts_task_for_its_own_repository(self):
         app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
-        self.desk_in(app_a)
-        self.run_cli("t-1", "spawn", "エンジニア1", f"{app_a}/src/main.py を直し github.com/example-org/app-a/pull/3 を更新")
-        self.run_cli("t-1", "spawn", "エンジニア2", f"{app_b}/README.md の手順を直す", "--project", str(app_b))
-        self.run_cli("t-1", "spawn", "エンジニア3", f"{app_b}/README.md を読んで app-a を直す", "--repo", str(app_a))
+        self.open_desk(cwd=app_a)
+        self.spawn("修正1", f"{app_a}/src/main.py を直し github.com/example-org/app-aのPR #3 を更新")
+        self.assert_started_in(app_a)
+        self.spawn("修正2", f"{app_b}/README.md の手順を直す", "--project", str(app_b))
+        self.assert_started_in(app_b)
         worktree = self.tmp / "app-a-wt"
         subprocess.run(["git", "-C", str(app_a), "worktree", "add", "-q", str(worktree)], check=True)
-        self.run_cli("t-1", "spawn", "エンジニア4", f"{app_a}/src/main.py を直す", "--project", str(worktree))
-        self.assertEqual(len(self.start_args()), 5)
+        self.spawn("修正3", f"{app_a}/src/main.py を直す", "--project", str(worktree))
+        self.assert_started_in(worktree)
+
+    def test_spawn_accepts_repositories_the_worker_only_reads(self):
+        app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
+        agent_config = self.git_repo(".agent-config")
+        self.open_desk(cwd=app_a)
+        self.spawn("修正1", f"Read {agent_config}/skills/x/worker.md first. "
+                   f"{app_b}/docs/a.md と https://github.com/example-org/app-c/issues/1 を読んで直す",
+                   "--reads", str(app_b), "--reads", "https://github.com/example-org/app-c")
+        self.spawn("修正2", "画像 https://github.com/user-attachments/assets/abc を PR に付ける")
+        self.assertEqual(len(self.start_args()), 4)
 
     def test_model_alone_keeps_default_provider(self):
         self.open_desk()

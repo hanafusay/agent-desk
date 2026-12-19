@@ -218,47 +218,6 @@ def t3_send(thread_id: str, text: str) -> None:
         raise SystemExit(f"t3 thread send に失敗: {(proc.stderr or proc.stdout).strip()}")
 
 
-REPO_PATH_RE = re.compile(r"(?<![\w.:/~])(~?/[^\s'\"`<>()（）「」『』、。,]+)")
-GITHUB_REPO_RE = re.compile(r"github\.com[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?(?=[/\s#?)]|$)")
-
-
-def git_repo_of(path: str) -> Path | None:
-    """path を含む Git リポジトリを、共有の .git ディレクトリで返す。同じリポジトリの worktree は同じ値になる。"""
-    p = Path(path).expanduser()
-    while not p.is_dir():
-        if p.parent == p:
-            return None
-        p = p.parent
-    proc = subprocess.run(["git", "-C", str(p), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                          text=True, capture_output=True)
-    return Path(proc.stdout.strip()).resolve() if proc.returncode == 0 else None
-
-
-def github_slug(repo: Path) -> str | None:
-    proc = subprocess.run(["git", "--git-dir", str(repo), "remote", "get-url", "origin"], text=True, capture_output=True)
-    m = GITHUB_REPO_RE.search(proc.stdout.strip())
-    return f"{m[1]}/{m[2]}".lower() if m else None
-
-
-def check_spawn_target(project: str, repo: str | None, text: str) -> None:
-    """worker を起こす前に、作業の対象リポジトリが --project のリポジトリと同じかを確かめ、違えば止める。"""
-    home = git_repo_of(project)
-    if repo:
-        if git_repo_of(repo) is None:
-            raise SystemExit(f"--repo {repo} は Git リポジトリではない。")
-        if git_repo_of(repo) != home:
-            raise SystemExit(f"--repo {repo} と --project {project} が別のリポジトリ。"
-                             f"--project {repo} で起こし直す。")
-        return
-    slug = github_slug(home) if home else None
-    others = sorted({m for m in REPO_PATH_RE.findall(text) if git_repo_of(m) not in (None, home)}
-                    | {f"github.com/{o}/{r}" for o, r in GITHUB_REPO_RE.findall(text) if f"{o}/{r}".lower() != slug})
-    if others:
-        raise SystemExit(f"依頼文に --project {project} とは別のリポジトリがある: {', '.join(others)}\n"
-                         "そのリポジトリで作業するなら --project にそのリポジトリを指定して起こす。"
-                         "作業の対象が --project のリポジトリで、ほかは読むだけなら --repo <対象のリポジトリ> を付けて起こす。")
-
-
 def t3_start_args(provider: str | None = None, model: str | None = None) -> list[str]:
     """既定の起動引数（AGENT_DESK_T3_START_ARGS）の provider と model を、指定があれば差し替える。"""
     args = list(T3_START_ARGS)
@@ -789,6 +748,67 @@ def cmd_intake(args) -> None:
     print(f"受付から {len(ids)} 件を desk {desk['id']} に渡した。")
 
 
+REPO_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~/])(~?/(?!/)[^\s'\"`<>()（）「」『』、。，,]+)")
+GITHUB_REPO_RE = re.compile(r"(?<![A-Za-z0-9_.-])github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+GITHUB_NON_REPO_OWNERS = {"orgs", "user-attachments", "settings", "apps", "marketplace", "sponsors", "topics"}
+
+
+def github_id(text: str) -> str | None:
+    m = GITHUB_REPO_RE.search(text)
+    if not m or m[1].lower() in GITHUB_NON_REPO_OWNERS:
+        return None
+    return f"github.com/{m[1]}/{m[2].rstrip('.').removesuffix('.git')}".lower()
+
+
+def git(*args: str) -> str | None:
+    try:
+        proc = subprocess.run(["git", *args], text=True, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def repo_ids(ref: str) -> set[str]:
+    """パスか GitHub の URL が指すリポジトリの識別子（共有の .git と GitHub の owner/名前）。"""
+    gid = github_id(ref)
+    return {gid} if gid else path_repo_ids(ref)
+
+
+def path_repo_ids(path: str) -> set[str]:
+    """worktree は元のリポジトリと同じになる。ドットで始まるディレクトリ（エージェントの設定）のリポジトリは空。"""
+    p = Path(path).expanduser()
+    while not p.is_dir():
+        if p.parent == p:
+            return set()
+        p = p.parent
+    common = git("-C", str(p), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    top = git("-C", str(p), "rev-parse", "--show-toplevel")
+    if not common or not top or Path(top).name.startswith("."):
+        return set()
+    ids = {str(Path(common).resolve())}
+    if gid := github_id(git("--git-dir", common, "remote", "get-url", "origin") or ""):
+        ids.add(gid)
+    return ids
+
+
+def mentioned_repos(text: str) -> dict[str, set[str]]:
+    found = {path: path_repo_ids(path) for path in REPO_PATH_RE.findall(text)}
+    found |= {m[0]: {gid} for m in GITHUB_REPO_RE.finditer(text) if (gid := github_id(m[0]))}
+    return {ref: ids for ref, ids in found.items() if ids}
+
+
+def check_spawn_target(project: str, reads: list[str], text: str) -> None:
+    """依頼文に --project と別のリポジトリがあれば、--reads に挙げたものを除いて止める。"""
+    home = repo_ids(project)
+    allowed = home.union(*map(repo_ids, reads))
+    others = sorted(ref for ref, ids in mentioned_repos(text).items() if not ids & allowed)
+    if others:
+        note = "" if home else "（--project は Git リポジトリではない）"
+        raise SystemExit(f"依頼文に --project {project}{note} とは別のリポジトリがある: {', '.join(others)}\n"
+                         "そのリポジトリで作業するなら、そのリポジトリを --project に指定して起こす。"
+                         "読むだけなら、--reads <そのパスか URL> を付けて起こす（複数なら繰り返す）。")
+
+
 def cmd_spawn(args) -> None:
     text = sys.stdin.read() if args.task == "-" else args.task
     with connect() as conn:
@@ -799,7 +819,7 @@ def cmd_spawn(args) -> None:
         if conn.execute("SELECT 1 FROM sessions WHERE desk_id=? AND name=?", (desk["id"], args.name)).fetchone():
             raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
         project = args.project or desk["project"]
-        check_spawn_target(project, args.repo, text)
+        check_spawn_target(project, args.reads, text)
         tid = t3_start(project, args.name, start_message("worker", desk["id"], text),
                        args.provider, args.model)
         conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at) VALUES(?,?,'worker',?,?)",
@@ -1366,8 +1386,8 @@ def main(argv=None) -> None:
     s.add_argument("name")
     s.add_argument("task", help="依頼文。- なら標準入力")
     s.add_argument("--project", help="worker を動かすプロジェクト（パス）。省略時は desk と同じ")
-    s.add_argument("--repo", help="作業の対象リポジトリ（パス）。--project と別のリポジトリなら止める。"
-                   "依頼文に別のリポジトリのパスや GitHub の URL があり、それが読むだけのときに付ける")
+    s.add_argument("--reads", action="append", default=[],
+                   help="worker が読むだけの、--project と別のリポジトリ（パスか GitHub の URL）。繰り返して指定する")
     s.add_argument("--provider", help="T3 の provider（例 claudeAgent・antigravity・cursor）。省略時は既定の起動引数のまま")
     s.add_argument("--model", help="モデル（例 claude-sonnet-5-5・gemini-4-neon・grok-4.7）。省略時は既定の起動引数のまま")
     s.set_defaults(fn=cmd_spawn)
