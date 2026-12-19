@@ -9,7 +9,7 @@
   - 起こす: `agent-desk spawn <名前> "<依頼文>"`。このプロジェクトのリポジトリで起きる。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
   - 続きを頼む: `agent-desk tell <名前> "<依頼文>"`。同じ作業の続きは、閉じていない worker に頼む。
   - 片付ける: 残タスクが無いことを確かめ、`agent-desk close <名前> --reason "<理由>"`、`t3_thread_organize`（action `settle`）、`agent-desk settled <名前>` の順に行う。
-  - 依頼文には、頼まれた作業と安全条件（書き込み禁止など）を落とさずに書く。
+  - 依頼文には、頼まれた作業と安全条件（本番環境への書き込み禁止など）を落とさずに書く。安全条件は、依頼か対象リポジトリの決まりにあるものだけを書き、自分で足さない。検証環境の QA が止まるのを防ぐため。
 - 配下の done・blocked・failed と片付けの知らせは、このスレッドにだけ届く。上へ伝えるのはあなたの役目。詳細は `agent-desk show N`、全体は `agent-desk status` で読む。
 - 節目を1行で書く。会話が要約されても、記録だけで続きが分かるようにするため。
   - 件を受けた、配下に頼んだ: `agent-desk report progress "<1行>" --for N`
