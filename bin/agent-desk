@@ -770,13 +770,11 @@ def git(*args: str) -> str | None:
 
 
 def repo_ids(ref: str) -> set[str]:
-    """パスか GitHub の URL が指すリポジトリの識別子（共有の .git と GitHub の owner/名前）。"""
     gid = github_id(ref)
     return {gid} if gid else path_repo_ids(ref)
 
 
 def path_repo_ids(path: str) -> set[str]:
-    """worktree は元のリポジトリと同じになる。絶対パスでなければ空。"""
     p = Path(path).expanduser()
     if not p.is_absolute():
         return set()
@@ -793,16 +791,17 @@ def path_repo_ids(path: str) -> set[str]:
     return ids
 
 
+def is_agent_config_path(path: str) -> bool:
+    return any(part.startswith(".") for part in Path(path).parts)
+
+
 def mentioned_repos(text: str) -> dict[str, set[str]]:
-    """依頼文のパスと GitHub の URL が指すリポジトリ。ドットで始まるディレクトリ（~/.claude の Skill など
-    エージェントの設定）を通るパスは、作業の対象ではなく指示の参照なので数えない。"""
-    paths = [p for p in REPO_PATH_RE.findall(text) if not any(part.startswith(".") for part in Path(p).parts)]
+    paths = [p for p in REPO_PATH_RE.findall(text) if not is_agent_config_path(p)]
     refs = paths + [m[0] for m in GITHUB_REPO_RE.finditer(text)]
     return {ref: ids for ref in refs if (ids := repo_ids(ref))}
 
 
 def check_spawn_target(project: str, reads: list[str], text: str) -> None:
-    """依頼文に --project と別のリポジトリがあれば、--reads に挙げたものを除いて止める。"""
     home = repo_ids(project)
     allowed = home.union(*map(repo_ids, reads))
     others = sorted(ref for ref, ids in mentioned_repos(text).items() if not ids & allowed)

@@ -196,7 +196,10 @@ class AgentDeskTest(unittest.TestCase):
                                   mentions=f"{app_b}/src/main.py:42")
         self.assert_spawn_refused("修正1", "https://github.com/example-org/app-b/pull/12。QA を続ける",
                                   mentions="github.com/example-org/app-b")
-        # --reads に挙げられるのはリポジトリだけ。リポジトリを含む親のディレクトリでは通さない
+
+    def test_spawn_reads_does_not_accept_the_parent_directory_of_a_repository(self):
+        app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
+        self.open_desk(cwd=app_a)
         self.assert_spawn_refused("修正1", f"{app_b}/README.md を直す", "--reads", str(self.tmp),
                                   mentions=f"{app_b}/README.md")
 
