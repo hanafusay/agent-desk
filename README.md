@@ -309,7 +309,7 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 ### 役割と流れ
 
 - front：利用者と話す。依頼は `agent-desk ask` で原文のまま渡す。作業とファイル編集は hook が止める。
-- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（`--provider` と `--model` で作業ごとにモデルを選べる）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
+- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（`--provider` と `--model` で作業ごとにモデルを選べる。依頼文に `--project` と別のリポジトリのパスや GitHub の URL があれば止まり、読むだけなら `--repo` で対象を示す）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
