@@ -1,4 +1,3 @@
-"""プロジェクト別オーケストレーターと巡回（cycle）のテスト。"""
 import importlib.machinery
 import importlib.util
 import json
@@ -15,7 +14,6 @@ from desk_case import BIN, DeskCase  # noqa: E402
 
 class ProjectTest(DeskCase):
     def open_project(self, *args):
-        """app-a を登録する。プロジェクト別オーケストレーターは既存のスレッド proj。"""
         app_a = self.git_repo("app-a")
         self.open_desk()
         self.run_cli("t-1", "project", "add", "app-a", "proj", "--path", str(app_a), *args)
@@ -27,7 +25,7 @@ class ProjectTest(DeskCase):
     def test_project_thread_spawns_and_hears_its_own_workers_only(self):
         app_a = self.open_project()
         self.assertIn("プロジェクト別オーケストレーター", self.run_cli("proj", "role").stdout)
-        self.run_cli("proj", "spawn", "修正1", "一覧を直す")  # t-3
+        self.run_cli("proj", "spawn", "修正1", "一覧を直す")
         self.assert_started_in(app_a)
         self.run_cli("t-3", "report", "blocked", "権限が無い")
         self.assertIn("[agent-desk] worker:修正1 blocked: 権限が無い (event 2)", self.sends_to("proj"))
@@ -49,7 +47,7 @@ class ProjectTest(DeskCase):
 
     def test_project_requests_are_tracked_one_by_one(self):
         self.open_project()
-        self.run_cli("t-1", "tell", "app-a", "一覧を直す")  # event 2
+        self.run_cli("t-1", "tell", "app-a", "一覧を直す")
         self.run_cli("t-1", "tell", "app-a", "帳票を直す")
         self.assertIn("--for 2", self.sends_to("proj")[0])
         self.run_cli("proj", "report", "blocked", "一覧の権限が無い", "--for", "2")
@@ -245,7 +243,7 @@ class ProjectTest(DeskCase):
 
     def test_follow_up_continues_the_same_request(self):
         self.open_project()
-        self.run_cli("t-1", "tell", "app-a", "一覧を直す")  # event 2
+        self.run_cli("t-1", "tell", "app-a", "一覧を直す")
         self.run_cli("proj", "report", "done", "一覧を直した", "--for", "2")
         self.run_cli("t-1", "tell", "app-a", "見出しも直す", "--for", "2")
         self.assertIn("event 2 の続き", self.sends_to("proj")[-1])
@@ -286,7 +284,7 @@ class ProjectTest(DeskCase):
     def test_another_desk_is_not_affected_by_the_project(self):
         app_a = self.open_project()
         self.hook("front-b", "user-prompt", {"prompt": "agent-desk front", "cwd": "/tmp"})
-        self.run_cli("front-b", "ask", "別の依頼")  # t-3
+        self.run_cli("front-b", "ask", "別の依頼")
         self.run_cli("t-3", "spawn", "修正1", "直す", "--project", str(app_a))
         for args in (("add", "app-a", "proj-b"), ("remove", "app-a")):
             self.assertNotEqual(self.run_cli("t-3", "project", *args, check=False).returncode, 0)
@@ -311,7 +309,6 @@ class ProjectTest(DeskCase):
         question.write_text("# 決めてほしいこと\n")
         self.run_cli("t-2", "report", "failed", "途中で落ちた")
         fake = Path(self.env["AGENT_DESK_T3"])
-        # dev-loop の問いの知らせだけを失敗させる
         fake.write_text(fake.read_text().replace("body=$(cat)", 'body=$(cat)\ncase "$body" in *dev-loop*) exit 1;; esac'))
         self.run_cli("x", "tick")
         self.assertTrue(any("cleanup" in s and "途中で落ちた" in s for s in self.sends_to("t-1")))
@@ -339,7 +336,7 @@ class ProjectTest(DeskCase):
 
     def test_answered_request_no_longer_shows_its_stop_until_it_stops_again(self):
         self.open_project()
-        self.run_cli("t-1", "tell", "app-a", "一覧を直す")  # event 2
+        self.run_cli("t-1", "tell", "app-a", "一覧を直す")
         self.run_cli("proj", "report", "blocked", "権限が無い", "--for", "2")
         self.run_cli("t-1", "answered", "2")
         self.assertNotIn("権限が無い", self.front_text().split("未解決")[1])
@@ -384,6 +381,18 @@ class ProjectTest(DeskCase):
         self.put_card("c1", reply_to={"kind": "t3", "thread_id": "proj"})
         self.front_text()
         self.assertIn("返送先", self.run_cli("front", "decide", "c1", "internal", check=False).stderr)
+
+    def test_project_and_its_workers_cannot_close_the_cards_of_others(self):
+        self.start_board()
+        self.open_project("--adopt", "エンジニア1")
+        self.put_card("c1")
+        self.run_cli("t-1", "report", "needs_decision", "選ぶ", "--card", "c1")
+        for thread in ("proj", "t-2"):
+            self.assertIn("decided は作った人が書く",
+                          self.run_cli(thread, "report", "decided", "社内だけ", "--card", "c1", check=False).stderr)
+        self.assertIn("card c1", self.front_text().split("未解決")[1])
+        self.run_cli("t-1", "report", "decided", "社内だけ", "--card", "c1")
+        self.assertNotIn("card c1", self.front_text().split("未解決")[1])
 
     def test_decision_report_must_name_its_request(self):
         self.start_board()
@@ -432,7 +441,8 @@ class ProjectTest(DeskCase):
             out = self.hook("t-1", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": command}})
             return out and out["permissionDecision"]
 
-        for command in ("bash -c 'agent-desk cycle app-a x'", "echo x | xargs /repo/bin/agent-desk cycle app-a"):
+        for command in ("bash -c 'agent-desk cycle app-a x'", "echo x | xargs /repo/bin/agent-desk cycle app-a",
+                        "bash -c 'agent-desk hook pre-tool'"):
             self.assertEqual(decision(command), "deny", command)
         self.assertIsNone(decision("agent-desk report progress 'agent-desk cycle を足した'"))
 
@@ -448,7 +458,6 @@ class ProjectTest(DeskCase):
         conn.row_factory = sqlite3.Row
 
         class Late:
-            """列の一覧を読んだ直後に、別のプロセスが同じ列を足した状態を作る。"""
             def execute(self, sql, *args):
                 rows = conn.execute(sql, *args)
                 if sql.startswith("PRAGMA"):

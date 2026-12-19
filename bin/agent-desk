@@ -45,7 +45,6 @@ BOARD_PUBLIC_URL = os.environ.get("DECISION_INBOX_PUBLIC_URL", "").rstrip("/")
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
 NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
 WAKE_FRONT = {"blocked", "failed", "delivered", "needs_decision"}
-# プロジェクト別オーケストレーターの report のうち、orchestrator に知らせ、どの依頼の報告か（--for）を必ず書かせるもの
 PROJECT_REPORTS = NOTIFY_ORCHESTRATOR | {"needs_decision"}
 FRONT_BLOCKED_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "spawn_agent",
                        "edit_file", "write_file", "replace_file_content", "multi_replace_file_content",
@@ -169,7 +168,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
 
 
 def add_columns(conn, table: str, columns: dict[str, str]) -> None:
-    """古い DB に足りない列を足す。更新の直後は複数のプロセスが同時に足すため、先に足されていた列は飛ばす。"""
+    """古い DB に足りない列を足す。"""
     have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
     for name, decl in columns.items():
         if name not in have:
@@ -230,17 +229,11 @@ def add_event(conn, desk_id, actor, kind, summary, body=None, link=None, card_ke
 
 CHILD_EVENTS = ("actor IN (SELECT 'worker:'||name FROM sessions "
                 "WHERE sessions.desk_id=events.desk_id AND role='worker' AND project{})")
-# front と orchestrator に見せる event。プロジェクト別オーケストレーターへの依頼と、配下の報告を除く
 FRONT_EVENTS = f"request_to IS NULL AND NOT {CHILD_EVENTS.format(' IS NOT NULL')}"
 
 
 def unresolved(conn, desk_id: str, project: str | None = None) -> list[sqlite3.Row]:
-    """止まったままの作業（最後の event が blocked/failed で、閉じていない worker）と、判断待ちのカード。
-
-    project を渡すと、そのプロジェクトの配下だけを返す。渡さなければ配下を除く。
-    プロジェクト別オーケストレーターは複数の依頼を並行して持つため、依頼（request_id）ごとに最後の event を見る。
-    カードの答え（decided）は、カードを書いた worker と別の受け持ちの人が書くことがあるため、範囲を絞らずに読む。
-    """
+    """止まったままの作業（最後の event が blocked/failed で、閉じていない worker）と、判断待ちのカード。"""
     scope = CHILD_EVENTS.format("=?") if project else FRONT_EVENTS
     rows = conn.execute(f"SELECT * FROM events WHERE desk_id=? AND ({scope} OR kind='decided') ORDER BY id",
                         (desk_id, project) if project else (desk_id,)).fetchall()
@@ -529,7 +522,6 @@ def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str, 
 
 
 def send_to_project(desk, project, text: str) -> None:
-    """プロジェクト別オーケストレーターへ送る。送れなければ、知らせが消えないよう orchestrator へ送る。"""
     try:
         t3_send(project["thread_id"], text)
     except (SystemExit, subprocess.SubprocessError) as e:
@@ -573,7 +565,6 @@ def stale_remind_due(w, event_id: int, last_at: float, now: float) -> bool:
 
 
 def run_step(desk_id: str, step, *args) -> bool:
-    """tick の処理の1つ。失敗しても残りを続けられるよう、記録だけする。"""
     try:
         step(*args)
         return True
@@ -600,7 +591,6 @@ def remind_workers(conn, desk, now: float) -> None:
     機械では「その worker の仕事が終わった」と決められないため。同じ候補は再送間隔（既定6時間）ごとに知らせ直す。
     """
     desk_id = desk["id"]
-    # プロジェクト別オーケストレーターと巡回（cycle）中の worker は、終えて待っているのが普通の状態なので候補にしない
     workers = conn.execute("SELECT * FROM sessions WHERE desk_id=? AND role='worker' AND closed_at IS NULL "
                            "AND thread_id NOT IN (SELECT thread_id FROM projects) "
                            "AND (cycle_at IS NULL OR cycle_at<?)", (desk_id, now - CYCLE_RESIDENT_SECONDS)).fetchall()
@@ -701,8 +691,6 @@ def send_cleanup(conn, desk, project, now: float, finished, stale, to_settle, un
         conn.execute("UPDATE events SET reminded_at=? WHERE id=?", (now, e["id"]))
 
 
-# ---------- プロジェクト別オーケストレーター ----------
-
 PROJECT_T3_TIMEOUT = 10
 PROJECT_RESUME_GRACE_SECONDS = int(os.environ.get("AGENT_DESK_PROJECT_RESUME_GRACE_SECONDS", "120"))
 PROJECT_UNREADABLE_SECONDS = int(os.environ.get("AGENT_DESK_PROJECT_UNREADABLE_SECONDS", "600"))
@@ -721,7 +709,6 @@ def check_projects(conn, desk_id: str, now: float) -> None:
 
 
 def check_project(conn, desk, p, now: float) -> None:
-    """失敗で止まったプロジェクト別オーケストレーターに1回だけ再開を頼み、戻らなければ orchestrator に1回知らせる。"""
     try:
         info = t3_thread_info(p["thread_id"], timeout=PROJECT_T3_TIMEOUT)
     except subprocess.SubprocessError:
@@ -737,7 +724,6 @@ def check_project(conn, desk, p, now: float) -> None:
     told_unreadable = p["unreadable_since"] is not None and now - p["unreadable_since"] >= PROJECT_UNREADABLE_SECONDS
     conn.execute("UPDATE projects SET unreadable_since=NULL WHERE name=?", (p["name"],))
     if not stopped or told_unreadable:
-        # 戻った後にまた止まったら知らせ直す。読めない間の知らせは、失敗の知らせの代わりにしない
         conn.execute("UPDATE projects SET alerted_at=NULL WHERE name=?", (p["name"],))
         p = project_named(conn, desk["id"], p["name"])
     if not stopped:
@@ -746,7 +732,6 @@ def check_project(conn, desk, p, now: float) -> None:
     elif status != "failed":
         alert_project(conn, desk, p, now, f"中断された（T3: {status}）。自動では再開していない")
     elif p["resumed_at"] is None:
-        # 送る途中で tick が止まっても2回送らないよう、先に記録する
         conn.execute("UPDATE projects SET resumed_at=? WHERE name=?", (now, p["name"]))
         try:
             t3_send(p["thread_id"], PROJECT_RESUME_TEXT, timeout=PROJECT_T3_TIMEOUT)
@@ -766,10 +751,6 @@ def alert_project(conn, desk, project, now: float, reason: str) -> None:
 
 
 def pending_questions(project) -> list[str]:
-    """dev-loop の台帳にある未回答の問い。リポジトリからの相対パスで返す。
-
-    パスはスレッドへ送る文に入るため、決まった形の名前だけを返す。
-    """
     found = []
     for q in sorted(Path(project["path"]).glob(DEV_LOOP_PENDING)):
         path = str(q.relative_to(project["path"]))
@@ -781,10 +762,8 @@ def pending_questions(project) -> list[str]:
 
 
 def tell_new_questions(conn, desk, p) -> None:
-    """dev-loop の台帳に増えた未回答の問いを、プロジェクト別オーケストレーターに知らせる。"""
     told = {r["path"] for r in conn.execute("SELECT path FROM project_questions WHERE project=?", (p["name"],))}
     pending = pending_questions(p)
-    # 答えが確定した問いを忘れ、同じ名前でもう一度出た問いも知らせる
     conn.executemany("DELETE FROM project_questions WHERE project=? AND path=?",
                      [(p["name"], q) for q in told.difference(pending)])
     new = [q for q in pending if q not in told]
@@ -795,7 +774,6 @@ def tell_new_questions(conn, desk, p) -> None:
 
 
 def remind_requests(conn, desk, p, now: float) -> None:
-    """報告の無いまま止まった依頼を、プロジェクト別オーケストレーターに知らせる。2回目からは orchestrator にも送る。"""
     silent = []
     for r in open_requests(conn, p):
         last = conn.execute("SELECT * FROM events WHERE request_id=? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
@@ -819,7 +797,6 @@ def remind_requests(conn, desk, p, now: float) -> None:
 
 
 def project_context(conn, project) -> str:
-    """会話の要約やスレッドの交代の後でも、記録だけで続きが分かるように渡す一覧。"""
     name = project["name"]
     children = conn.execute("SELECT * FROM sessions WHERE project=? AND closed_at IS NULL ORDER BY name",
                             (name,)).fetchall()
@@ -836,7 +813,6 @@ def project_context(conn, project) -> str:
     return "\n".join(lines)
 
 
-# 回答済みのカードを登録し直すと、判断ボードが答えを消して判断待ちに戻すため
 CARD_REPLY_GUIDE = ("先に判断ボードで、回答済みかを1枚ずつ確かめる。回答済みなら、カードは登録し直さず、"
                     "答えを引き継いで decided を書く。")
 
@@ -866,7 +842,6 @@ def check_project_add(conn, desk_id: str, current, args) -> None:
 
 
 def cmd_project_add(args) -> None:
-    """今あるスレッドをプロジェクト別オーケストレーターにする。登録済みなら、スレッドと設定を付け替える。"""
     with connect() as conn:
         sess = me(conn)
         if sess["role"] != "orchestrator":
@@ -893,7 +868,7 @@ def cmd_project_add(args) -> None:
                 conn.execute("UPDATE projects SET path=?, thread_id=?, send_to=?, guide=?, resumed_at=NULL, "
                              "unreadable_since=NULL, alerted_at=NULL WHERE name=?", (path, new, send_to, guide, name))
                 conn.execute("UPDATE sessions SET thread_id=? WHERE thread_id=?", (new, current["thread_id"]))
-                if old:  # 新しいスレッドは前の知らせを読んでいない
+                if old:
                     conn.execute("DELETE FROM project_questions WHERE project=?", (name,))
             else:
                 conn.execute("INSERT INTO projects(name,desk_id,path,thread_id,send_to,guide) VALUES(?,?,?,?,?,?)",
@@ -930,9 +905,7 @@ def cmd_project_remove(args) -> None:
         requests = open_requests(conn, p)
         conn.execute("BEGIN IMMEDIATE")
         try:
-            # 残すと、同じ名前で登録し直したときに進行中へ戻り、前の版では front の未回答の依頼に見える
             conn.executemany("UPDATE events SET answered_by=0 WHERE id=?", [(r["id"],) for r in requests])
-            # 同じ名前を後で使う worker や登録に、依頼ごとの古い blocked を引き継がせない
             conn.execute("UPDATE events SET request_id=NULL WHERE desk_id=? AND actor=?",
                          (p["desk_id"], f"worker:{p['name']}"))
             add_event(conn, p["desk_id"], f"worker:{p['name']}", "progress", "プロジェクト別オーケストレーターの登録を外した")
@@ -951,7 +924,6 @@ def cmd_project_remove(args) -> None:
 
 
 def cmd_cycle(args) -> None:
-    """jobd から定期的に: worker のスレッドへ巡回を1回分頼む。途中で止まっていれば頼み直し、続けば知らせる。"""
     if os.environ.get("T3CODE_THREAD_ID"):
         raise SystemExit("cycle は定期実行だけが使う。スレッドからは `agent-desk tell` で頼む。")
     prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
@@ -981,7 +953,7 @@ def cmd_cycle(args) -> None:
             conn.execute("UPDATE sessions SET cycle_alert_event=NULL WHERE thread_id=?", (w["thread_id"],))
             last = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=? AND actor=?",
                                 (w["desk_id"], actor_of(w))).fetchone()[0]
-            if last == w["cycle_alert_event"]:  # worker が自分で書いた blocked は消さない
+            if last == w["cycle_alert_event"]:
                 add_event(conn, w["desk_id"], actor_of(w), "progress", "止まっていた巡回が再開した")
 
 
@@ -992,11 +964,10 @@ def alert_cycle(conn, w, reason: str) -> None:
     eid = add_event(conn, desk["id"], actor_of(w), "blocked", reason)
     try:
         if w["project"]:
-            # プロジェクト別オーケストレーターも T3 で動くため、T3 の障害で両方が止まっても気づけるよう orchestrator にも送る
             t3_send(desk["orchestrator_thread"], f"[agent-desk] {actor_of(w)} blocked: {reason} (event {eid})")
         after_event(conn, desk, eid, "blocked", actor_of(w), reason, project=w["project"])
     except BaseException:
-        conn.execute("DELETE FROM events WHERE id=?", (eid,))  # 次の回で知らせ直す
+        conn.execute("DELETE FROM events WHERE id=?", (eid,))
         raise
     conn.execute("UPDATE sessions SET cycle_alert_event=? WHERE thread_id=?", (eid, w["thread_id"]))
 
@@ -1077,7 +1048,6 @@ def role_and_context(conn, sess) -> str:
 
 
 def guide_text(project) -> list[str]:
-    """登録のときに渡された、このプロジェクトだけの進め方。読めなくても役割の指示は渡す。"""
     if not project["guide"]:
         return []
     try:
@@ -1288,7 +1258,6 @@ def check_spawn_target(project: str, reads: list[str], text: str) -> None:
 
 
 def manager(conn):
-    """worker を受け持つ呼び出し元。(セッション, プロジェクト) を返し、orchestrator ならプロジェクトは None。"""
     sess = me(conn)
     own = project_of_thread(conn, sess["thread_id"])
     if sess["role"] != "orchestrator" and not own:
@@ -1297,7 +1266,6 @@ def manager(conn):
 
 
 def check_spawn_owner(conn, desk_id: str, own, project: str) -> None:
-    """登録したプロジェクトの worker は、そのプロジェクト別オーケストレーターだけが起こす。"""
     target = repo_ids(project)
     if own:
         if not target & path_repo_ids(own["path"]):
@@ -1370,7 +1338,6 @@ def cmd_tell(args) -> None:
 
 
 def tell_project(conn, project, head: str, text: str, request_id: int | None) -> None:
-    """プロジェクト別オーケストレーターへ依頼を渡す。request_id があれば、その依頼の続きとして渡す。"""
     kind = "progress" if request_id else "request"
     eid = add_event(conn, project["desk_id"], "orchestrator", kind, text, body=text,
                     request_to=project["name"], request_id=request_id)
@@ -1502,6 +1469,8 @@ def cmd_report(args) -> None:
         elif own and args.request_id is None and args.kind in PROJECT_REPORTS and (waiting := open_requests(conn, own)):
             raise SystemExit("どの依頼の報告かを --for <event> で書く。どれでもなければ --for 0:\n"
                              + "\n".join("- " + fmt(r) for r in waiting))
+        if args.kind == "decided" and args.card and (own or sess["project"]):
+            check_card_author(conn, desk["id"], args.card, actor)
         card = None
         if args.kind == "needs_decision":
             if sess["project"]:
@@ -1528,10 +1497,17 @@ def cmd_report(args) -> None:
         print(f"event {eid} を記録した。")
 
 
+def check_card_author(conn, desk_id: str, key: str, actor: str) -> None:
+    author = conn.execute("SELECT actor FROM events WHERE desk_id=? AND kind='needs_decision' AND card_key=? "
+                          "ORDER BY id DESC LIMIT 1", (desk_id, key)).fetchone()
+    if author and author["actor"] != actor:
+        raise SystemExit(f"カード {key} は {author['actor']} が作った。decided は作った人が書く。")
+
+
 def needs_decision_card(key: str | None, reply_threads: set[str | None], owner: str = "orchestrator") -> dict:
     """needs_decision に付けるカードを判断ボードから読む。front に題を渡すため、判断を待つカードしか受けない。
 
-    返送先が report した本人（orchestrator かプロジェクト別オーケストレーター）のカードだけを受ける。他の desk やスレッド宛てのカードを、
+    返送先が report した本人のカードだけを受ける。他の desk やスレッド宛てのカードを、
     この desk の front の会話から決定させないため。
     """
     if not key:
@@ -1865,8 +1841,7 @@ def is_plain_agent_desk(command: str) -> bool:
     return bool(tokens) and tokens[0] in ("agent-desk", str(Path(__file__).resolve()))
 
 
-# bash -c '…' のように、引用符の中から呼ぶ形
-NESTED_CYCLE_RE = re.compile(r"agent-desk[\"']?\s+[\"']?cycle\b")
+NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\"']?\s+[\"']?(?:hook|cycle)\b")
 CARD_PUT_COMMAND = "decision-inbox put"
 WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "statev2.sqlite", CARD_PUT_COMMAND)
 
@@ -1903,8 +1878,8 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
                 if not isinstance(command, str):
                     command = ""
             subs = agent_desk_subcommands(command)
-            nested_cycle = not is_plain_agent_desk(command) and NESTED_CYCLE_RE.search(command)
-            if "hook" in subs or "cycle" in subs or nested_cycle:
+            nested = not is_plain_agent_desk(command) and NESTED_INTERNAL_CALL_RE.search(command)
+            if "hook" in subs or "cycle" in subs or nested:
                 deny("`agent-desk hook` と `agent-desk cycle` は T3・エージェントの hook・定期実行が呼ぶもので、Bash からは呼ばない。",
                      agy=agy)
                 return

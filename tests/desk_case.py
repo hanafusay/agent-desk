@@ -1,4 +1,3 @@
-"""agent-desk のテストの共通部分。t3 は偽物に置き換え、送った内容をファイルへ記録する。"""
 import importlib.machinery
 import importlib.util
 import json
@@ -128,7 +127,7 @@ class DeskCase(unittest.TestCase):
     def run_cli(self, thread, *args, stdin=None, check=True, via_hook=True):
         env = {**self.env, "T3CODE_THREAD_ID": thread}
         if args[0] == "cycle":
-            del env["T3CODE_THREAD_ID"]  # 定期実行から呼ばれる形にする
+            del env["T3CODE_THREAD_ID"]
         if via_hook and args[0] not in ("hook", "tick"):
             # 本物と同じく、Bash ツールの前に pre-tool hook が呼び出しを記録する
             payload = {"tool_name": "Bash", "tool_input": {"command": "agent-desk " + shlex.join(args)}}
