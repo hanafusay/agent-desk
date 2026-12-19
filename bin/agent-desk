@@ -751,7 +751,8 @@ def cmd_intake(args) -> None:
 REPO_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~/])(~?/(?!/)[^\s'\"`<>()（）「」『』、。，,]+)")
 GITHUB_REPO_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?<![^/]/)github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 GITHUB_NON_REPO_OWNERS = {"orgs", "users", "user-attachments", "settings", "apps", "marketplace", "sponsors", "topics",
-                          "notifications", "search", "issues", "pulls", "features", "login"}
+                          "notifications", "advisories", "search", "issues", "pulls", "features", "login"}
+AGENT_CONFIG_DIRS = {".claude", ".agents", ".codex", ".cursor", ".gemini"}
 
 
 def github_id(text: str) -> str | None:
@@ -774,15 +775,24 @@ def repo_ids(ref: str) -> set[str]:
     return {gid} if gid else path_repo_ids(ref)
 
 
+def strip_trailing_prose(part: str) -> str:
+    return re.match(r"[A-Za-z0-9_.-]*", part)[0].rstrip(".")
+
+
+def nearest_dir(path: Path) -> Path:
+    while not path.is_dir():
+        name = strip_trailing_prose(path.name)
+        if name and path.with_name(name).is_dir():
+            return path.with_name(name)
+        path = path.parent
+    return path
+
+
 def path_repo_ids(path: str) -> set[str]:
     p = Path(path).expanduser()
-    if not p.is_absolute():
+    if not p.is_absolute() and not p.exists():  # T3 のプロジェクト ID
         return set()
-    while not p.is_dir():
-        if p.parent == p:
-            return set()
-        p = p.parent
-    common = git("-C", str(p), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = git("-C", str(nearest_dir(p.absolute())), "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
         return set()
     ids = {str(Path(common).resolve())}
@@ -791,8 +801,23 @@ def path_repo_ids(path: str) -> set[str]:
     return ids
 
 
+def has_config_dir(path: Path) -> bool:
+    return not AGENT_CONFIG_DIRS.isdisjoint(map(strip_trailing_prose, path.parts))
+
+
 def is_agent_config_path(path: str) -> bool:
-    return any(part.startswith(".") for part in Path(path).parts)
+    p = Path(os.path.normpath(Path(path).expanduser()))
+    if not has_config_dir(p):
+        return False
+    out = git("-C", str(nearest_dir(p)), "rev-parse", "--path-format=absolute",
+              "--git-dir", "--git-common-dir", "--show-toplevel")
+    if out:
+        git_dir, common, top = out.splitlines()
+        in_linked_worktree = git_dir != common
+        if in_linked_worktree:
+            p, top = p.resolve(), Path(top).resolve()
+            return p.is_relative_to(top) and has_config_dir(p.relative_to(top))
+    return True
 
 
 def mentioned_repos(text: str) -> dict[str, set[str]]:
@@ -807,7 +832,8 @@ def check_spawn_target(project: str, reads: list[str], text: str) -> None:
     others = sorted(ref for ref, ids in mentioned_repos(text).items() if not ids & allowed)
     if others:
         note = "" if home else "（--project は Git リポジトリのパスではない）"
-        raise SystemExit(f"依頼文に --project {project}{note} とは別のリポジトリがある: {', '.join(others)}\n"
+        unknown = "".join(f"--reads {r} はリポジトリのパスでも URL でもない。\n" for r in reads if not repo_ids(r))
+        raise SystemExit(f"依頼文に --project {project}{note} とは別のリポジトリがある: {', '.join(others)}\n{unknown}"
                          "そのリポジトリで作業するなら、そのリポジトリを --project に指定して起こす。"
                          "読むだけなら、--reads <そのパスか URL> を付けて起こす（複数なら繰り返す）。")
 

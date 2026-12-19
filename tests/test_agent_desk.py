@@ -223,14 +223,66 @@ class AgentDeskTest(unittest.TestCase):
 
     def test_spawn_accepts_repositories_the_worker_only_reads(self):
         app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
-        agent_config = self.git_repo(".agent-config")
+        agent_config = self.git_repo(".claude")
         self.open_desk(cwd=app_a)
         self.spawn("修正1", f"Read {agent_config}/skills/x/worker.md first. {app_b}/.agents/skills/y/SKILL.md に従う")
         self.assert_started_in(app_a)
         self.spawn("修正2", f"{app_b}/docs/a.md と https://github.com/example-org/app-c/issues/1 を読んで直す",
                    "--reads", str(app_b), "--reads", "https://github.com/example-org/app-c")
         self.assert_started_in(app_a)
+        for i, mention in enumerate((f"{agent_config}の設定", f"{agent_config}: 設定", f"{app_b}/.claudeの設定")):
+            with self.subTest(mention=mention):
+                self.spawn(f"設定{i}", f"{mention} を読む")
+                self.assert_started_in(app_a)
         self.spawn("修正3", "画像 https://github.com/user-attachments/assets/abc を PR に付ける")
+        self.assert_started_in(app_a)
+
+    def test_spawn_refuses_paths_under_dot_directories_that_are_not_agent_config(self):
+        app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
+        self.open_desk(cwd=app_a)
+        refused = [f"{app_b}/.gitignore", f"{app_b}/.github/workflows/ci.yml", f"{app_a}/../app-b/src/main.py"]
+        for parent in (self.tmp / ".t3/worktrees", app_b / ".claude/worktrees"):
+            worktree = parent / "fix"
+            subprocess.run(["git", "-C", str(app_b), "worktree", "add", "-q", "-b", parent.parent.name.strip("."),
+                            str(worktree)], check=True)
+            refused += [f"{worktree}/src/main.py", f"{worktree}の変更"]
+        for path in refused:
+            with self.subTest(path=path):
+                self.assert_spawn_refused("修正1", f"{path} を直す", mentions=path)
+        self.spawn("修正1", f"{worktree}/.claude/skills/x/SKILL.md に従う")
+        self.assert_started_in(app_a)
+
+    def test_spawn_refuses_a_repository_root_followed_by_text(self):
+        app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
+        self.open_desk(cwd=app_a)
+        for mention in (f"{app_b}のREADME", f"{app_b}:", f"{app_b}.", f"{app_b}の{'説明' * 100}"):
+            with self.subTest(mention=mention):
+                self.assert_spawn_refused("修正1", f"{mention} を直す", mentions=mention)
+
+    def test_spawn_accepts_relative_project_and_reads(self):
+        app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
+        self.open_desk(cwd=app_a)
+        relative_a, relative_b = os.path.relpath(app_a), os.path.relpath(app_b)
+        self.spawn("修正1", f"{app_a}/x を直す。{app_b}/y は読むだけ", "--project", relative_a, "--reads", relative_b)
+        self.assert_started_in(relative_a)
+
+    def test_spawn_tells_which_reads_is_not_a_repository(self):
+        app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
+        self.open_desk(cwd=app_a)
+        p = self.spawn("修正1", f"{app_b}/y を読む", "--reads", "no-such-dir", check=False)
+        self.assertIn("--reads no-such-dir はリポジトリのパスでも URL でもない", p.stderr)
+
+    def test_spawn_does_not_take_a_project_id_for_the_current_directory(self):
+        app_a = self.git_repo("app-a")
+        self.open_desk(cwd=app_a)
+        p = self.spawn("修正1", f"{app_a}/x を直す", "--project", "proj-123", check=False)
+        self.assertIn("--project proj-123（--project は Git リポジトリのパスではない）", p.stderr)
+
+    def test_spawn_ignores_github_com_inside_a_path_and_advisories(self):
+        app_a = self.git_repo("app-a")
+        self.open_desk(cwd=app_a)
+        self.spawn("修正1", f"{self.tmp}/src/github.com/example-org/app-c/a.go と "
+                   "https://github.com/advisories/GHSA-abcd-1234-abcd を読む")
         self.assert_started_in(app_a)
 
     def test_model_alone_keeps_default_provider(self):
