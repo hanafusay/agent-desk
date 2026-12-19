@@ -317,6 +317,39 @@ front へは通知を送らない。利用者が話しかけたとき、hook が
 front が返事を書いている間は起こさない。jobd の `agent-desk:tick` が毎分判定し直し、返事が終わってもまだ渡していなければ起こす。
 利用者が直前に話していても待たない。利用者はその答えを待っていることが多いため。
 
+### プロジェクト別オーケストレーター
+
+1つのプロジェクトの件を受け持ち、自分の配下の worker を起こすスレッド。今ある T3 のスレッドを、orchestrator が登録する。
+
+```sh
+agent-desk project add app-a <スレッド ID> --path /repos/app-a --send-to <返信先のスレッド ID> --adopt <今ある worker> --dry-run
+agent-desk tell app-a "<依頼文>"
+agent-desk project remove app-a
+```
+
+- DB の上では worker のまま登録し、`projects` に名前・パス・スレッドを残す。前の版の agent-desk は `projects` を読まないので、そのまま開ける。
+- 登録したプロジェクトの worker は、orchestrator の `spawn` では起こせない。
+- 配下の報告はプロジェクト別オーケストレーターだけに届き、front と orchestrator には知らせない（`agent-desk status` では読める）。cleanup で知らせた後も止まったままなら、orchestrator にも送る。
+- `tell` で渡した依頼には event の番号が付く。プロジェクト別オーケストレーターは `report --for <event>` で、どの依頼の報告かを書く（どれでもなければ `--for 0`）。続きの指示は `tell --for <event>` で、元の依頼の番号のまま渡す。
+- worker と違い、判断カードを作れる。スレッドへの送信は `--send-to` の先だけを hook が通す。
+- `dev-loop` の台帳（`.claude/dev-loop/state/questions/*/pending/`）に増えた未回答の問いを、cleanup の間隔で知らせる。
+- 登録は desk ごとで、ほかの desk の `spawn` は止めない。
+- 登録を外すと、途中だった依頼の一覧を出す。前の版に戻すときは、先に登録を外す。
+- スレッドが失敗で止まると、`agent-desk tick` が1回だけ再開を頼む。戻らないとき、中断されたとき、10分続けて状態を読めないときは、orchestrator に1回知らせる。
+
+### 巡回（cycle）
+
+同じ worker に、決まった依頼を繰り返し頼む。jobd などの定期実行だけが呼ぶ。desk のスレッドからは hook が止める。
+
+```sh
+agent-desk cycle <worker の名前> - < prompt.md
+```
+
+- 前の巡回が動いている間（裏の処理が残っている間を含む）は頼まない。60分（`--max-busy`）を超えたら知らせる。
+- 失敗や中断で止まっていれば、次の巡回を頼む。2回続いたら知らせる。止めたいときは定期実行を止める。実行の間隔は `--max-busy` より短くする。
+- T3 を読めないときは、終了コード1で終わる。
+- 巡回している間（最後の依頼から1時間以内）は、片付けの候補にしない。
+
 ### 判断を会話でも答える
 
 判断待ちのカードの中身は判断ボードだけに出し、front の会話にはカードの題と判断ボードのリンクだけを出す。利用者はどちらで答えてもよい。
@@ -462,7 +495,7 @@ jobd の `agent-desk:tick` を止める。
 ### テスト
 
 ```
-python3 -m unittest tests/test_agent_desk.py
+python3 -m unittest tests/test_agent_desk.py tests/test_projects.py
 ```
 
 ### 環境変数
@@ -476,4 +509,6 @@ python3 -m unittest tests/test_agent_desk.py
 | `AGENT_DESK_CLEANUP_RESEND_SECONDS` | `21600` | 同じ worker の片付け候補・未 settle を知らせ直す間隔（秒） |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |
+| `AGENT_DESK_PROJECT_RESUME_GRACE_SECONDS` | `120` | プロジェクト別オーケストレーターに再開を頼んでから、戻ったかを判定するまでの秒数 |
+| `AGENT_DESK_PROJECT_UNREADABLE_SECONDS` | `600` | プロジェクト別オーケストレーターの状態を読めないまま、orchestrator に知らせるまでの秒数 |
 | `AGENT_DESK_INTAKE_SCRIPT` | 未設定 | `agent-desk intake` が呼ぶ受付スクリプトのパス。未設定のときは受付機能を使えない |
