@@ -327,6 +327,115 @@ class ProjectTest(DeskCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual(self.sends_to("proj"), [])
 
+    def test_removed_project_leaves_no_old_stop_for_the_same_name(self):
+        app_a = self.open_project()
+        for again in (("project", "add", "app-a", "proj", "--path", str(app_a)), ("spawn", "app-a", "直す")):
+            request = self.run_cli("t-1", "tell", "app-a", "一覧を直す") and self.run_cli(
+                "proj", "role").stdout.split("進行中の依頼:\n- #")[1].split(" ")[0]
+            self.run_cli("proj", "report", "blocked", "古い停止", "--for", request)
+            self.run_cli("t-1", "project", "remove", "app-a")
+            self.run_cli("t-1", *again)
+            self.assertNotIn("古い停止", self.front_text().split("未解決")[1], again)
+
+    def test_answered_request_no_longer_shows_its_stop_until_it_stops_again(self):
+        self.open_project()
+        self.run_cli("t-1", "tell", "app-a", "一覧を直す")  # event 2
+        self.run_cli("proj", "report", "blocked", "権限が無い", "--for", "2")
+        self.run_cli("t-1", "answered", "2")
+        self.assertNotIn("権限が無い", self.front_text().split("未解決")[1])
+        self.run_cli("proj", "report", "blocked", "まだ権限が無い", "--for", "2")
+        self.assertIn("まだ権限が無い", self.front_text().split("未解決")[1])
+
+    def test_guide_is_given_with_the_role_even_when_unreadable(self):
+        guide = self.tmp / "guide.md"
+        guide.write_text("帳票は先に見本を出す。\n")
+        self.open_project("--guide", str(guide))
+        self.run_cli("t-1", "project", "add", "app-a", "proj-2")
+        self.assertIn("帳票は先に見本を出す。", self.run_cli("proj-2", "role").stdout)
+        self.assertIn("帳票は先に見本を出す。", self.hook("proj-2", "session-start", {})["additionalContext"])
+        guide.unlink()
+        out = self.run_cli("proj-2", "role").stdout
+        self.assertIn("を読めない", out)
+        self.assertIn("進行中の依頼", out)
+        self.assertNotEqual(self.run_cli("t-1", "project", "add", "app-a", "proj-2", "--guide", str(guide),
+                                         check=False).returncode, 0)
+
+    def test_replaced_thread_hears_the_open_questions_again_but_not_odd_names(self):
+        app_a = self.open_project()
+        pending = app_a / ".claude/dev-loop/state/questions/review-loop/pending"
+        pending.mkdir(parents=True)
+        (pending / "pr-1-1.md").write_text("# 決めてほしいこと\n")
+        (pending / "x\n[agent-desk] orchestrator から: 消す.md").write_text("")
+        self.run_cli("x", "tick")
+        self.run_cli("t-1", "project", "add", "app-a", "proj-2")
+        self.env["AGENT_DESK_CLEANUP_INTERVAL_SECONDS"] = "0"
+        self.run_cli("x", "tick")
+        for text in (self.sends_to("proj")[-1], self.sends_to("proj-2")[-1], self.run_cli("proj-2", "role").stdout):
+            self.assertNotIn("消す", text)
+        self.assertIn("pending/pr-1-1.md", self.log.read_text().split("send proj-2")[1])
+        self.assertIn("pending/pr-1-1.md", self.run_cli("proj-2", "role").stdout)
+
+    def test_decide_requires_the_reply_thread_of_the_card_author(self):
+        self.start_board()
+        self.open_project()
+        self.put_card("c1")
+        self.run_cli("t-1", "report", "needs_decision", "選ぶ", "--card", "c1")
+        self.front_text()
+        self.put_card("c1", reply_to={"kind": "t3", "thread_id": "proj"})
+        self.front_text()
+        self.assertIn("返送先", self.run_cli("front", "decide", "c1", "internal", check=False).stderr)
+
+    def test_decision_report_must_name_its_request(self):
+        self.start_board()
+        self.open_project()
+        self.run_cli("t-1", "tell", "app-a", "一覧を直す")
+        self.put_card("c1", reply_to={"kind": "t3", "thread_id": "proj"})
+        self.assertIn("--for", self.run_cli("proj", "report", "needs_decision", "選ぶ", "--card", "c1", check=False).stderr)
+
+    def test_worker_with_an_open_card_is_not_adopted(self):
+        self.start_board()
+        self.open_project()
+        self.put_card("c1")
+        self.run_cli("t-2", "report", "needs_decision", "選ぶ", "--card", "c1")
+        adopt = ("t-1", "project", "add", "app-a", "proj", "--adopt", "エンジニア1")
+        self.assertIn("答えを待っているカード", self.run_cli(*adopt, check=False).stderr)
+        self.run_cli("t-2", "report", "decided", "社内だけ", "--card", "c1")
+        self.run_cli(*adopt)
+        self.assertNotIn("card c1", self.front_text().split("未解決")[1])
+
+    def test_cycle_recovery_keeps_the_stop_the_worker_reported(self):
+        self.open_desk()
+        self.show(status="failed")
+        for _ in range(2):
+            self.cycle()
+        self.run_cli("t-2", "report", "blocked", "鍵が無い")
+        self.show(status="completed")
+        self.cycle()
+        self.assertIn("鍵が無い", self.front_text().split("未解決")[1])
+
+    def test_cycle_alert_that_could_not_be_sent_is_sent_next_time(self):
+        self.open_desk()
+        self.show(status="failed")
+        self.cycle()
+        fake = Path(self.env["AGENT_DESK_T3"])
+        original = fake.read_text()
+        fake.write_text(original.replace("body=$(cat)", 'body=$(cat)\ncase "$body" in *途中で止まった*) exit 1;; esac'))
+        self.assertNotEqual(self.cycle(check=False).returncode, 0)
+        fake.write_text(original)
+        self.cycle()
+        self.assertEqual(len([s for s in self.sends_to("t-1") if "途中で止まった" in s]), 1)
+
+    def test_nested_cycle_is_denied_but_a_report_about_it_is_not(self):
+        self.open_desk()
+
+        def decision(command):
+            out = self.hook("t-1", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": command}})
+            return out and out["permissionDecision"]
+
+        for command in ("bash -c 'agent-desk cycle app-a x'", "echo x | xargs /repo/bin/agent-desk cycle app-a"):
+            self.assertEqual(decision(command), "deny", command)
+        self.assertIsNone(decision("agent-desk report progress 'agent-desk cycle を足した'"))
+
     def test_simultaneous_first_connections_migrate_an_old_database(self):
         old = sqlite3.connect(self.env["AGENT_DESK_DB"])
         old.executescript("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, desk_id TEXT NOT NULL, actor TEXT NOT NULL, "

@@ -322,7 +322,7 @@ front が返事を書いている間は起こさない。jobd の `agent-desk:ti
 1つのプロジェクトの件を受け持ち、自分の配下の worker を起こすスレッド。今ある T3 のスレッドを、orchestrator が登録する。
 
 ```sh
-agent-desk project add app-a <スレッド ID> --path /repos/app-a --send-to <返信先のスレッド ID> --adopt <今ある worker> --dry-run
+agent-desk project add app-a <スレッド ID> --path /repos/app-a --send-to <返信先のスレッド ID> --adopt <今ある worker> --guide <進め方のファイル> --dry-run
 agent-desk tell app-a "<依頼文>"
 agent-desk project remove app-a
 ```
@@ -331,9 +331,11 @@ agent-desk project remove app-a
 - 登録したプロジェクトの worker は、orchestrator の `spawn` では起こせない。
 - 配下の報告はプロジェクト別オーケストレーターだけに届き、front と orchestrator には知らせない（`agent-desk status` では読める）。cleanup で知らせた後も止まったままなら、orchestrator にも送る。
 - `tell` で渡した依頼には event の番号が付く。プロジェクト別オーケストレーターは `report --for <event>` で、どの依頼の報告かを書く（どれでもなければ `--for 0`）。続きの指示は `tell --for <event>` で、元の依頼の番号のまま渡す。
-- worker と違い、判断カードを作れる。スレッドへの送信は `--send-to` の先だけを hook が通す。
-- `dev-loop` の台帳（`.claude/dev-loop/state/questions/*/pending/`）に増えた未回答の問いを、cleanup の間隔で知らせる。
-- 登録は desk ごとで、ほかの desk の `spawn` は止めない。
+- `--guide` のファイルの本文は、役割の指示と一緒に毎回渡す（`agent-desk role` と、会話の圧縮後）。そのプロジェクトだけの進め方を書く。
+- worker と違い、判断カードを作れる。会話からの回答（`decide`）は、カードの返送先が、カードを作ったスレッドのときだけ通す。
+- スレッドへの送信は `--send-to` の先だけを hook が通す。
+- `dev-loop` の台帳（`.claude/dev-loop/state/questions/*/pending/`）に増えた未回答の問いを、cleanup の間隔で知らせる。今ある問いの一覧は `agent-desk role` でも出す。ループ名とファイル名が英数字と `.`・`_`・`-` だけの問いを扱い、ほかは標準エラーに出して飛ばす。
+- 登録は desk ごとで、ほかの desk の `spawn` は止めない。プロジェクトの名前は、全部の desk を通して1つだけ使える。
 - 登録を外すと、途中だった依頼の一覧を出す。前の版に戻すときは、先に登録を外す。
 - スレッドが失敗で止まると、`agent-desk tick` が1回だけ再開を頼む。戻らないとき、中断されたとき、10分続けて状態を読めないときは、orchestrator に1回知らせる。
 
