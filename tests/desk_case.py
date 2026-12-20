@@ -60,7 +60,7 @@ class DeskCase(unittest.TestCase):
                     "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",
                     # 本番の判断ボードに届かないよう、使わないポートを既定にする。判断のテストは start_board で差し替える
-                    "DECISION_INBOX_URL": "http://127.0.0.1:9",
+                    "DECISION_INBOX_URL": "http://127.0.0.1:9", "DECISION_INBOX_PUBLIC_URL": "",
                     "AGENT_DESK_T3_STATE_DB": str(self.tmp / "statev2.sqlite")}
         self.board = None
 

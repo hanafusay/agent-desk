@@ -39,8 +39,7 @@ ORCHESTRATOR_MODE_COMMAND = "/dev:orchestrator-mode"
 INTAKE_EVENTS = {"new": "新着", "recheck": "再確認", "due": "期限", "source_error": "出どころが読めない"}
 WAKE_TEXT = "·"
 BOARD_URL = os.environ.get("DECISION_INBOX_URL", "http://127.0.0.1:18780").rstrip("/")
-# 利用者が PC とスマホの両方から開ける判断ボードのアドレス（tailnet の名前など）。設定すると、会話に出すボードのリンクを置き換える
-BOARD_PUBLIC_URL = os.environ.get("DECISION_INBOX_PUBLIC_URL", "").rstrip("/")
+BOARD_PUBLIC_URL_FILE = Path("~/.config/agent-desk/board-public-url").expanduser()
 
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
 NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
@@ -352,7 +351,8 @@ def parse_iso_ts(value: str | None) -> float | None:
 
 
 def role_text(role: str) -> str:
-    return (ROOT / "roles" / f"{role}.md").read_text(encoding="utf-8")
+    text = (ROOT / "roles" / f"{role}.md").read_text(encoding="utf-8")
+    return text.replace("{board_links}", "\n  ".join(board_links()))
 
 
 def start_message(role: str, desk_id: str, task: str) -> str:
@@ -411,9 +411,22 @@ def save_snapshot(conn, desk_id: str, key: str, event_id: int, card: dict) -> No
                  "presented_at) VALUES(?,?,?,?,?,?,NULL)", (desk_id, key, event_id, snap, fp, card.get("outbound_hash")))
 
 
+def board_public_url() -> str:
+    url = os.environ.get("DECISION_INBOX_PUBLIC_URL")
+    if url is None:
+        try:
+            url = BOARD_PUBLIC_URL_FILE.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            url = ""
+    return url.strip().rstrip("/")
+
+
 def board_links() -> list[str]:
-    """会話に出すボードのリンクは1本。PC とスマホの両方で開ける BOARD_PUBLIC_URL があればそれを使う。"""
-    return [f"判断ボード: {BOARD_PUBLIC_URL or BOARD_URL}/"]
+    """会話に出すボードのリンク。Mac では tailnet の名前を引けないことがあるため、片方に寄せず両方を出す。"""
+    public_url = board_public_url()
+    if not public_url:
+        return [f"判断ボード: {BOARD_URL}/"]
+    return [f"判断ボード（Mac）: {BOARD_URL}/", f"判断ボード（iPad・スマホ）: {public_url}/"]
 
 
 def render_card(key: str, snapshot: str) -> str:
@@ -422,7 +435,7 @@ def render_card(key: str, snapshot: str) -> str:
     lines = [f"■ 判断待ち: {c.get('title') or ''}（card {key}）"]
     lines += [f"送信: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}（本文は判断ボードで読む）"
               for ob in c.get("outbound") or []]
-    return "\n".join(lines + board_links())
+    return "\n".join(lines)
 
 
 def open_card_keys(conn, desk_id: str) -> set[str]:
@@ -440,10 +453,10 @@ def present_cards(conn, desk_id: str, only_new: bool) -> list[str]:
         out.append(render_card(r["card_key"], r["snapshot"]))
         conn.execute("UPDATE decision_cards SET presented_at=? WHERE desk_id=? AND card_key=?",
                      (time.time(), desk_id, r["card_key"]))
-    return out
+    return out + board_links() if out else []
 
 
-PRESENT_GUIDE = ("判断待ちのカードの題と判断ボードのリンク。この行だけを、書き換えずに利用者へ出す。"
+PRESENT_GUIDE = ("判断待ちのカードの題と判断ボードのリンク。ここにある行だけを、1行も省かず、書き換えずに利用者へ出す。"
                  "カードの背景・論点・選択肢・送る本文は会話に出さない。利用者は判断ボードで読んで答える。"
                  "利用者が次の発言で選択肢をはっきり選んだら `agent-desk decide <card> <選択肢の id>` を呼ぶ。")
 
@@ -1692,7 +1705,8 @@ def cmd_decide(args) -> None:
                          "WHERE desk_id=? AND card_key=?",
                          (snap, fp, card.get("outbound_hash"), time.time(), desk_id, args.key))
             raise SystemExit("カードの中身が書き換えられたので、決定していない。書き換えられたことと次の行を利用者に出し、"
-                             "判断ボードで新しい内容を読んでから、もう一度答えてもらう。\n\n" + render_card(args.key, snap))
+                             "判断ボードで新しい内容を読んでから、もう一度答えてもらう。\n\n"
+                             + "\n".join([render_card(args.key, snap), *board_links()]))
         payload = {"option": args.option, "note": args.note or ""}
         if row["outbound_hash"]:
             payload["confirmed_outbound_hash"] = row["outbound_hash"]

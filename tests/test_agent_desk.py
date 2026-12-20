@@ -213,16 +213,52 @@ class AgentDeskTest(DeskCase):
         self.assertNotIn("判断ボード: ", ctx)  # 題とリンクは1回だけ渡す
         self.assertIn("card c1", ctx.split("未解決")[1])  # 未解決には残る
 
-    def test_card_notice_uses_public_url_as_the_only_link(self):
+    def test_card_notice_shows_mac_and_mobile_links(self):
         png = self.tmp / "画面.png"
         png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
         self.env["DECISION_INBOX_PUBLIC_URL"] = "https://board.example.ts.net:18780/"
         ctx = self.decision_open(media=[{"path": str(png), "caption": "変更後の画面"}])
-        self.assertIn("判断ボード: https://board.example.ts.net:18780/", ctx)
-        self.assertEqual(ctx.count("判断ボード: http"), 1)  # PC とスマホでリンクを分けない
-        self.assertNotIn(self.env["DECISION_INBOX_URL"], ctx)
+        self.assertIn(f"判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/\n"
+                      "判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", ctx)
         self.assertNotIn("変更後の画面", ctx)
         self.assertNotIn("![", ctx)
+
+    def use_settings_file(self, content: bytes):
+        del self.env["DECISION_INBOX_PUBLIC_URL"]
+        self.env["HOME"] = str(self.tmp)
+        path = self.tmp / ".config/agent-desk/board-public-url"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+
+    def test_mobile_link_comes_from_user_settings_file(self):
+        self.use_settings_file(b"https://board.example.ts.net:18780/\n")
+        ctx = self.decision_open()
+        self.assertIn("判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/\n", ctx + "\n")
+        role = self.run_cli("front", "role").stdout
+        self.assertIn(f"判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/", role)
+        self.assertIn("判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", role)
+        self.assertNotIn("{board_links}", role)
+
+    def test_antigravity_front_gets_both_links_after_tick(self):
+        self.use_settings_file(b"https://board.example.ts.net:18780\n")
+        self.start_board()
+        self.open_desk()
+        self.map_codex_threads({"agy-front": "front"}, provider="antigravity")
+        for key in ("c1", "c2"):
+            self.put_card(key)
+            self.run_cli("t-1", "report", "needs_decision", "公開範囲を選ぶ", "--card", key)
+        self.run_cli("front", "tick")
+        out = self.agy_hook("agy-front", "user-prompt", {"lastUserInput": "·", "invocationNum": 0})
+        ctx = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("■ 判断待ち: 公開範囲を選ぶ（card c1）\n■ 判断待ち: 公開範囲を選ぶ（card c2）\n"
+                      f"判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/\n"
+                      "判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", ctx)
+        self.assertEqual(ctx.count("判断ボード（Mac）"), 1)
+
+    def test_unreadable_settings_file_keeps_the_mac_link(self):
+        self.use_settings_file(b"\xff\xfe")
+        ctx = self.decision_open()
+        self.assertIn(f"判断ボード: {self.env['DECISION_INBOX_URL']}/", ctx)
 
     def test_fingerprint_of_card_without_media_is_unchanged(self):
         """画像・動画を足す前に渡したカードを、更新後に書き換え扱いにしない。"""

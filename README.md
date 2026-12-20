@@ -359,8 +359,8 @@ agent-desk cycle <worker の名前> - < prompt.md
 カードの中身を会話に並べると、会話が読みにくくなるため。
 
 - orchestrator が `report needs_decision --card <key>` を書くと、agent-desk は判断ボードからカードを読み、写しを desk の DB（`decision_cards`）に残す。カードが無い、または判断待ち（owner が human で state が open）でなければ report を断る。
-- front を起こし、次の hook でカードの題と判断ボードのリンク（`DECISION_INBOX_URL`）を渡す。送信を伴うカードは、送り先も1行ずつ渡す。背景・論点・選択肢・画像と動画・送る本文は渡さない。渡した時刻も残す。
-- 会話に出すリンクは1本だけ。`DECISION_INBOX_PUBLIC_URL`（PC とスマホの両方から開けるボードのアドレス）を設定するとそれを、無ければ `DECISION_INBOX_URL` を出す。
+- front を起こし、次の hook でカードの題と判断ボードのリンクを渡す。送信を伴うカードは、送り先も1行ずつ渡す。背景・論点・選択肢・画像と動画・送る本文は渡さない。渡した時刻も残す。
+- 会話に出すリンクは、`DECISION_INBOX_URL`（Mac 用）の1行。iPad・スマホから開けるアドレスを設定すると、その1行も並べて出す。Mac が Tailscale の DNS を使わない設定だと、`tailscale serve` の名前を Mac では開けないため、置き換えずに両方を出す。
 - 利用者が会話で答えたら、front が `agent-desk decide <key> <option> [--note]` を呼ぶ。agent-desk は判断ボードの `POST /api/cards/{key}/decide` を呼び、猶予・返送・`outbound_hash` の照合はボードが今までどおり行う。
 - decide は次のときに断る。
   - 題を渡した後に、利用者がまだ話していない（起こし文「·」のターンを含む）
@@ -370,6 +370,15 @@ agent-desk cycle <worker の名前> - < prompt.md
 - ボードは open 以外のカードの決定を 409 で断るので、ボードと会話で二重に答えても、orchestrator への返送は1回だけ。
 
 判断ボードのアドレスは `DECISION_INBOX_URL`（既定 `http://127.0.0.1:18780`）から読む。
+
+iPad・スマホ用のアドレスは、`~/.config/agent-desk/board-public-url` に1行で書く。
+hook、jobd、front のシェルのどこから起きても同じ値を読み、次に渡すカードから反映される。
+動いている front が読み込み済みの役割の指示は、会話の圧縮後か `agent-desk role` を実行したときに新しくなる。
+
+```
+mkdir -p ~/.config/agent-desk
+echo 'https://my-mac.example.ts.net:18780' > ~/.config/agent-desk/board-public-url
+```
 
 ### ゴール
 
@@ -521,7 +530,7 @@ python3 -m unittest tests/test_agent_desk.py tests/test_projects.py
 | 名前 | 既定 | 内容 |
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
-| `DECISION_INBOX_PUBLIC_URL` | 未設定 | PC とスマホの両方から開ける判断ボードのアドレス（例 `https://my-mac.example.ts.net:18780`）。設定すると、会話に出す判断ボードのリンクをこのアドレスにする |
+| `DECISION_INBOX_PUBLIC_URL` | 未設定 | iPad・スマホ用の判断ボードのアドレス。設定すると `~/.config/agent-desk/board-public-url` より優先する。空文字なら Mac 用のリンクだけを出す |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model` は、この中の同じ引数を差し替える |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_RESEND_SECONDS` | `21600` | 同じ worker の片付け候補・未 settle を知らせ直す間隔（秒） |
