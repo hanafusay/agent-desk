@@ -23,11 +23,13 @@ class AgentDeskTest(DeskCase):
 
     def test_worker_uses_default_model_unless_given(self):
         self.open_desk()
-        self.assertIn("--provider claudeAgent --model claude-opus-5-5", self.start_args()[1])
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[0])
+        self.assertIn("--provider claudeAgent --model claude-sonnet-5-5 --option effort=medium", self.start_args()[1])
         self.run_cli("t-1", "spawn", "調査1", "資料を読む", "--provider", "antigravity", "--model", "gemini-4-neon")
         line = self.start_args()[2]
         self.assertIn("--provider antigravity --model gemini-4-neon", line)
         self.assertNotIn("claude", line)
+        self.assertNotIn("effort=", line)
 
     def test_spawn_refuses_task_for_another_repository(self):
         app_a, app_b = self.git_repo("app-a"), self.git_repo("app-b")
@@ -127,8 +129,26 @@ class AgentDeskTest(DeskCase):
 
     def test_model_alone_keeps_default_provider(self):
         self.open_desk()
-        self.run_cli("t-1", "spawn", "調査1", "資料を読む", "--model", "claude-sonnet-5-5")
-        self.assertIn("--provider claudeAgent --model claude-sonnet-5-5", self.start_args()[2])
+        self.run_cli("t-1", "spawn", "設計1", "方針を決める", "--model", "claude-opus-5-5")
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[2])
+        self.run_cli("t-1", "spawn", "難問1", "深く検討する", "--model", "claude-opus-5-5", "--option", "effort=high")
+        line = self.start_args()[3]
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=high", line)
+        self.assertNotIn("effort=medium", line)
+
+    def test_worker_start_args_env_overrides_default_independently(self):
+        self.env["AGENT_DESK_T3_WORKER_START_ARGS"] = "--provider claudeAgent --model claude-opus-5-5"
+        self.open_desk()
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[0])
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5", self.start_args()[1])
+        self.assertNotIn("effort=medium", self.start_args()[1])
+
+    def test_start_args_env_alone_applies_to_both_roles(self):
+        self.env["AGENT_DESK_T3_START_ARGS"] = "--provider claudeAgent --model claude-opus-5-5"
+        self.open_desk()
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5", self.start_args()[0])
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5", self.start_args()[1])
+        self.assertNotIn("effort=medium", self.start_args()[1])
 
     def test_unregistered_thread_is_untouched(self):
         self.assertIsNone(self.hook("other", "user-prompt", {"prompt": "こんにちは"}))
@@ -779,6 +799,38 @@ class AgentDeskTest(DeskCase):
         self.assertNotEqual(self.run_cli("front", "ask", "古い front から", check=False).returncode, 0)
         self.run_cli("t-2", "report", "blocked", "権限が無い")
         self.assertTrue(any(s.startswith("send front-2 ·") for s in self.sends()), self.sends())
+
+    def test_handover_orchestrator_rotates_to_new_or_existing_thread(self):
+        self.decision_open("c1")
+        members = self.tmp / "members"
+        dry = self.run_cli("t-1", "handover", "--role", "orchestrator", "--new", "--dry-run").stdout
+        self.assertIn("登録は変えていない", dry)
+        self.assertIn("新規スレッド", dry)
+        self.assertIn("c1", dry)
+        before_starts = len(self.start_args())
+
+        out = self.run_cli("t-1", "handover", "--role", "orchestrator", "--new").stdout
+        self.assertEqual(len(self.start_args()), before_starts + 1)
+        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[-1])
+        self.assertIn("t-1 から t-3 へ引き継いだ", out)
+        self.assertIn("c1", out)
+        self.assertFalse((members / "t-1").exists())
+        self.assertTrue((members / "t-3").exists())
+        self.assertIn("orchestrator: t-3", self.run_cli("front", "status").stdout)
+
+        self.assertNotEqual(self.run_cli("t-1", "spawn", "調査1", "調べる", check=False).returncode, 0)
+        self.run_cli("t-3", "spawn", "調査1", "調べる")
+        self.assertIn("--model claude-sonnet-5-5", self.start_args()[-1])
+
+        for bad_args in (
+            ("handover", "--new"),
+            ("handover", "--role", "orchestrator"),
+            ("handover", "orch-x", "--role", "orchestrator", "--new"),
+        ):
+            self.assertNotEqual(self.run_cli("t-3", *bad_args, check=False).returncode, 0)
+        out2 = self.run_cli("t-3", "handover", "orch-existing", "--role", "orchestrator").stdout
+        self.assertIn("t-3 から orch-existing へ引き継いだ", out2)
+        self.assertTrue(any(s.startswith("send orch-existing /dev:orchestrator-mode") and "c1" in s for s in self.sends()), self.sends())
 
     def test_goal_put_sets_reply_to_and_cancel_and_move_work(self):
         self.start_board()
