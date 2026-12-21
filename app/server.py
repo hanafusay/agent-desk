@@ -15,9 +15,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from app.blobs import attachment_size_errors, parse_attachment_ids
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
-from app.store import MAX_ATTACHMENT_BYTES, CardStore, ConflictError, NotFoundError, ValidationError
+from app.store import CardStore, ConflictError, NotFoundError, ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -422,13 +423,17 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _upload_attachment(self) -> None:
         """本文そのものが画像のバイト列。保存した画像は返さず、絶対パスだけを返す。"""
         try:
-            raw_len = self.headers.get("Content-Length")
-            if not raw_len or not raw_len.isdigit():
+            raw_len = self.headers.get("Content-Length") or ""
+            if not (raw_len.isascii() and raw_len.isdigit()):
                 raise ValidationError(["Content-Length が必要です"])
             length = int(raw_len)
-            if length > MAX_ATTACHMENT_BYTES:
-                raise ValidationError([f"画像が大きすぎます（上限{MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB）"])
-            attachment = self.server.store.save_attachment(self.rfile.read(length))
+            size_errors = attachment_size_errors(length)
+            if size_errors:
+                raise ValidationError(size_errors)
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise ValidationError(["画像のデータを最後まで受け取れませんでした"])
+            attachment = self.server.store.save_attachment(data)
             self._send_json(201, {"attachment": attachment})
         except ValidationError as exc:
             self.close_connection = True
@@ -460,13 +465,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                     raise ValidationError(["option は必須です"])
                 note = body.get("note", "")
                 confirmed_hash = body.get("confirmed_outbound_hash")
+                attachment_errors: list[str] = []
+                attachment_ids = parse_attachment_ids(body.get("attachments"), attachment_errors)
+                if attachment_errors:
+                    raise ValidationError(attachment_errors)
                 card = self.server.store.decide_card(
                     key,
                     option.strip(),
                     note=note if isinstance(note, str) else "",
                     grace_seconds=self.server.delivery.grace_seconds,
                     confirmed_outbound_hash=confirmed_hash if isinstance(confirmed_hash, str) else None,
-                    attachments=body.get("attachments"),
+                    attachments=attachment_ids,
                 )
                 self.server.delivery.schedule_delivery(key)
                 self._send_json(200, {"card": card})

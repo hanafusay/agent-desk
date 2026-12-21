@@ -21,7 +21,7 @@ def format_reply_message(card: dict[str, Any]) -> str:
     ]
     if card.get("decision_note"):
         lines.append(f"補足: {card['decision_note']}")
-    lines.extend(f"添付画像: {a['path']}" for a in card.get("decision_attachments") or [])
+    lines.extend(f"添付画像: {a['path']}" for a in card["decision_attachments"])
     if card.get("outbound_hash"):
         lines.append(f"承認文案ハッシュ: {card['outbound_hash']}")
     return "\n".join(lines) + "\n"
@@ -183,7 +183,7 @@ class DeliveryService:
             "option": card["decision_option"],
             "label": card["decision_label"],
             "note": card.get("decision_note", ""),
-            "attachments": [a["path"] for a in card.get("decision_attachments") or []],
+            "attachments": [a["path"] for a in card["decision_attachments"]],
             "outbound_hash": card.get("outbound_hash"),
             "message": message,
         })

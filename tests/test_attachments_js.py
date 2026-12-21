@@ -1,0 +1,130 @@
+"""static/attachments.js と、api() が Blob をそのまま送ることを node で確かめる（DOM は使わない）。"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+NODE_SCRIPT = r"""
+const assert = require("node:assert/strict");
+const { api } = require(process.argv[1]);
+const { create, planBatch, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } = require(process.argv[2]);
+
+const png = (size = 10) => ({ type: "image/png", size });
+
+function setup(apiImpl) {
+  const toasts = [];
+  const urls = { created: 0, revoked: [] };
+  const urlApi = {
+    createObjectURL: () => `blob:${++urls.created}`,
+    revokeObjectURL: (u) => urls.revoked.push(u),
+  };
+  const att = create({ api: apiImpl, showToast: (m) => toasts.push(m), doc: null, urlApi, clipboard: null });
+  return { att, toasts, urls };
+}
+
+(async () => {
+  // api() は Blob をそのまま送り、JSON にもしない
+  let seen = null;
+  const fetchImpl = async (path, opts) => {
+    seen = opts;
+    return { ok: true, status: 201, json: async () => ({ attachment: { id: "x.png" } }) };
+  };
+  const blob = new Blob(["abc"], { type: "image/png" });
+  await api("POST", "/api/attachments", blob, fetchImpl);
+  assert.equal(seen.body, blob);
+  assert.equal(seen.headers["Content-Type"], undefined);
+  await api("POST", "/api/x", { a: 1 }, fetchImpl);
+  assert.equal(seen.body, '{"a":1}');
+  assert.equal(seen.headers["Content-Type"], "application/json");
+
+  // 画像以外は除き、大きすぎる画像は断り、添付できる残り枚数を超えた分は落とす
+  const plan = planBatch([png(), { type: "text/plain", size: 1 }, png(MAX_ATTACHMENT_BYTES + 1), png(), png()], MAX_ATTACHMENTS - 2);
+  assert.deepEqual({ a: plan.accepted.length, big: plan.tooLarge, drop: plan.dropped }, { a: 2, big: 1, drop: 1 });
+  assert.equal(planBatch([png()], MAX_ATTACHMENTS).accepted.length, 0);
+
+  // 大きすぎる画像は送らない。通知は1回
+  {
+    let calls = 0;
+    const { att, toasts } = setup(async () => { calls += 1; return { attachment: { id: "a.png" } }; });
+    await att.upload("k", [png(MAX_ATTACHMENT_BYTES + 1)]);
+    assert.equal(calls, 0);
+    assert.equal(toasts.length, 1);
+    assert.deepEqual(att.ids("k"), []);
+  }
+
+  // 多すぎる貼り付けは、先頭から上限の枚数だけ送り、通知は1回
+  {
+    let n = 0;
+    const { att, toasts } = setup(async () => ({ attachment: { id: `${++n}.png`, path: "/p" } }));
+    await att.upload("k", Array.from({ length: 13 }, () => png()));
+    assert.equal(att.ids("k").length, MAX_ATTACHMENTS);
+    assert.equal(n, MAX_ATTACHMENTS);
+    assert.equal(toasts.length, 1);
+  }
+
+  // 送信中の分も数え、同時に貼っても上限を超えない
+  {
+    let n = 0;
+    const release = [];
+    const { att, toasts } = setup(() => new Promise((resolve) => {
+      release.push(() => resolve({ attachment: { id: `${++n}.png`, path: "/p" } }));
+    }));
+    const first = att.upload("k", Array.from({ length: 8 }, () => png()));
+    assert.equal(att.isUploading("k"), true);
+    const second = att.upload("k", Array.from({ length: 8 }, () => png()));
+    // 残り2枚だけ送信に回り、6枚は落ちる。落ちた通知は1回
+    assert.equal(toasts.length, 1);
+    for (let i = 0; i < 10; i += 1) {
+      while (release.length === 0) await new Promise((r) => setImmediate(r));
+      release.shift()();
+    }
+    await Promise.all([first, second]);
+    assert.equal(att.ids("k").length, MAX_ATTACHMENTS);
+    assert.equal(att.isUploading("k"), false);
+  }
+
+  // 失敗したら通知し、添付には加えない
+  {
+    const { att, toasts } = setup(async () => { throw new Error("HTTP 500"); });
+    await att.upload("k", [png()]);
+    assert.deepEqual(att.ids("k"), []);
+    assert.match(toasts[0], /HTTP 500/);
+    assert.equal(att.isUploading("k"), false);
+  }
+
+  // 同じ画像は1つにまとめる。clear で空になり、プレビューの URL を解放する
+  {
+    const { att, urls } = setup(async () => ({ attachment: { id: "same.png", path: "/p" } }));
+    await att.upload("k", [png(), png()]);
+    assert.deepEqual(att.ids("k"), ["same.png"]);
+    att.clear("k");
+    assert.deepEqual(att.ids("k"), []);
+    assert.deepEqual(urls.revoked, ["blob:1"]);
+  }
+  console.log("ok");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node が無い")
+class AttachmentsClientTest(unittest.TestCase):
+    def test_upload_limits_and_raw_blob_body(self) -> None:
+        p = subprocess.run(
+            ["node", "-e", NODE_SCRIPT, str(ROOT / "static" / "api.js"), str(ROOT / "static" / "attachments.js")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "ok")
+
+
+if __name__ == "__main__":
+    unittest.main()

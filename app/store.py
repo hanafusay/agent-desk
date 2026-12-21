@@ -8,10 +8,12 @@ import os
 import sqlite3
 import re
 import threading
+import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
+from app.blobs import attachment_size_errors, sniff_media, write_blob
 from app.numbers import allocate_item_number, init_item_numbers
 
 VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn")
@@ -28,10 +30,8 @@ DEFAULT_DB_PATH = Path.home() / ".local" / "state" / "decision-inbox" / "decisio
 MAX_MEDIA_PER_CARD = 10
 MAX_MEDIA_BYTES = 200 * 1024 * 1024
 MEDIA_ID = re.compile(r"^[0-9a-f]{64}$")
-
-MAX_ATTACHMENTS_PER_DECISION = 10
-MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
-ATTACHMENT_ID = re.compile(r"^[0-9a-f]{64}\.(?:png|jpg|gif|webp)$")
+# 判断に使われなかった添付画像を、アップロードから何秒たったら消すか
+ATTACHMENT_RETENTION_SECONDS = 7 * 24 * 3600
 
 MAX_LINE_WIDTH = 80
 _URL_ONLY_LINE = re.compile(r"^(?:[-*・]\s*)?<?https?://\S+>?$")
@@ -120,28 +120,6 @@ def long_line_errors(field: str, text: Any) -> list[str]:
                 f"1文ごとに改行し、日付や項目が並ぶときは1件1行にしてください: 「{head}…」"
             )
     return errors
-
-
-def sniff_media(head: bytes) -> tuple[str, str, str] | None:
-    """先頭のバイト列から形式を決める。拡張子は信じない。返り値は (拡張子, MIME, image|video)。"""
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png", "image/png", "image"
-    if head.startswith(b"\xff\xd8\xff"):
-        return ".jpg", "image/jpeg", "image"
-    if head[:6] in (b"GIF87a", b"GIF89a"):
-        return ".gif", "image/gif", "image"
-    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return ".webp", "image/webp", "image"
-    if head[4:8] == b"ftyp":
-        brand = head[8:12]
-        if brand == b"qt  ":
-            return ".mov", "video/quicktime", "video"
-        if brand[:3] in (b"avi", b"hei", b"mif", b"hev"):
-            return None
-        return ".mp4", "video/mp4", "video"
-    if head.startswith(b"\x1a\x45\xdf\xa3"):
-        return ".webm", "video/webm", "video"
-    return None
 
 
 def _parse_media_payload(raw: Any, errors: list[str]) -> list[dict[str, str]]:
@@ -502,10 +480,11 @@ class CardStore:
         self.db_path = resolved
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.media_dir = self.db_path.parent / "media"
-        # 判断に添えた画像。media と違い、使われていないファイルの掃除（_remove_unused_media）の対象にしない
-        self.attachments_dir = self.db_path.parent / "attachments"
+        # 判断に添えた画像。media と違い、カードの削除では消さず、起動時に古い未使用のものだけ消す
+        self.attachments_dir = (self.db_path.parent / "attachments").resolve()
         self._lock = threading.RLock()
         self._init_db()
+        self._remove_stale_attachments()
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -553,7 +532,7 @@ class CardStore:
             "decision_label": row["decision_label"],
             "decision_note": row["decision_note"],
             "decision_attachments": [
-                {"id": name, "path": str(self.attachments_dir.resolve() / name)}
+                {"id": name, "path": str(self.attachments_dir / name)}
                 for name in json.loads(row["decision_attachments_json"] or "[]")
             ],
             "decided_at": row["decided_at"],
@@ -578,41 +557,29 @@ class CardStore:
         return {**m, "url": f"/media/{name}", "path": str(self.media_dir / name)}
 
     def save_attachment(self, data: bytes) -> dict[str, Any]:
-        """判断に添える画像を attachments_dir へ内容のハッシュの名前で書く。同じ内容なら書き直さない。"""
-        if not data:
-            raise ValidationError(["画像のデータが空です"])
-        if len(data) > MAX_ATTACHMENT_BYTES:
-            raise ValidationError([f"画像が大きすぎます（上限{MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB）"])
+        """判断に添える画像を attachments_dir へ内容のハッシュの名前で書く。"""
+        errors = attachment_size_errors(len(data))
         kind = sniff_media(data[:16])
-        if kind is None or kind[2] != "image":
-            raise ValidationError(["PNG・JPEG・GIF・WebP の画像だけ添付できます（HEIC は未対応です。スクリーンショットか JPEG にしてください）"])
+        if not data:
+            errors.append("画像のデータが空です")
+        elif kind is None or kind[2] != "image":
+            errors.append("PNG・JPEG・GIF・WebP の画像だけ添付できます（HEIC は未対応です。スクリーンショットか JPEG にしてください）")
+        if errors:
+            raise ValidationError(errors)
         ext, mime, _ = kind
-        name = f"{hashlib.sha256(data).hexdigest()}{ext}"
-        self.attachments_dir.mkdir(parents=True, exist_ok=True)
-        dest = self.attachments_dir / name
-        if not dest.is_file():
-            tmp = dest.with_name(f"{name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            tmp.write_bytes(data)
-            tmp.replace(dest)
-        return {"id": name, "mime": mime, "size": len(data), "path": str(dest.resolve())}
+        digest, dest = write_blob(self.attachments_dir, data, ext)
+        return {"id": f"{digest}{ext}", "mime": mime, "size": len(data), "path": str(dest.resolve())}
 
-    def _check_attachment_ids(self, ids: Any) -> list[str]:
-        """クライアントが送る id は、保存済みのファイル名の形（ハッシュ＋画像の拡張子）で、実在するものだけ通す。"""
-        if ids is None:
-            return []
-        if not isinstance(ids, list):
-            raise ValidationError(["attachments は id の配列で指定してください"])
-        if len(ids) > MAX_ATTACHMENTS_PER_DECISION:
-            raise ValidationError([f"添付画像は{MAX_ATTACHMENTS_PER_DECISION}枚までです"])
-        clean: list[str] = []
-        for idx, name in enumerate(ids):
-            if not isinstance(name, str) or not ATTACHMENT_ID.match(name):
-                raise ValidationError([f"attachments[{idx}] の形式が不正です"])
-            if not (self.attachments_dir / name).is_file():
-                raise ValidationError([f"attachments[{idx}] はアップロード済みの画像ではありません"])
-            if name not in clean:
-                clean.append(name)
-        return clean
+    def _remove_stale_attachments(self) -> None:
+        """どのカードの判断にも使われておらず、7日以上前のファイルを消す。アップロードしたまま判断しなかった画像の掃除。"""
+        if not self.attachments_dir.is_dir():
+            return
+        with self._connect() as conn:
+            used = {n for (raw,) in conn.execute("SELECT decision_attachments_json FROM cards") for n in json.loads(raw or "[]")}
+        cutoff = time.time() - ATTACHMENT_RETENTION_SECONDS
+        for f in self.attachments_dir.iterdir():
+            if f.is_file() and f.name not in used and f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
 
     def media_file(self, name: str) -> tuple[Path, str] | None:
         """配信するファイルとその MIME。名前は「ハッシュ＋拡張子」だけを受け、パスとしては組み立てない。"""
@@ -657,13 +624,7 @@ class CardStore:
                 errors.append(f"media[{idx}] は PNG・JPEG・GIF・WebP の画像か、MP4・MOV・WebM の動画にしてください: {src.name}")
                 continue
             ext, mime, media_kind = kind
-            digest = hashlib.sha256(data).hexdigest()
-            self.media_dir.mkdir(parents=True, exist_ok=True)
-            dest = self.media_dir / f"{digest}{ext}"
-            if not dest.is_file():
-                tmp = dest.with_suffix(dest.suffix + ".tmp")
-                tmp.write_bytes(data)
-                tmp.replace(dest)
+            digest, _ = write_blob(self.media_dir, data, ext)
             result.append({
                 "id": digest, "ext": ext, "mime": mime, "kind": media_kind,
                 "name": src.name, "size": size, "caption": item["caption"],
@@ -850,7 +811,7 @@ class CardStore:
         note: str = "",
         grace_seconds: float = 5.0,
         confirmed_outbound_hash: str | None = None,
-        attachments: Any = None,
+        attachments: Sequence[str] = (),
     ) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
@@ -873,7 +834,9 @@ class CardStore:
             if card["outbound_hash"] and confirmed_outbound_hash != card["outbound_hash"]:
                 raise ValidationError(["外部送信案（outbound）の確認ハッシュが一致しません。全文を確認してから確定してください"])
 
-            attachment_ids = self._check_attachment_ids(attachments)
+            absent = [i for i, name in enumerate(attachments) if not (self.attachments_dir / name).is_file()]
+            if absent:
+                raise ValidationError([f"attachments[{i}] はアップロード済みの画像ではありません" for i in absent])
 
             now = local_now()
             decided_at = now.isoformat(timespec="milliseconds")
@@ -895,7 +858,7 @@ class CardStore:
                     last_activity_at = ?
                 WHERE key = ?
                 """,
-                (option_id, matched["label"], clean_note, json.dumps(attachment_ids), decided_at, grace_until, decided_at, decided_at, key),
+                (option_id, matched["label"], clean_note, json.dumps(list(attachments)), decided_at, grace_until, decided_at, decided_at, key),
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)

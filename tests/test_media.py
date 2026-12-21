@@ -1,73 +1,30 @@
 """カードに付けた画像・動画の取り込みと配信のテスト。ファイルはテストの中で作る。"""
 from __future__ import annotations
 
-import http.client
 import importlib.machinery
 import importlib.util
 import json
 import os
 import sqlite3
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from app.delivery import DeliveryService
-from app.server import DecisionInboxServer
 from app.store import SCHEMA_SQL, CardStore
+from media_case import PNG, ServerCase, card
 
 ROOT = Path(__file__).resolve().parent.parent
-PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 MP4 = b"\x00\x00\x00\x18ftypisom" + bytes(range(200)) * 50
 MOV = b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 100
 
 
-def card(**overrides):
-    base = {
-        "project": "架空プロダクトA",
-        "context": "架空の画面のレイアウトを決める。",
-        "recommendation": "案Aにする。",
-        "issues": [{"question": "どちらのレイアウトにするか"}],
-        "options": [{"id": "a", "label": "案A", "effect": "案Aで実装する"}],
-        "reply_to": {"kind": "file", "path": "/dev/null"},
-        "created_by": "test-agent",
-    }
-    base.update(overrides)
-    return base
-
-
-class MediaTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.store = CardStore(db_path=self.dir / "state" / "db.sqlite3")
-        self.delivery = DeliveryService(self.store, grace_seconds=0.1, delivery_mode="dry-run")
-        self.server = DecisionInboxServer(("127.0.0.1", 0), self.store, self.delivery)
-        self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def tearDown(self) -> None:
-        self.delivery.shutdown()
-        self.server.shutdown()
-        self.server.server_close()
-        self.tmp.cleanup()
-
+class MediaTest(ServerCase):
     def file(self, name: str, data: bytes) -> str:
         path = self.dir / "src" / name
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(data)
         return str(path)
-
-    def http(self, method: str, path: str, body=None, headers=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        try:
-            data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-            conn.request(method, path, body=data, headers={"Content-Type": "application/json", **(headers or {})})
-            resp = conn.getresponse()
-            return resp.status, dict(resp.getheaders()), resp.read()
-        finally:
-            conn.close()
 
     def put(self, key: str, **overrides):
         status, _, raw = self.http("PUT", f"/api/cards/{key}", card(**overrides))

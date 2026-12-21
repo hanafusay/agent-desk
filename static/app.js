@@ -12,9 +12,6 @@
     selectedKey: null,
     selectedOptionByKey: {},
     noteByKey: {},
-    // 補足に添えた画像。{id, path, previewUrl} の配列。サーバーには判断の確定時に id だけを送る
-    attachmentsByKey: {},
-    uploadingByKey: {},
     undoTarget: null,
     undoRafId: null,
     pollTimer: null,
@@ -32,9 +29,10 @@
 
   const DEFAULT_PAGE_TITLE = "私のボール — decision-inbox";
   const { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber } = window.DecisionInboxApi;
+  // 補足に添える画像。サーバーには判断の確定時に id だけを送る
+  const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
   const OTHER_OPTION_ID = "__other__";
-  const MAX_ATTACHMENTS = 10;
 
   const els = {
     app: document.getElementById("app"),
@@ -800,15 +798,7 @@
           <div class="option-list">${optionsHtml}</div>
           <label class="section-label" for="decision-note">補足<span id="note-requirement">${noteRequirementLabel(currentOpt)}</span></label>
           <textarea id="decision-note" class="note-field" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(currentNote)}</textarea>
-          <div id="attach-area" class="attach-area">
-            <div id="attach-strip" class="attach-strip"></div>
-            <div class="attach-actions">
-              <button type="button" id="attach-pick-btn" class="btn btn-secondary btn-compact">画像を添付</button>
-              ${canReadClipboard() ? '<button type="button" id="attach-paste-btn" class="btn btn-secondary btn-compact">クリップボードの画像を貼る</button>' : ""}
-              <span id="attach-status" class="attach-status" role="status"></span>
-              <input type="file" id="attach-input" accept="image/*" multiple hidden />
-            </div>
-          </div>
+          <div id="attach-area" class="attach-area"></div>
           <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
           <p class="send-hint">${escapeHtml(sendHint(card))}</p>
         </section>
@@ -820,9 +810,7 @@
       stateSectionHtml = `
         <section class="surface-section">
           <h3 class="section-label">判断済み（返送待機中）</h3>
-          <p class="section-body">選択: ${escapeHtml(card.decision_label || card.decision_option || "")}${
-            card.decision_note ? `\n補足: ${escapeHtml(card.decision_note)}` : ""
-          }${attachmentCountText(card)}</p>
+          <p class="section-body">${decisionSummaryText(card)}</p>
         </section>
       `;
     } else {
@@ -830,9 +818,7 @@
         <section class="surface-section">
           <h3 class="section-label">処理結果（${escapeHtml(stateLabel(card))}）</h3>
           <p class="section-body">${
-            card.decision_label
-              ? `選択: ${escapeHtml(card.decision_label)}${card.decision_note ? `\n補足: ${escapeHtml(card.decision_note)}` : ""}${attachmentCountText(card)}`
-              : kindOf(card).withdrawnText
+            card.decision_label ? decisionSummaryText(card) : kindOf(card).withdrawnText
           }</p>
         </section>
       `;
@@ -944,7 +930,7 @@
       });
     }
 
-    bindAttachmentEvents(card, noteEl);
+    attachments.bind(card, noteEl);
 
     const submitBtn = document.getElementById("decide-submit-btn");
     if (submitBtn) {
@@ -957,142 +943,16 @@
     }
   }
 
-  function attachmentCountText(card) {
-    const n = (card.decision_attachments || []).length;
-    return n > 0 ? `\n添付画像: ${n}枚` : "";
-  }
-
-  function canReadClipboard() {
-    return Boolean(navigator.clipboard && navigator.clipboard.read);
-  }
-
-  function attachmentsOf(key) {
-    return state.attachmentsByKey[key] || [];
-  }
-
-  // 画像まわりの更新は、サムネイルの入れ物だけを直接書き換える。
-  // renderDetail を呼ぶと textarea が作り直され、スマホのキーボードが閉じるため。
-  function refreshAttachUi(key) {
-    const selected = getSelectedCard();
-    if (!selected || selected.key !== key) return;
-    const strip = document.getElementById("attach-strip");
-    if (!strip) return;
-    strip.replaceChildren(
-      ...attachmentsOf(key).map((att) => {
-        const item = document.createElement("div");
-        item.className = "attach-item";
-        const img = document.createElement("img");
-        img.src = att.previewUrl;
-        img.alt = "添付画像";
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "attach-remove";
-        remove.setAttribute("aria-label", "この画像を外す");
-        remove.textContent = "×";
-        remove.addEventListener("click", () => removeAttachment(key, att.id));
-        item.append(img, remove);
-        return item;
-      })
-    );
-    const uploading = state.uploadingByKey[key] || 0;
-    const status = document.getElementById("attach-status");
-    if (status) status.textContent = uploading > 0 ? `画像を送信中（${uploading}枚）…` : "";
-    const submit = document.getElementById("decide-submit-btn");
-    if (submit) submit.disabled = uploading > 0;
-  }
-
-  function removeAttachment(key, id) {
-    const list = attachmentsOf(key);
-    const gone = list.find((a) => a.id === id);
-    if (gone) URL.revokeObjectURL(gone.previewUrl);
-    state.attachmentsByKey[key] = list.filter((a) => a.id !== id);
-    refreshAttachUi(key);
-  }
-
-  function clearAttachments(key) {
-    attachmentsOf(key).forEach((a) => URL.revokeObjectURL(a.previewUrl));
-    delete state.attachmentsByKey[key];
-  }
-
-  async function uploadImages(key, blobs) {
-    const images = blobs.filter((b) => b && typeof b.type === "string" && b.type.startsWith("image/"));
-    if (images.length === 0) return;
-    for (const blob of images) {
-      if (attachmentsOf(key).length >= MAX_ATTACHMENTS) {
-        showToast(`添付できる画像は${MAX_ATTACHMENTS}枚までです`);
-        break;
-      }
-      state.uploadingByKey[key] = (state.uploadingByKey[key] || 0) + 1;
-      refreshAttachUi(key);
-      try {
-        const res = await fetch("/api/attachments", { method: "POST", body: blob });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch (_err) {
-          data = null;
-        }
-        if (!res.ok || !data || !data.attachment) {
-          const d = data || {};
-          throw new Error(d.details ? d.details.join(" / ") : d.message || d.error || `HTTP ${res.status}`);
-        }
-        const { id, path } = data.attachment;
-        if (!attachmentsOf(key).some((a) => a.id === id)) {
-          state.attachmentsByKey[key] = [...attachmentsOf(key), { id, path, previewUrl: URL.createObjectURL(blob) }];
-        }
-      } catch (err) {
-        showToast(`画像を添付できませんでした: ${err.message}`);
-      } finally {
-        state.uploadingByKey[key] -= 1;
-        refreshAttachUi(key);
-      }
-    }
-  }
-
-  function bindAttachmentEvents(card, noteEl) {
-    refreshAttachUi(card.key);
-    const input = document.getElementById("attach-input");
-    const pickBtn = document.getElementById("attach-pick-btn");
-    if (!input || !pickBtn) return;
-    pickBtn.addEventListener("click", () => input.click());
-    input.addEventListener("change", () => {
-      const files = Array.from(input.files || []);
-      input.value = "";
-      uploadImages(card.key, files);
-    });
-    const pasteBtn = document.getElementById("attach-paste-btn");
-    if (pasteBtn) {
-      pasteBtn.addEventListener("click", async () => {
-        try {
-          const blobs = [];
-          for (const item of await navigator.clipboard.read()) {
-            const type = item.types.find((t) => t.startsWith("image/"));
-            if (type) blobs.push(await item.getType(type));
-          }
-          if (blobs.length === 0) {
-            showToast("クリップボードに画像がありません");
-            return;
-          }
-          uploadImages(card.key, blobs);
-        } catch (err) {
-          showToast(`クリップボードを読めませんでした: ${err.message}`);
-        }
-      });
-    }
-    if (noteEl) {
-      noteEl.addEventListener("paste", (event) => {
-        const data = event.clipboardData;
-        if (!data) return;
-        const files = Array.from(data.files || []).filter((f) => f.type.startsWith("image/"));
-        if (files.length === 0) return;
-        if (!data.getData("text/plain")) event.preventDefault();
-        uploadImages(card.key, files);
-      });
-    }
+  // 判断済みの表示（返送待ち・履歴）に出す、選択・補足・添付画像の枚数
+  function decisionSummaryText(card) {
+    const lines = [`選択: ${card.decision_label || card.decision_option || ""}`];
+    if (card.decision_note) lines.push(`補足: ${card.decision_note}`);
+    if (card.decision_attachments.length > 0) lines.push(`添付画像: ${card.decision_attachments.length}枚`);
+    return escapeHtml(lines.join("\n"));
   }
 
   function handleDecideRequest(card) {
-    if ((state.uploadingByKey[card.key] || 0) > 0) {
+    if (attachments.isUploading(card.key)) {
       showToast("画像の送信が終わるまでお待ちください");
       return;
     }
@@ -1146,7 +1006,7 @@
   async function executeDecide(card, optionId, note, confirmedHash) {
     try {
       const payload = { option: optionId, note };
-      const attachmentIds = attachmentsOf(card.key).map((a) => a.id);
+      const attachmentIds = attachments.ids(card.key);
       if (attachmentIds.length > 0) {
         payload.attachments = attachmentIds;
       }
@@ -1156,7 +1016,7 @@
       const res = await api("POST", `/api/cards/${encodeURIComponent(card.key)}/decide`, payload);
       const updated = res.card;
       delete state.noteByKey[card.key];
-      clearAttachments(card.key);
+      attachments.clear(card.key);
       startUndoBar(updated);
       await loadCards({ advanceAfterKey: card.key });
     } catch (err) {
