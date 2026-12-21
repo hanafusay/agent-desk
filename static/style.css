@@ -855,6 +855,73 @@ textarea {
   display: none;
 }
 
+.attach-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attach-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.attach-strip:empty {
+  display: none;
+}
+
+.attach-item {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: var(--canvas);
+}
+
+.attach-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  display: block;
+}
+
+.attach-remove {
+  appearance: none;
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background-color: var(--surface);
+  color: var(--text-primary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.attach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-compact {
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+.attach-status {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 .send-hint {
   margin: 0;
   font-size: 13px;

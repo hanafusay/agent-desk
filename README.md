@@ -243,8 +243,21 @@ API は各カードの `last_activity_at` を返します。
 [decision-inbox] key=release-date
 判断: As recommended（option=approve）
 補足: <note, when given>
+添付画像: <absolute path of each attached image, one line per image>
 承認文案ハッシュ: <sha256 of outbound, when present>
 ```
+
+#### 補足の画像
+
+判断するときに、補足へ画像を添えられます。
+画面の操作は、スクリーンショットを貼ると伝わりやすくなります。
+
+- 補足の入力欄へ貼り付けるか、「画像を添付」で選ぶと添付できます（PC もスマホも同じです）。クリップボードを読める環境では「クリップボードの画像を貼る」も出ます。
+- 添付できるのは PNG・JPEG・GIF・WebP で、1枚20MBまで、1回の判断に10枚までです。HEIC は未対応です。
+- 画像は判断を確定する前にサーバーへ送り、`decision_inbox.sqlite3` と同じ場所の `attachments/` に `<sha256><拡張子>` の名前で保存します。同じ内容の画像は1つにまとめます。
+- `attachments/` のファイルは HTTP では配信しません。`media/` と違い、カードを削除しても消しません。
+- 返信には、画像ごとに保存先の絶対パスを `添付画像: <パス>` の1行で添えます。受け取ったエージェントは、そのパスのファイルを開いて読みます。`reply_to.kind` が `file` のときは、JSON に `attachments`（パスの配列）も入ります。
+- 画像だけでは「その他」を選べません。「その他」には、補足の文章が必要です。
 
 | `reply_to.kind` | フィールド | 送り方 |
 |---|---|---|
@@ -272,7 +285,8 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 一覧 | `GET /api/cards?state=open,decided,failed` | `bin/decision-inbox ls` |
 | 詳細 | `GET /api/cards/{key}` | `bin/decision-inbox show <key\|#番号\|URL>` |
 | 番号で取得（カード・ゴール共通） | `GET /api/items/{number}` | `bin/decision-inbox show <#番号\|URL>` |
-| 判断 | `POST /api/cards/{key}/decide` | （UI から行う） |
+| 判断（`attachments` に、アップロード済みの画像の `id` を10件まで指定できる） | `POST /api/cards/{key}/decide` | （UI から行う） |
+| 補足に添える画像のアップロード（本文は画像のバイト列。20MBまで。`{"attachment": {"id", "mime", "size", "path"}}` を返す） | `POST /api/attachments` | （UI から行う） |
 | 取り消し（取り消しできる時間内） | `POST /api/cards/{key}/undo` | |
 | 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
 | 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |

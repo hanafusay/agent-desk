@@ -29,6 +29,10 @@ MAX_MEDIA_PER_CARD = 10
 MAX_MEDIA_BYTES = 200 * 1024 * 1024
 MEDIA_ID = re.compile(r"^[0-9a-f]{64}$")
 
+MAX_ATTACHMENTS_PER_DECISION = 10
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+ATTACHMENT_ID = re.compile(r"^[0-9a-f]{64}\.(?:png|jpg|gif|webp)$")
+
 MAX_LINE_WIDTH = 80
 _URL_ONLY_LINE = re.compile(r"^(?:[-*・]\s*)?<?https?://\S+>?$")
 
@@ -474,7 +478,8 @@ CREATE TABLE IF NOT EXISTS cards (
     next_action TEXT,
     last_activity_at TEXT,
     media_json TEXT NOT NULL DEFAULT '[]',
-    number INTEGER
+    number INTEGER,
+    decision_attachments_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
@@ -487,6 +492,7 @@ ADDED_COLUMNS = (
     ("last_activity_at", "TEXT"),
     ("media_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("number", "INTEGER"),
+    ("decision_attachments_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -496,6 +502,8 @@ class CardStore:
         self.db_path = resolved
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.media_dir = self.db_path.parent / "media"
+        # 判断に添えた画像。media と違い、使われていないファイルの掃除（_remove_unused_media）の対象にしない
+        self.attachments_dir = self.db_path.parent / "attachments"
         self._lock = threading.RLock()
         self._init_db()
 
@@ -544,6 +552,10 @@ class CardStore:
             "decision_option": row["decision_option"],
             "decision_label": row["decision_label"],
             "decision_note": row["decision_note"],
+            "decision_attachments": [
+                {"id": name, "path": str(self.attachments_dir.resolve() / name)}
+                for name in json.loads(row["decision_attachments_json"] or "[]")
+            ],
             "decided_at": row["decided_at"],
             "grace_until": row["grace_until"],
             "delivering": bool(row["delivering"]),
@@ -564,6 +576,43 @@ class CardStore:
     def _media_view(self, m: dict[str, Any]) -> dict[str, Any]:
         name = f"{m['id']}{m['ext']}"
         return {**m, "url": f"/media/{name}", "path": str(self.media_dir / name)}
+
+    def save_attachment(self, data: bytes) -> dict[str, Any]:
+        """判断に添える画像を attachments_dir へ内容のハッシュの名前で書く。同じ内容なら書き直さない。"""
+        if not data:
+            raise ValidationError(["画像のデータが空です"])
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise ValidationError([f"画像が大きすぎます（上限{MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB）"])
+        kind = sniff_media(data[:16])
+        if kind is None or kind[2] != "image":
+            raise ValidationError(["PNG・JPEG・GIF・WebP の画像だけ添付できます（HEIC は未対応です。スクリーンショットか JPEG にしてください）"])
+        ext, mime, _ = kind
+        name = f"{hashlib.sha256(data).hexdigest()}{ext}"
+        self.attachments_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.attachments_dir / name
+        if not dest.is_file():
+            tmp = dest.with_name(f"{name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(dest)
+        return {"id": name, "mime": mime, "size": len(data), "path": str(dest.resolve())}
+
+    def _check_attachment_ids(self, ids: Any) -> list[str]:
+        """クライアントが送る id は、保存済みのファイル名の形（ハッシュ＋画像の拡張子）で、実在するものだけ通す。"""
+        if ids is None:
+            return []
+        if not isinstance(ids, list):
+            raise ValidationError(["attachments は id の配列で指定してください"])
+        if len(ids) > MAX_ATTACHMENTS_PER_DECISION:
+            raise ValidationError([f"添付画像は{MAX_ATTACHMENTS_PER_DECISION}枚までです"])
+        clean: list[str] = []
+        for idx, name in enumerate(ids):
+            if not isinstance(name, str) or not ATTACHMENT_ID.match(name):
+                raise ValidationError([f"attachments[{idx}] の形式が不正です"])
+            if not (self.attachments_dir / name).is_file():
+                raise ValidationError([f"attachments[{idx}] はアップロード済みの画像ではありません"])
+            if name not in clean:
+                clean.append(name)
+        return clean
 
     def media_file(self, name: str) -> tuple[Path, str] | None:
         """配信するファイルとその MIME。名前は「ハッシュ＋拡張子」だけを受け、パスとしては組み立てない。"""
@@ -702,6 +751,7 @@ class CardStore:
                     decision_option = NULL,
                     decision_label = NULL,
                     decision_note = NULL,
+                    decision_attachments_json = '[]',
                     decided_at = NULL,
                     grace_until = NULL,
                     delivering = 0,
@@ -800,6 +850,7 @@ class CardStore:
         note: str = "",
         grace_seconds: float = 5.0,
         confirmed_outbound_hash: str | None = None,
+        attachments: Any = None,
     ) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
@@ -822,6 +873,8 @@ class CardStore:
             if card["outbound_hash"] and confirmed_outbound_hash != card["outbound_hash"]:
                 raise ValidationError(["外部送信案（outbound）の確認ハッシュが一致しません。全文を確認してから確定してください"])
 
+            attachment_ids = self._check_attachment_ids(attachments)
+
             now = local_now()
             decided_at = now.isoformat(timespec="milliseconds")
             grace_until = (now + dt.timedelta(seconds=grace_seconds)).isoformat(timespec="milliseconds")
@@ -833,6 +886,7 @@ class CardStore:
                     decision_option = ?,
                     decision_label = ?,
                     decision_note = ?,
+                    decision_attachments_json = ?,
                     decided_at = ?,
                     grace_until = ?,
                     delivering = 0,
@@ -841,7 +895,7 @@ class CardStore:
                     last_activity_at = ?
                 WHERE key = ?
                 """,
-                (option_id, matched["label"], clean_note, decided_at, grace_until, decided_at, decided_at, key),
+                (option_id, matched["label"], clean_note, json.dumps(attachment_ids), decided_at, grace_until, decided_at, decided_at, key),
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
@@ -864,6 +918,7 @@ class CardStore:
                     decision_option = NULL,
                     decision_label = NULL,
                     decision_note = NULL,
+                    decision_attachments_json = '[]',
                     decided_at = NULL,
                     grace_until = NULL,
                     delivering = 0,

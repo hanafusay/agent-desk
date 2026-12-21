@@ -17,7 +17,7 @@ from typing import Any
 
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
-from app.store import CardStore, ConflictError, NotFoundError, ValidationError
+from app.store import MAX_ATTACHMENT_BYTES, CardStore, ConflictError, NotFoundError, ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -419,10 +419,28 @@ class RequestHandler(BaseHTTPRequestHandler):
         except ConflictError as exc:
             self._send_json(409, {"error": "conflict", "message": str(exc)})
 
+    def _upload_attachment(self) -> None:
+        """本文そのものが画像のバイト列。保存した画像は返さず、絶対パスだけを返す。"""
+        try:
+            raw_len = self.headers.get("Content-Length")
+            if not raw_len or not raw_len.isdigit():
+                raise ValidationError(["Content-Length が必要です"])
+            length = int(raw_len)
+            if length > MAX_ATTACHMENT_BYTES:
+                raise ValidationError([f"画像が大きすぎます（上限{MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB）"])
+            attachment = self.server.store.save_attachment(self.rfile.read(length))
+            self._send_json(201, {"attachment": attachment})
+        except ValidationError as exc:
+            self.close_connection = True
+            self._send_json(400, {"error": "validation_error", "details": exc.details})
+
     def do_POST(self) -> None:
         if self._reject_untrusted(check_origin=True):
             return
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api/attachments":
+            self._upload_attachment()
+            return
         if parsed.path.startswith("/api/goals/"):
             self._goal_write("POST", parsed.path)
             return
@@ -448,6 +466,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     note=note if isinstance(note, str) else "",
                     grace_seconds=self.server.delivery.grace_seconds,
                     confirmed_outbound_hash=confirmed_hash if isinstance(confirmed_hash, str) else None,
+                    attachments=body.get("attachments"),
                 )
                 self.server.delivery.schedule_delivery(key)
                 self._send_json(200, {"card": card})
