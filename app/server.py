@@ -421,7 +421,6 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(409, {"error": "conflict", "message": str(exc)})
 
     def _upload_attachment(self) -> None:
-        """本文そのものが画像のバイト列。保存した画像は返さず、絶対パスだけを返す。"""
         try:
             raw_len = self.headers.get("Content-Length") or ""
             if not (raw_len.isascii() and raw_len.isdigit()):

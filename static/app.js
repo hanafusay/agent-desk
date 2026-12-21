@@ -29,7 +29,6 @@
 
   const DEFAULT_PAGE_TITLE = "私のボール — decision-inbox";
   const { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber } = window.DecisionInboxApi;
-  // 補足に添える画像。サーバーには判断の確定時に id だけを送る
   const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
   const OTHER_OPTION_ID = "__other__";
@@ -943,7 +942,6 @@
     }
   }
 
-  // 判断済みの表示（返送待ち・履歴）に出す、選択・補足・添付画像の枚数
   function decisionSummaryText(card) {
     const lines = [`選択: ${card.decision_label || card.decision_option || ""}`];
     if (card.decision_note) lines.push(`補足: ${card.decision_note}`);

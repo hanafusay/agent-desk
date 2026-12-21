@@ -1,4 +1,3 @@
-"""補足に添える画像のアップロード、判断への紐付け、返信の本文、掃除のテスト。画像はテストの中で作る。"""
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +28,6 @@ class AttachmentTest(ServerCase):
         return self.call("POST", "/api/attachments", raw=data, headers=headers)
 
     def raw_upload(self, head: bytes, body: bytes = b"") -> tuple[int, dict]:
-        """http.client では作れない不正なヘッダーや、途中で切れた本文を、ソケットで直接送る。"""
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
             sock.sendall(b"POST /api/attachments HTTP/1.1\r\nHost: 127.0.0.1\r\n" + head + b"\r\n\r\n" + body)
             sock.shutdown(socket.SHUT_WR)

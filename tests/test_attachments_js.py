@@ -1,10 +1,12 @@
-"""static/attachments.js と、api() が Blob をそのまま送ることを node で確かめる（DOM は使わない）。"""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import unittest
 from pathlib import Path
+
+from app import blobs
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -27,7 +29,6 @@ function setup(apiImpl) {
 }
 
 (async () => {
-  // api() は Blob をそのまま送り、JSON にもしない
   let seen = null;
   const fetchImpl = async (path, opts) => {
     seen = opts;
@@ -41,12 +42,10 @@ function setup(apiImpl) {
   assert.equal(seen.body, '{"a":1}');
   assert.equal(seen.headers["Content-Type"], "application/json");
 
-  // 画像以外は除き、大きすぎる画像は断り、添付できる残り枚数を超えた分は落とす
   const plan = planBatch([png(), { type: "text/plain", size: 1 }, png(MAX_ATTACHMENT_BYTES + 1), png(), png()], MAX_ATTACHMENTS - 2);
   assert.deepEqual({ a: plan.accepted.length, big: plan.tooLarge, drop: plan.dropped }, { a: 2, big: 1, drop: 1 });
   assert.equal(planBatch([png()], MAX_ATTACHMENTS).accepted.length, 0);
 
-  // 大きすぎる画像は送らない。通知は1回
   {
     let calls = 0;
     const { att, toasts } = setup(async () => { calls += 1; return { attachment: { id: "a.png" } }; });
@@ -56,7 +55,6 @@ function setup(apiImpl) {
     assert.deepEqual(att.ids("k"), []);
   }
 
-  // 多すぎる貼り付けは、先頭から上限の枚数だけ送り、通知は1回
   {
     let n = 0;
     const { att, toasts } = setup(async () => ({ attachment: { id: `${++n}.png`, path: "/p" } }));
@@ -66,7 +64,6 @@ function setup(apiImpl) {
     assert.equal(toasts.length, 1);
   }
 
-  // 送信中の分も数え、同時に貼っても上限を超えない
   {
     let n = 0;
     const release = [];
@@ -76,7 +73,6 @@ function setup(apiImpl) {
     const first = att.upload("k", Array.from({ length: 8 }, () => png()));
     assert.equal(att.isUploading("k"), true);
     const second = att.upload("k", Array.from({ length: 8 }, () => png()));
-    // 残り2枚だけ送信に回り、6枚は落ちる。落ちた通知は1回
     assert.equal(toasts.length, 1);
     for (let i = 0; i < 10; i += 1) {
       while (release.length === 0) await new Promise((r) => setImmediate(r));
@@ -87,7 +83,6 @@ function setup(apiImpl) {
     assert.equal(att.isUploading("k"), false);
   }
 
-  // 失敗したら通知し、添付には加えない
   {
     const { att, toasts } = setup(async () => { throw new Error("HTTP 500"); });
     await att.upload("k", [png()]);
@@ -96,7 +91,6 @@ function setup(apiImpl) {
     assert.equal(att.isUploading("k"), false);
   }
 
-  // 同じ画像は1つにまとめる。clear で空になり、プレビューの URL を解放する
   {
     const { att, urls } = setup(async () => ({ attachment: { id: "same.png", path: "/p" } }));
     await att.upload("k", [png(), png()]);
@@ -124,6 +118,17 @@ class AttachmentsClientTest(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.strip(), "ok")
+
+    def test_client_limits_match_server(self) -> None:
+        p = subprocess.run(
+            ["node", "-e", "const a = require(process.argv[1]); console.log(JSON.stringify([a.MAX_ATTACHMENTS, a.MAX_ATTACHMENT_BYTES]))",
+             str(ROOT / "static" / "attachments.js")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [blobs.MAX_ATTACHMENTS_PER_DECISION, blobs.MAX_ATTACHMENT_BYTES])
 
 
 if __name__ == "__main__":

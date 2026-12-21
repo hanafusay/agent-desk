@@ -7,7 +7,6 @@
   async function api(method, path, body, fetchImpl = root.fetch) {
     const opts = { method, headers: {} };
     if (typeof Blob !== "undefined" && body instanceof Blob) {
-      // 画像などは、そのままのバイト列で送る（Content-Type はブラウザが Blob の type から付ける）
       opts.body = body;
     } else if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";

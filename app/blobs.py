@@ -1,4 +1,3 @@
-"""内容のハッシュを名前にしてファイルを書く処理。カードの media と、判断の補足の画像（attachments）が共有する。"""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +10,6 @@ from typing import Any
 MAX_ATTACHMENTS_PER_DECISION = 10
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
-# 判別できる形式の一覧。拡張子から (MIME, image|video) を引く。名前の検証もここから作る
 MEDIA_TYPES: dict[str, tuple[str, str]] = {
     ".png": ("image/png", "image"),
     ".jpg": ("image/jpeg", "image"),
@@ -47,13 +45,11 @@ def _sniff_ext(head: bytes) -> str | None:
 
 
 def sniff_media(head: bytes) -> tuple[str, str, str] | None:
-    """先頭のバイト列から形式を決める。拡張子は信じない。返り値は (拡張子, MIME, image|video)。"""
     ext = _sniff_ext(head)
     return None if ext is None else (ext, *MEDIA_TYPES[ext])
 
 
 def attachment_size_errors(size: int) -> list[str]:
-    """アップロードの本文の大きさの検査。サーバー（読む前）と保存の両方がこれを使う。"""
     if size > MAX_ATTACHMENT_BYTES:
         return [f"画像が大きすぎます（上限{MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB）"]
     return []
@@ -64,7 +60,6 @@ def is_image_blob_name(name: Any) -> bool:
 
 
 def parse_attachment_ids(raw: Any, errors: list[str]) -> list[str]:
-    """attachments を保存済みのファイル名の形（ハッシュ＋画像の拡張子）の配列にする。ファイルの有無は decide_card が確かめる。"""
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -82,7 +77,6 @@ def parse_attachment_ids(raw: Any, errors: list[str]) -> list[str]:
 
 
 def write_blob(directory: Path, data: bytes, ext: str) -> tuple[str, Path]:
-    """directory へ「ハッシュ＋拡張子」の名前で書く。同じ内容なら書き直さず、更新時刻だけ新しくする。返り値は (ハッシュ, パス)。"""
     digest = hashlib.sha256(data).hexdigest()
     directory.mkdir(parents=True, exist_ok=True)
     dest = directory / f"{digest}{ext}"

@@ -30,7 +30,6 @@ DEFAULT_DB_PATH = Path.home() / ".local" / "state" / "decision-inbox" / "decisio
 MAX_MEDIA_PER_CARD = 10
 MAX_MEDIA_BYTES = 200 * 1024 * 1024
 MEDIA_ID = re.compile(r"^[0-9a-f]{64}$")
-# 判断に使われなかった添付画像を、アップロードから何秒たったら消すか
 ATTACHMENT_RETENTION_SECONDS = 7 * 24 * 3600
 
 MAX_LINE_WIDTH = 80
@@ -480,7 +479,6 @@ class CardStore:
         self.db_path = resolved
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.media_dir = self.db_path.parent / "media"
-        # 判断に添えた画像。media と違い、カードの削除では消さず、起動時に古い未使用のものだけ消す
         self.attachments_dir = (self.db_path.parent / "attachments").resolve()
         self._lock = threading.RLock()
         self._init_db()
@@ -557,7 +555,6 @@ class CardStore:
         return {**m, "url": f"/media/{name}", "path": str(self.media_dir / name)}
 
     def save_attachment(self, data: bytes) -> dict[str, Any]:
-        """判断に添える画像を attachments_dir へ内容のハッシュの名前で書く。"""
         errors = attachment_size_errors(len(data))
         kind = sniff_media(data[:16])
         if not data:
@@ -571,7 +568,6 @@ class CardStore:
         return {"id": f"{digest}{ext}", "mime": mime, "size": len(data), "path": str(dest.resolve())}
 
     def _remove_stale_attachments(self) -> None:
-        """どのカードの判断にも使われておらず、7日以上前のファイルを消す。アップロードしたまま判断しなかった画像の掃除。"""
         if not self.attachments_dir.is_dir():
             return
         with self._connect() as conn:

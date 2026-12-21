@@ -1,19 +1,13 @@
-// 判断の補足に添える画像。app.js と、node で動かすテスト（tests/test_attachments_js.py）の両方から使う。
-// 画像まわりの更新は、サムネイルの入れ物だけを直接書き換える。
-// renderDetail を呼ぶと textarea が作り直され、スマホのキーボードが閉じるため。
 (function (root) {
   "use strict";
 
   const MAX_ATTACHMENTS = 10;
-  // サーバーの上限（app/blobs.py の MAX_ATTACHMENT_BYTES）と同じ値。超える画像は送らずに断る
   const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
-  // 渡された画像を、送るもの・大きすぎて断るもの・添付できる残り枚数を超えて落とすものに分ける。
-  // taken は、添付済みと送信中を合わせた枚数。
-  function planBatch(blobs, taken) {
+  function planBatch(blobs, usedSlots) {
     const images = blobs.filter((b) => b && typeof b.type === "string" && b.type.startsWith("image/"));
     const fits = images.filter((b) => b.size <= MAX_ATTACHMENT_BYTES);
-    const remaining = Math.max(0, MAX_ATTACHMENTS - taken);
+    const remaining = Math.max(0, MAX_ATTACHMENTS - usedSlots);
     const accepted = fits.slice(0, remaining);
     return { accepted, tooLarge: images.length - fits.length, dropped: fits.length - accepted.length };
   }
@@ -107,7 +101,6 @@
       return btn;
     }
 
-    // 詳細ペインを描いた直後に呼ぶ。#attach-area に操作を組み立て、補足の textarea への貼り付けも受ける。
     function bind(card, noteEl) {
       activeKey = card.key;
       const area = doc && doc.getElementById("attach-area");

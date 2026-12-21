@@ -1,4 +1,3 @@
-"""画像・動画を扱うテスト（test_media・test_attachments）が共有する、カードの雛形とサーバー付きのテストの土台。"""
 from __future__ import annotations
 
 import http.client
@@ -30,7 +29,6 @@ def card(**overrides):
 
 
 class ServerCase(unittest.TestCase):
-    """一時ディレクトリの CardStore と、ループバックで待ち受けるサーバーを用意する。"""
 
     grace_seconds = 0.1
     allowed_hosts: tuple[str, ...] = ()
@@ -51,7 +49,6 @@ class ServerCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def http(self, method: str, path: str, body=None, headers=None, raw: bytes | None = None):
-        """body は JSON として、raw はそのままのバイト列として送る。返り値は (状態, ヘッダー, 本文のバイト列)。"""
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             if raw is not None:
@@ -66,6 +63,5 @@ class ServerCase(unittest.TestCase):
             conn.close()
 
     def call(self, method: str, path: str, body=None, headers=None, raw: bytes | None = None):
-        """http と同じ送り方で、本文を JSON として読んだ (状態, 辞書) を返す。"""
         status, _, data = self.http(method, path, body, headers, raw)
         return status, json.loads(data) if data else None
