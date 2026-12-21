@@ -672,6 +672,24 @@ textarea {
   margin-top: 8px;
 }
 
+.outbound-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.outbound-head .outbound-meta {
+  margin-bottom: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.outbound-head .ref-copy-btn {
+  flex-shrink: 0;
+}
+
 .outbound-meta {
   font-size: 13px;
   font-weight: 500;

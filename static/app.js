@@ -697,7 +697,10 @@
               .map(
                 (item) => `
               <div class="outbound-card">
-                <div class="outbound-meta">${escapeHtml(item.channel)} / 宛先: ${escapeHtml(item.to)}</div>
+                <div class="outbound-head">
+                  <div class="outbound-meta">${escapeHtml(item.channel)} / 宛先: ${escapeHtml(item.to)}</div>
+                  <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(item.body)}" data-copy-label="本文をコピーしました" title="本文をコピー">本文コピー</button>
+                </div>
                 <pre class="outbound-body">${escapeHtml(item.body)}</pre>
               </div>
             `
