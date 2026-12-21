@@ -310,7 +310,7 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 ### 役割と流れ
 
 - front：利用者と話す。依頼は `agent-desk ask` で原文のまま渡す。作業とファイル編集は hook が止める。
-- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（`--provider` と `--model` で作業ごとにモデルを選べる。依頼文に `--project` と別のリポジトリのパスや GitHub の URL があれば止まる。読むだけのリポジトリは `--reads` に挙げる。`~/.claude` の Skill のような、エージェントの設定のディレクトリにあるパスは数えない。`~/.t3/worktrees` などにある worktree のパスは数える）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
+- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（既定は Claude Sonnet 5.5・`effort=medium`。`--provider`・`--model`・`--option` で作業ごとに切り替えられる。依頼文に `--project` と別のリポジトリのパスや GitHub の URL があれば止まる。読むだけのリポジトリは `--reads` に挙げる。`~/.claude` の Skill のような、エージェントの設定のディレクトリにあるパスは数えない。`~/.t3/worktrees` などにある worktree のパスは数える）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
@@ -495,7 +495,7 @@ T3 Code の更新でこの記録の形が変わると、Codex のスレッドだ
 既存スレッドのプロバイダーを切り替えた場合も、同じ desk の役割と履歴を引き継ぐ。
 
 動作確認は `agent-desk status` で行う。
-orchestrator と worker を新規作成するプロバイダーは `AGENT_DESK_T3_START_ARGS` の設定に従うため、front の切り替えだけでは変更されない。
+orchestrator と worker を新規作成するプロバイダーは `AGENT_DESK_T3_START_ARGS`・`AGENT_DESK_T3_WORKER_START_ARGS` の設定に従うため、front の切り替えだけでは変更されない。
 仕様の根拠は [Codex hooks](https://learn.chatgpt.com/docs/hooks) の「Tool coverage」「Review and trust hooks」を参照。
 
 ### Antigravity（Gemini）で使う
@@ -531,7 +531,8 @@ python3 -m unittest tests/test_agent_desk.py tests/test_projects.py
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
 | `DECISION_INBOX_PUBLIC_URL` | 未設定 | iPad・スマホ用の判断ボードのアドレス。設定すると `~/.config/agent-desk/board-public-url` より優先する。空文字なら Mac 用のリンクだけを出す |
-| `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5` | orchestrator・worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model` は、この中の同じ引数を差し替える |
+| `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model claude-opus-5-5 --option effort=medium` | orchestrator を起こすときの `t3 thread start` の引数（`AGENT_DESK_T3_WORKER_START_ARGS` 未設定で本変数だけ指定したときは worker にも適用する） |
+| `AGENT_DESK_T3_WORKER_START_ARGS` | `--provider claudeAgent --model claude-sonnet-5-5 --option effort=medium` | worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model`・`--option` は、この中の同じ引数を差し替える |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_RESEND_SECONDS` | `21600` | 同じ worker の片付け候補・未 settle を知らせ直す間隔（秒） |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |
