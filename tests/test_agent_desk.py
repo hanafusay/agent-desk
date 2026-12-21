@@ -217,9 +217,14 @@ class AgentDeskTest(DeskCase):
         png = self.tmp / "画面.png"
         png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
         self.env["DECISION_INBOX_PUBLIC_URL"] = "https://board.example.ts.net:18780/"
-        ctx = self.decision_open(media=[{"path": str(png), "caption": "変更後の画面"}])
-        self.assertIn(f"判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/\n"
-                      "判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", ctx)
+        outbound = [{"channel": "Slack", "to": "#架空チャンネル", "body": "本文。"}]
+        ctx = self.decision_open(outbound=outbound, media=[{"path": str(png), "caption": "変更後の画面"}])
+        self.assertIn("\n".join([
+            "- 判断待ち: 公開範囲を選ぶ（card c1）",
+            "  - 送信: Slack / 送り先 #架空チャンネル（本文は判断ボードで読む）",
+            f"- 判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/",
+            "- 判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/",
+        ]), ctx)
         self.assertNotIn("変更後の画面", ctx)
         self.assertNotIn("![", ctx)
 
@@ -250,9 +255,9 @@ class AgentDeskTest(DeskCase):
         self.run_cli("front", "tick")
         out = self.agy_hook("agy-front", "user-prompt", {"lastUserInput": "·", "invocationNum": 0})
         ctx = out["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("■ 判断待ち: 公開範囲を選ぶ（card c1）\n■ 判断待ち: 公開範囲を選ぶ（card c2）\n"
-                      f"判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/\n"
-                      "判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", ctx)
+        self.assertIn("- 判断待ち: 公開範囲を選ぶ（card c1）\n- 判断待ち: 公開範囲を選ぶ（card c2）\n"
+                      f"- 判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/\n"
+                      "- 判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", ctx)
         self.assertEqual(ctx.count("判断ボード（Mac）"), 1)
 
     def test_unreadable_settings_file_keeps_the_mac_link(self):
@@ -306,7 +311,8 @@ class AgentDeskTest(DeskCase):
         self.hook("front", "user-prompt", {"prompt": "それで送って"})
         p = self.run_cli("front", "decide", "c1", "internal", check=False)
         self.assertIn("書き換えられた", p.stderr)
-        self.assertIn("判断ボード: " + self.env["DECISION_INBOX_URL"].rstrip("/") + "/", p.stderr)  # 判断ボードで読み直してもらう
+        self.assertIn("- 判断待ち: 公開範囲を選ぶ（card c1）\n  - 送信: Slack", p.stderr)
+        self.assertIn("- 判断ボード: " + self.env["DECISION_INBOX_URL"].rstrip("/") + "/", p.stderr)
         self.assertNotIn("書き換えた本文。", p.stderr)
         self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
         p = self.run_cli("front", "decide", "c1", "internal", check=False)

@@ -425,15 +425,15 @@ def board_links() -> list[str]:
     """会話に出すボードのリンク。Mac では tailnet の名前を引けないことがあるため、片方に寄せず両方を出す。"""
     public_url = board_public_url()
     if not public_url:
-        return [f"判断ボード: {BOARD_URL}/"]
-    return [f"判断ボード（Mac）: {BOARD_URL}/", f"判断ボード（iPad・スマホ）: {public_url}/"]
+        return [f"- 判断ボード: {BOARD_URL}/"]
+    return [f"- 判断ボード（Mac）: {BOARD_URL}/", f"- 判断ボード（iPad・スマホ）: {public_url}/"]
 
 
 def render_card(key: str, snapshot: str) -> str:
     """会話に出すのは題と送り先だけ。背景・論点・選択肢・送る本文は判断ボードで読む。"""
     c = json.loads(snapshot)
-    lines = [f"■ 判断待ち: {c.get('title') or ''}（card {key}）"]
-    lines += [f"送信: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}（本文は判断ボードで読む）"
+    lines = [f"- 判断待ち: {c.get('title') or ''}（card {key}）"]
+    lines += [f"  - 送信: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}（本文は判断ボードで読む）"
               for ob in c.get("outbound") or []]
     return "\n".join(lines)
 
