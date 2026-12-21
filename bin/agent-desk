@@ -1633,7 +1633,7 @@ def cmd_handover(args) -> None:
         handover_note += f"\n{CARD_REPLY_GUIDE}未回答のカードは返送先（reply_to）をこのスレッドへ変える: {', '.join(open_cards)}"
 
     if create_new:
-        new = t3_start(desk["project"], f"orchestrator {desk['id']}",
+        new = t3_start(desk["project"], f"orchestrator {date.today():%Y%m%d}",
                        start_message("orchestrator", desk["id"], handover_note), role="orchestrator")
 
     try:

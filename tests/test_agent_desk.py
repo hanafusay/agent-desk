@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -818,6 +819,7 @@ class AgentDeskTest(DeskCase):
         out = self.run_cli("t-1", "handover", "--role", "orchestrator", "--new").stdout
         self.assertEqual(len(self.start_args()), before_starts + 1)
         self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[-1])
+        self.assertIn(f"--title orchestrator {date.today():%Y%m%d} --json", self.start_args()[-1])
         self.assertIn("t-1 から t-3 へ引き継いだ", out)
         self.assertIn("c1", out)
         self.assertFalse((members / "t-1").exists())
