@@ -92,30 +92,34 @@
     `;
   }
 
+  // Slack は text/plain が Markdown に見えると変換し、番号付きの行に続く行を項目へ連結する。
+  // Slack 独自の slack/texty を添えると、Slack は Markdown として解釈せず行どおりに貼る。
+  // slack/texty は copy イベントの clipboardData でしか書けない。
+  function copyWithSlackTexty(text) {
+    let written = false;
+    const onCopy = (event) => {
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", text);
+      event.clipboardData.setData("slack/texty", JSON.stringify({ ops: [{ insert: text }] }));
+      written = true;
+    };
+    document.addEventListener("copy", onCopy, true);
+    try {
+      return document.execCommand("copy") && written;
+    } catch (_err) {
+      return false;
+    } finally {
+      document.removeEventListener("copy", onCopy, true);
+    }
+  }
+
   async function copyText(text, successMessage) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        showToast(successMessage);
-        return;
-      }
-    } catch (_err) {
-      // clipboard API が使えない環境では下のフォールバックへ進む
-    }
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try {
-      ok = document.execCommand("copy");
-    } catch (_err) {
-      ok = false;
-    }
-    document.body.removeChild(ta);
+    const ok =
+      copyWithSlackTexty(text) ||
+      (await navigator.clipboard?.writeText(text).then(
+        () => true,
+        () => false
+      ));
     showToast(ok ? successMessage : "コピーできませんでした");
   }
 
