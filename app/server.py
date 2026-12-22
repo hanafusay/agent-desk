@@ -558,6 +558,7 @@ def main() -> int:
     finally:
         server.delivery.shutdown()
         server.server_close()
+        server.store.close()
     return 0
 
 

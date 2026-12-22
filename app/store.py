@@ -482,7 +482,14 @@ class CardStore:
         self.attachments_dir = (self.db_path.parent / "attachments").resolve()
         self._lock = threading.RLock()
         self._init_db()
+        # 最後の接続が閉じると SQLite は -wal と -shm を消し、次の接続で作り直す。
+        # 読み取りだけのポーリングでも書き込みが続くため、1本を開いたままにして2つのファイルを残す。
+        self._wal_keeper = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
+        self._wal_keeper.execute("SELECT count(*) FROM cards").fetchone()
         self._remove_stale_attachments()
+
+    def close(self) -> None:
+        self._wal_keeper.close()
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:

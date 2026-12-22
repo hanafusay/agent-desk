@@ -1,6 +1,7 @@
 """ゴールの保存と API のテスト。架空のプロジェクトとキーだけを使う。"""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -38,6 +39,15 @@ class GoalStoreTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.cards = CardStore(db_path=self.tmp / "board.sqlite3")
         self.goals = GoalStore(self.cards.db_path)
+
+    def test_store_keeps_one_connection_open_between_reads(self) -> None:
+        self.goals.list()
+        self.cards.list_cards()
+        with contextlib.closing(sqlite3.connect(str(self.cards.db_path), timeout=0)) as conn:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                conn.execute("PRAGMA journal_mode=DELETE")
+            self.cards.close()
+            self.assertEqual(conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
 
     def test_put_creates_then_updates_without_touching_progress(self) -> None:
         goal, created = self.goals.upsert("g1", GOAL)
