@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
 T3_STATE_DB = Path(os.environ.get("AGENT_DESK_T3_STATE_DB", "~/.t3/userdata/statev2.sqlite")).expanduser()
 T3_BIN = os.environ.get("AGENT_DESK_T3", "t3")
-DEFAULT_ORCHESTRATOR_START_ARGS = "--provider claudeAgent --model claude-opus-5-5 --option effort=medium"
-DEFAULT_WORKER_START_ARGS = "--provider claudeAgent --model claude-sonnet-5-5 --option effort=medium"
+DEFAULT_ORCHESTRATOR_START_ARGS = "--provider claudeAgent --model opus --option effort=medium"
+DEFAULT_WORKER_START_ARGS = "--provider claudeAgent --model sonnet --option effort=medium"
 T3_START_ARGS = shlex.split(os.environ.get("AGENT_DESK_T3_START_ARGS", DEFAULT_ORCHESTRATOR_START_ARGS))
 if "AGENT_DESK_T3_WORKER_START_ARGS" in os.environ:
     T3_WORKER_START_ARGS = shlex.split(os.environ["AGENT_DESK_T3_WORKER_START_ARGS"])
@@ -2181,7 +2181,7 @@ def main(argv=None) -> None:
     s.add_argument("--reads", action="append", default=[],
                    help="worker が読むだけの、--project と別のリポジトリ（パスか GitHub の URL）。繰り返して指定する")
     s.add_argument("--provider", help="T3 の provider（例 claudeAgent・antigravity）。省略時は worker 既定のまま")
-    s.add_argument("--model", help="モデル（例 claude-opus-5-5・claude-sonnet-5-5）。省略時は worker 既定（Sonnet）")
+    s.add_argument("--model", help="モデル（opus・sonnet はその系列の最新。版を固定するなら claude-opus-5-5 のように指定）。省略時は worker 既定（sonnet）")
     s.add_argument("--option", action="append", default=[],
                    help="モデルのオプション（例 effort=high）。繰り返して指定する。省略時は既定（effort=medium）")
     s.set_defaults(fn=cmd_spawn)

@@ -26,8 +26,8 @@
     - 終わったら、4つの件数と、閉じたゴールの理由を `report delivered "<1行>" --answers <event>` で伝える。
 - 作業は worker に任せる。worker は `agent-desk spawn <名前> "<依頼文>"` で起こす（例 `エンジニア1`、`調査1`）。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
   - 複数回の調査・Slack検索・ログ確認・コード読解は orchestrator 本体（Opus）で直接実行せず、既定の Sonnet ワーカーに任せる。本体が直接実行するのは `agent-desk`・`decision-inbox` の状態操作と、完了前の最小限の最終確認だけにする。
-- worker のモデルは原則そのまま既定（Claude Sonnet 5.5・`effort=medium`）で起こす。実装・調査・確認は原則 Sonnet で任せる。
-  - 設計判断・方針決め・難しいタスク・クリティカルなレビューだけ `--model claude-opus-5-5` を指定する（既定の `effort=medium` のまま。必要なときだけ `--option effort=high` を付ける）。
+- worker のモデルは原則そのまま既定（最新の Sonnet・`effort=medium`）で起こす。実装・調査・確認は原則 Sonnet で任せる。
+  - 設計判断・方針決め・難しいタスク・クリティカルなレビューだけ `--model opus`（最新の Opus）を指定する（既定の `effort=medium` のまま。必要なときだけ `--option effort=high` を付ける）。
   - Haiku は使わない。別プロバイダー（例: `--provider antigravity --model gemini-4-neon`）は、利用者が明示したときだけ指定する。
   - GPT（Codex）は使わない。
   - 差し込まれた要点の実装の進め方が、特定の実行系でしか動かない仕組み（例: Claude Code のプラグイン）を使うよう求める作業は、利用者が実行系を指定していなければ、上の分け方より優先して、その実行系のモデルで起こす。利用者の指定と食い違うときは、指定を変えずに要点の扱いに従う。作業ディレクトリも要点の指定に合わせて `--project` で渡す。

@@ -24,8 +24,8 @@ class AgentDeskTest(DeskCase):
 
     def test_worker_uses_default_model_unless_given(self):
         self.open_desk()
-        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[0])
-        self.assertIn("--provider claudeAgent --model claude-sonnet-5-5 --option effort=medium", self.start_args()[1])
+        self.assertIn("--provider claudeAgent --model opus --option effort=medium", self.start_args()[0])
+        self.assertIn("--provider claudeAgent --model sonnet --option effort=medium", self.start_args()[1])
         self.run_cli("t-1", "spawn", "調査1", "資料を読む", "--provider", "antigravity", "--model", "gemini-4-neon")
         line = self.start_args()[2]
         self.assertIn("--provider antigravity --model gemini-4-neon", line)
@@ -136,11 +136,13 @@ class AgentDeskTest(DeskCase):
         line = self.start_args()[3]
         self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=high", line)
         self.assertNotIn("effort=medium", line)
+        self.run_cli("t-1", "spawn", "設計2", "方針を決める", "--model", "opus")
+        self.assertIn("--provider claudeAgent --model opus --option effort=medium", self.start_args()[-1])
 
     def test_worker_start_args_env_overrides_default_independently(self):
         self.env["AGENT_DESK_T3_WORKER_START_ARGS"] = "--provider claudeAgent --model claude-opus-5-5"
         self.open_desk()
-        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[0])
+        self.assertIn("--provider claudeAgent --model opus --option effort=medium", self.start_args()[0])
         self.assertIn("--provider claudeAgent --model claude-opus-5-5", self.start_args()[1])
         self.assertNotIn("effort=medium", self.start_args()[1])
 
@@ -818,7 +820,7 @@ class AgentDeskTest(DeskCase):
 
         out = self.run_cli("t-1", "handover", "--role", "orchestrator", "--new").stdout
         self.assertEqual(len(self.start_args()), before_starts + 1)
-        self.assertIn("--provider claudeAgent --model claude-opus-5-5 --option effort=medium", self.start_args()[-1])
+        self.assertIn("--provider claudeAgent --model opus --option effort=medium", self.start_args()[-1])
         self.assertIn(f"--title orchestrator {date.today():%Y%m%d} --json", self.start_args()[-1])
         self.assertIn("t-1 から t-3 へ引き継いだ", out)
         self.assertIn("c1", out)
@@ -828,7 +830,7 @@ class AgentDeskTest(DeskCase):
 
         self.assertNotEqual(self.run_cli("t-1", "spawn", "調査1", "調べる", check=False).returncode, 0)
         self.run_cli("t-3", "spawn", "調査1", "調べる")
-        self.assertIn("--model claude-sonnet-5-5", self.start_args()[-1])
+        self.assertIn("--model sonnet", self.start_args()[-1])
 
         for bad_args in (
             ("handover", "--new"),
