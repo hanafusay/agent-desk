@@ -519,7 +519,7 @@ def goal_path(key: str, action: str | None = None) -> str:
 
 def fmt_goal(g: dict) -> str:
     deadline = f"期限 {g['deadline']}" if g.get("deadline") else "期限なし"
-    latest = (g.get("progress") or [{}])[-1]
+    latest = g.get("latest_progress") or (g.get("progress") or [{}])[-1]
     progress = f" / 最新 {latest['at'][:10]} {latest['text']}" if latest else ""
     return f"{g['title']}（{deadline}）{progress} [goal {g['key']}]"
 
@@ -527,10 +527,10 @@ def fmt_goal(g: dict) -> str:
 def active_goal_lines() -> list[str]:
     """hook で渡す active のゴール。毎ターン呼ぶので、判断ボードが応答しなくても待たせず、hook も止めない。"""
     try:
-        status, res = board_request("GET", "/api/goals?status=active", timeout=2)
+        status, res = board_request("GET", "/api/board?tab=active", timeout=2)
         if status != 200:
             return [f"- 読めない（HTTP {status}）"]
-        return ["- " + fmt_goal(g) for g in res.get("goals", [])] or ["- なし"]
+        return ["- " + fmt_goal(g) for g in res["goals"] if g["status"] == "active"] or ["- なし"]
     except (SystemExit, Exception) as e:  # noqa: BLE001 hook はどんな失敗でも events を渡し続ける
         return [f"- 読めない: {e}"]
 

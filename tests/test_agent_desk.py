@@ -843,6 +843,8 @@ class AgentDeskTest(DeskCase):
         self.assertNotIn("[goal g1]", worker)
         listed = self.run_cli("front", "goal", "list").stdout
         self.assertIn("card c1 (withdrawn): 公開範囲を選ぶ", listed)
+        self.put_card("c2")
+        self.run_cli("t-1", "goal", "link", "g1", "c2")
         self.run_cli("t-1", "goal", "complete", "g1", "--reason", "利用者が「終わった」と言った")
         ctx = self.hook("front", "user-prompt", {"prompt": "ほかは？"})["additionalContext"]
         self.assertNotIn("[goal g1]", ctx)
