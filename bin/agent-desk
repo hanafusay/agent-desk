@@ -988,7 +988,7 @@ def tell_new_questions(conn, desk, p) -> None:
     new = [q for q in pending if q not in told]
     if new:
         send_to_project(desk, p, "[agent-desk] dev-loop の未回答の問い。同じ件のカードが既にあれば重ねず、"
-                        "無ければ判断1つにつき1枚のカードにする:\n" + "\n".join(f"- {q}" for q in new))
+                        "無ければ同じ案件の問いは1枚のカードにまとめる:\n" + "\n".join(f"- {q}" for q in new))
         conn.executemany("INSERT INTO project_questions(project,path) VALUES(?,?)", [(p["name"], q) for q in new])
 
 
