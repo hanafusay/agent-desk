@@ -281,7 +281,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if any(s not in GOAL_STATUSES for s in statuses):
                 self._send_json(400, {"error": "validation_error", "details": [f"status は {', '.join(GOAL_STATUSES)} のどれか"]})
                 return
-            goals = [self._with_cards(g) for g in self.server.goals.list(statuses or None)]
+            goals = self._goals_with_cards(self.server.goals.list(statuses or None))
             self._send_json(200, {"goals": goals, "count": len(goals)})
             return
 
@@ -324,14 +324,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found"})
 
     def _with_cards(self, goal: dict[str, Any]) -> dict[str, Any]:
+        return self._goals_with_cards([goal])[0]
+
+    def _goals_with_cards(self, goals: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """ゴールに紐付くカードの中身を添える。消えたカードは飛ばす。"""
-        cards = []
-        for card_key in goal["card_keys"]:
-            try:
-                cards.append(self.server.store.get_card(card_key))
-            except NotFoundError:
-                continue
-        return {**goal, "cards": cards}
+        cards = self.server.store.get_cards({key for goal in goals for key in goal["card_keys"]})
+        return [{**goal, "cards": [cards[key] for key in goal["card_keys"] if key in cards]} for goal in goals]
 
     def _handle_goal(self, action: Any, status: int = 200) -> None:
         try:

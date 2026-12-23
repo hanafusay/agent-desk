@@ -11,7 +11,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 from app.blobs import attachment_size_errors, sniff_media, write_blob
 from app.numbers import allocate_item_number, init_item_numbers
@@ -769,6 +769,12 @@ class CardStore:
             if row is None:
                 raise NotFoundError(f"card not found: {key}")
             return self._row_to_dict(row)
+
+    def get_cards(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM cards WHERE key IN (SELECT value FROM json_each(?))",
+                                (json.dumps(list(keys)),)).fetchall()
+        return {row["key"]: self._row_to_dict(row) for row in rows}
 
     def get_card_by_number(self, number: int) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
