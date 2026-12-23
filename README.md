@@ -351,6 +351,10 @@ agent-desk project remove app-a
 
 - DB の上では worker のまま登録し、`projects` に名前・パス・スレッドを残す。前の版の agent-desk は `projects` を読まないので、そのまま開ける。
 - 登録したプロジェクトの worker は、orchestrator の `spawn` では起こせない。
+- orchestrator に知らせるのは、依頼1件ごとの結果（`done`・`blocked`・`failed`）だけ。配下への指示と成果の確認は、プロジェクト別オーケストレーターで終わらせる。
+- 判断カードの答えは、カードを作ったプロジェクト別オーケストレーターが直接受け取る。`needs_decision` と `decided` は orchestrator に送らず、events に残す。orchestrator は `agent-desk status --limit 100` と `agent-desk show <id>` で後から読む。
+- 答えの出たカードに `decided` が書かれないまま2時間たつと、プロジェクト別オーケストレーターに知らせ直す。答えの記録が残らないと、orchestrator が後から読めないため。
+- 担当するゴールを自分で作り、進め、閉じる（「ゴール」の節）。
 - 配下の報告はプロジェクト別オーケストレーターだけに届き、front と orchestrator には知らせない（`agent-desk status` では読める）。cleanup で知らせた後も止まったままなら、orchestrator にも送る。
 - `tell` で渡した依頼には event の番号が付く。プロジェクト別オーケストレーターは `report --for <event>` で、どの依頼の報告かを書く（どれでもなければ `--for 0`）。続きの指示は `tell --for <event>` で、元の依頼の番号のまま渡す。
 - `--guide` のファイルの本文は、役割の指示と一緒に毎回渡す（`agent-desk role` と、会話の圧縮後）。そのプロジェクトだけの進め方を書く。
@@ -411,23 +415,27 @@ echo 'https://my-mac.example.ts.net:18780' > ~/.config/agent-desk/board-public-u
 - 任意の項目として、達成条件（`done_when`）・確かめる場所（`verify_at`）・次に確かめる日（`next_check`）を持てる。
 - `goal put` で省いた説明・期限・達成条件・確かめる場所は、登録済みの値が残る。空文字を渡すと消える。
 - 保存先は判断ボードの SQLite（`goals`）で、desk ごとに分けない。desk を作り直しても残る。
-- hook は、front には毎ターン、orchestrator には依頼や報告が届くたびに、active のゴールを渡す。
+- hook は、front には毎ターン、orchestrator とプロジェクト別オーケストレーターには依頼や報告が届くたびに、active のゴールを渡す。プロジェクト別オーケストレーターに渡すのは、自分の担当だけ。
 - 判断ボードの「ゴール」タブに、対応中では active のゴールが、閉じたものでは completed・cancelled のゴールが並ぶ。カードには属するゴールの名前が出る。
 - ゴールの「完了にする」「やめる」は、判断と同じ猶予の後に `reply_to` へ閉じる依頼を送るだけで、ゴールは閉じない。
-- 書けるのは orchestrator だけ。作り方と閉じ方は `roles/orchestrator.md` にある。
+- ゴールの担当は desk の DB（`goal_owners`）に残す。記録の無いゴールは orchestrator の担当。閉じる依頼の返送先は、担当のスレッドにする。
+- プロジェクト別オーケストレーターが書けるのは、自分で作ったゴールと、`agent-desk goal assign <key> <プロジェクト名>` で渡されたゴールだけ。orchestrator はすべてのゴールに書ける。orchestrator が `goal put` しても担当は変わらない。
+- プロジェクト別オーケストレーターのスレッドを替えると、担当の active のゴールの返送先も新しいスレッドへ移る。登録を外すと担当は orchestrator に戻る。判断ボードに届かず返送先を変えられなかったときは、対象のゴールと直し方を警告に出す。担当の記録は残る。
+- 作り方と閉じ方は `roles/orchestrator.md` と `roles/project.md` にある。
 
 #### ゴールの棚卸し
 
-ゴールが開いたまま溜まらないよう、jobd の `agent-desk:goal-review`（`agent-desk goal-review`）が週1回、確かめるゴールの材料を orchestrator に知らせる。
+ゴールが開いたまま溜まらないよう、jobd の `agent-desk:goal-review`（`agent-desk goal-review`）が週1回、確かめるゴールの材料を、担当の orchestrator かプロジェクト別オーケストレーターに知らせる。
 
 - desk ごとに、その月に最初に送れた回は active の全件、ほかの回は次のどれかに当たるゴールを対象にする。
   - 期限切れ
   - 最後の進捗（無ければ作成）から3日以上たっている
   - 紐付くカードが1枚以上あり、すべて判断済みか取り下げ済み
 - 次に確かめる日が先のゴールは、その日まで対象から除き、除いたことだけを書く。
-- 材料は event（actor は `goal-review`）の本文に残し、orchestrator には1行で知らせる。答えた記録が無ければ、cleanup が1回知らせ直す。
+- 材料は event（actor は `goal-review`）の本文に担当ごとに残し、1行で知らせる。答えた記録が無ければ、orchestrator の分は cleanup が1回知らせ直し、プロジェクト別オーケストレーターの分はほかの依頼と同じ間隔で知らせ直す。
+- プロジェクト別オーケストレーターへ送れなければ、その分を orchestrator へ送る。
 - 対象が無い回は何も送らない。送れなかった回は event を残さず、失敗で終わる。送信が時間切れになった回は、届いたか分からないため event を残す。
-- 達成したか、要らなくなったかは判定しない。orchestrator が実物で確かめて決める。
+- 達成したか、要らなくなったかは判定しない。担当が実物で確かめて決める。
 
 ### worker の片付け
 

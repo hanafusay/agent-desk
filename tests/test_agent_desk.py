@@ -1024,7 +1024,7 @@ class AgentDeskTest(DeskCase):
         for thread in ("front", "t-2"):
             p = self.run_cli(thread, "goal", "put", "g1", "架空の目的", check=False)
             self.assertNotEqual(p.returncode, 0)
-            self.assertIn("orchestrator だけ", p.stderr)
+            self.assertIn("ゴールを書けるのは", p.stderr)
         p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--deadline", "12/11", check=False)
         self.assertIn("YYYY-MM-DD", p.stderr)
 

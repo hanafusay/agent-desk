@@ -130,7 +130,6 @@ class ProjectTest(DeskCase):
                       self.run_cli("t-2", "report", "needs_decision", "選ぶ", "--card", "c1", check=False).stderr)
         self.run_cli("proj", "report", "needs_decision", "公開範囲を選ぶ", "--card", "c1")
         self.assertIn("·", self.sends_to("front"))
-        self.assertTrue(any("needs_decision: 公開範囲を選ぶ" in s for s in self.sends_to("t-1")))
         self.assertIn("card c1", self.hook("front", "user-prompt", {"prompt": "·"})["additionalContext"])
         self.hook("front", "user-prompt", {"prompt": "社内だけで"})
         self.run_cli("front", "decide", "c1", "internal")
@@ -138,7 +137,6 @@ class ProjectTest(DeskCase):
         self.assertTrue(any("key=c1" in s for s in self.sends_to("proj")))
         self.assertIn("答えを待っているカード", self.run_cli("t-1", "project", "remove", "app-a", check=False).stderr)
         self.run_cli("proj", "report", "decided", "社内だけ", "--card", "c1")
-        self.assertTrue(any("decided: 社内だけ" in s for s in self.sends_to("t-1")))
 
     def test_project_thread_may_send_only_to_registered_threads(self):
         self.open_project("--send-to", "scrum")

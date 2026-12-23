@@ -51,7 +51,8 @@ BOARD_URL = os.environ.get("DECISION_INBOX_URL", "http://127.0.0.1:18780").rstri
 BOARD_PUBLIC_URL_FILE = Path("~/.config/agent-desk/board-public-url").expanduser()
 
 KINDS = ("request", "progress", "done", "blocked", "failed", "needs_decision", "delivered", "decided")
-NOTIFY_ORCHESTRATOR = {"done", "blocked", "failed", "decided"}
+PROJECT_RESULTS = {"done", "blocked", "failed"}
+NOTIFY_ORCHESTRATOR = PROJECT_RESULTS | {"decided"}
 WAKE_FRONT = {"blocked", "failed", "delivered", "needs_decision"}
 PROJECT_REPORTS = NOTIFY_ORCHESTRATOR | {"needs_decision"}
 FRONT_BLOCKED_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "spawn_agent",
@@ -143,6 +144,10 @@ CREATE TABLE IF NOT EXISTS project_questions (
   project TEXT NOT NULL,
   path TEXT NOT NULL,
   PRIMARY KEY (project, path)
+);
+CREATE TABLE IF NOT EXISTS goal_owners (
+  goal_key TEXT PRIMARY KEY,
+  project TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS bash_calls (
   thread_id TEXT NOT NULL,
@@ -516,20 +521,32 @@ def goal_path(key: str, action: str | None = None) -> str:
     return "/api/goals/" + urllib.parse.quote(key, safe="") + (f"/{action}" if action else "")
 
 
-def fmt_goal(g: dict) -> str:
+def goal_owner(conn, key: str):
+    return conn.execute("SELECT p.* FROM projects p JOIN goal_owners o ON o.project=p.name WHERE o.goal_key=?",
+                        (key,)).fetchone()
+
+
+def goals_owned_by(conn, name: str) -> set[str]:
+    return {r["goal_key"] for r in conn.execute("SELECT goal_key FROM goal_owners WHERE project=?", (name,))}
+
+
+def fmt_goal(conn, g: dict) -> str:
     deadline = f"期限 {g['deadline']}" if g.get("deadline") else "期限なし"
     latest = g.get("latest_progress") or (g.get("progress") or [{}])[-1]
     progress = f" / 最新 {latest['at'][:10]} {latest['text']}" if latest else ""
-    return f"{g['title']}（{deadline}）{progress} [goal {g['key']}]"
+    owner = goal_owner(conn, g["key"])
+    return f"{g['title']}（{deadline}）{progress} [goal {g['key']}]" + (f"（担当 {owner['name']}）" if owner else "")
 
 
-def active_goal_lines() -> list[str]:
+def active_goal_lines(conn, own=None) -> list[str]:
     """hook で渡す active のゴール。毎ターン呼ぶので、判断ボードが応答しなくても待たせず、hook も止めない。"""
     try:
         status, res = board_request("GET", "/api/board?tab=active", timeout=2)
         if status != 200:
             return [f"- 読めない（HTTP {status}）"]
-        return ["- " + fmt_goal(g) for g in res["goals"] if g["status"] == "active"] or ["- なし"]
+        mine = goals_owned_by(conn, own["name"]) if own else None
+        return ["- " + fmt_goal(conn, g) for g in res["goals"]
+                if g["status"] == "active" and (mine is None or g["key"] in mine)] or ["- なし"]
     except (SystemExit, Exception) as e:  # noqa: BLE001 hook はどんな失敗でも events を渡し続ける
         return [f"- 読めない: {e}"]
 
@@ -549,35 +566,91 @@ def goal_call(method: str, path: str, payload: dict | None = None) -> dict:
     return res["goal"]
 
 
+def board_goals(active_only: bool = True) -> list[dict]:
+    status, res = board_request("GET", "/api/goals" + ("?status=active" if active_only else ""))
+    if status != 200:
+        raise SystemExit(f"判断ボードからゴールを読めない（HTTP {status}）: {res}")
+    return res.get("goals", [])
+
+
+def board_goal(key: str) -> dict | None:
+    status, res = board_request("GET", goal_path(key))
+    if status == 404:
+        return None
+    if status != 200:
+        raise SystemExit(f"判断ボードからゴール {key} を読めない（HTTP {status}）: {res}")
+    return res["goal"]
+
+
+def put_goal(key: str, title: str, actor: str, reply_thread: str, **fields) -> dict:
+    return goal_call("PUT", goal_path(key), {"title": title, "created_by": actor,
+                                             "reply_to": {"kind": "t3", "thread_id": reply_thread}, **fields})
+
+
+def redirect_goals(keys: set[str], actor: str, thread: str) -> None:
+    failed = []
+    for key in sorted(keys):
+        try:
+            goal = board_goal(key)
+            if goal and goal["status"] == "active":
+                put_goal(key, goal["title"], actor, thread)
+        except SystemExit as e:
+            failed.append(f"- {key}: {e}")
+    if failed:
+        print("警告: 次のゴールの返送先を新しいスレッドへ変えられなかった。担当は変わっている。"
+              "`agent-desk goal put <key> \"<80字以内のタイトル>\"` で直す:\n" + "\n".join(failed), file=sys.stderr)
+
+
 def cmd_goal(args) -> None:
     with connect() as conn:
         sess = me(conn)  # list でも呼び出しの記録を消費する。残すと別の呼び出しがこの記録で名乗れるため
-        desk_id = sess["desk_id"]
-    if args.goal_cmd == "list":
-        status, res = board_request("GET", "/api/goals" + ("" if args.all else "?status=active"))
-        if status != 200:
-            raise SystemExit(f"判断ボードからゴールを読めない（HTTP {status}）: {res}")
-        for g in res.get("goals", []):
-            print(f"[{g['status']}] " + fmt_goal(g))
-            for label, field in GOAL_TEXT_FIELDS:
-                if g.get(field):
-                    print(goal_text_line("    ", label, g[field]))
-            if g.get("next_check"):
-                print(f"    次に確かめる日: {g['next_check']}")
-            for c in g.get("cards", []):
-                print(f"    card {c['key']} ({c['state']}): {c['title']}")
-        return
-    if sess["role"] != "orchestrator":
-        raise SystemExit("ゴールを書けるのは orchestrator だけ。front は依頼を ask で渡す。")
+        if args.goal_cmd == "list":
+            list_goals(conn, args.all)
+        else:
+            write_goal(conn, sess, args)
+
+
+def list_goals(conn, include_closed: bool) -> None:
+    for g in board_goals(active_only=not include_closed):
+        print(f"[{g['status']}] " + fmt_goal(conn, g))
+        for label, field in GOAL_TEXT_FIELDS:
+            if g.get(field):
+                print(goal_text_line("    ", label, g[field]))
+        if g.get("next_check"):
+            print(f"    次に確かめる日: {g['next_check']}")
+        for c in g.get("cards", []):
+            print(f"    card {c['key']} ({c['state']}): {c['title']}")
+
+
+def check_own_goal(conn, key: str, own) -> None:
+    owner = goal_owner(conn, key)
+    if owner is None or owner["name"] != own["name"]:
+        raise SystemExit(f"ゴール {key} は {owner['name'] if owner else 'orchestrator'} の担当。"
+                         f"{own['name']} が書けるのは自分の担当のゴールだけ。担当を移すなら report blocked で orchestrator に頼む。")
+
+
+def write_goal(conn, sess, args) -> None:
+    own = project_of_thread(conn, sess["thread_id"])
+    if sess["role"] != "orchestrator" and not own:
+        raise SystemExit("ゴールを書けるのは orchestrator とプロジェクト別オーケストレーターだけ。front は依頼を ask で渡す。")
+    if own and args.goal_cmd == "assign":
+        raise SystemExit("goal assign は orchestrator だけが使う。")
+    creating = bool(own) and args.goal_cmd == "put" and board_goal(args.key) is None
+    if own and not creating:
+        check_own_goal(conn, args.key, own)
+    actor = f"{own['name'] if own else 'orchestrator'} {sess['desk_id']}"
     if args.goal_cmd == "put":
         description = sys.stdin.read() if args.description == "-" else args.description
-        # 判断ボードの「完了にする」「やめる」をこのスレッドへ返すため、put のたびに返送先を書き直す
         given = {"description": description, "deadline": args.deadline,
                  "done_when": args.done_when, "verify_at": args.verify_at}
-        g = goal_call("PUT", goal_path(args.key), {
-            "title": args.title, "created_by": f"orchestrator {desk_id}",
-            "reply_to": {"kind": "t3", "thread_id": sess["thread_id"]},
-            **{field: value for field, value in given.items() if value is not None}})
+        fields = {field: value for field, value in given.items() if value is not None}
+        if creating:
+            g = create_retryable_goal(conn, own, args.key, args.title, actor, fields)
+        else:
+            owner = own or goal_owner(conn, args.key)
+            g = put_goal(args.key, args.title, actor, (owner or sess)["thread_id"], **fields)
+    elif args.goal_cmd == "assign":
+        g = assign_goal(conn, sess, args.key, args.owner, actor)
     elif args.goal_cmd == "next-check":
         g = goal_call("POST", goal_path(args.key, "next-check"),
                       {"next_check": None if args.date == "none" else args.date})
@@ -585,10 +658,44 @@ def cmd_goal(args) -> None:
     elif args.goal_cmd == "progress":
         g = goal_call("POST", goal_path(args.key, "progress"), {"text": args.text})
     elif args.goal_cmd == "link":
+        if own and args.move:
+            for other in board_goals(active_only=False):
+                if args.card in other["card_keys"]:
+                    check_own_goal(conn, other["key"], own)
         g = goal_call("POST", goal_path(args.key, "cards"), {"card_key": args.card, "move": args.move})
     else:  # complete・cancel
         g = goal_call("POST", goal_path(args.key, args.goal_cmd), {"reason": args.reason})
-    print(f"[{g['status']}] " + fmt_goal(g))
+    print(f"[{g['status']}] " + fmt_goal(conn, g))
+
+
+def create_retryable_goal(conn, own, key: str, title: str, actor: str, fields: dict) -> dict:
+    set_goal_owner(conn, key, own)
+    try:
+        return put_goal(key, title, actor, own["thread_id"], **fields)
+    except SystemExit:
+        saved_without_response = board_goal(key) is not None
+        if not saved_without_response:
+            set_goal_owner(conn, key, None)
+        raise
+
+
+def set_goal_owner(conn, key: str, project) -> None:
+    if project:
+        conn.execute("INSERT OR REPLACE INTO goal_owners(goal_key,project) VALUES(?,?)", (key, project["name"]))
+    else:
+        conn.execute("DELETE FROM goal_owners WHERE goal_key=?", (key,))
+
+
+def assign_goal(conn, sess, key: str, to_name: str, actor: str) -> dict:
+    project = project_named(conn, sess["desk_id"], to_name)
+    if not project and to_name != "orchestrator":
+        raise SystemExit(f"プロジェクト {to_name} は登録されていない。")
+    goal = board_goal(key)
+    if not goal:
+        raise SystemExit(f"ゴール {key} が無い。")
+    goal = put_goal(key, goal["title"], actor, (project or sess)["thread_id"])
+    set_goal_owner(conn, key, project)
+    return goal
 
 
 # ---------- 通知と起こし ----------
@@ -599,7 +706,7 @@ def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str, 
         if kind in NOTIFY_ORCHESTRATOR:
             send_to_project(desk, project_named(conn, desk["id"], project), line)
         return
-    notify = PROJECT_REPORTS if project_of_actor(conn, desk["id"], actor) else NOTIFY_ORCHESTRATOR
+    notify = PROJECT_RESULTS if project_of_actor(conn, desk["id"], actor) else NOTIFY_ORCHESTRATOR
     if kind in notify and desk["orchestrator_thread"] and actor != "orchestrator":
         t3_send(desk["orchestrator_thread"], line)
     if kind in WAKE_FRONT:
@@ -860,26 +967,37 @@ def tell_new_questions(conn, desk, p) -> None:
         conn.executemany("INSERT INTO project_questions(project,path) VALUES(?,?)", [(p["name"], q) for q in new])
 
 
+def answered_cards_without_decided(conn, project) -> list[sqlite3.Row]:
+    cards = waiting_cards(conn, project)
+    waiting = {r["id"] for r in without_judged_cards(cards)}
+    return [r for r in cards if r["id"] not in waiting]
+
+
+def remind_due(r, last_at: float, now: float) -> bool:
+    return last_at + STALE_BLOCKED_SECONDS <= now and (
+        r["reminded_at"] is None or r["reminded_at"] + CLEANUP_RESEND_SECONDS <= now)
+
+
 def remind_requests(conn, desk, p, now: float) -> None:
-    silent = []
+    silent = [r for r in answered_cards_without_decided(conn, p) if r["request_id"] is None and remind_due(r, r["at"], now)]
     for r in open_requests(conn, p):
         last = conn.execute("SELECT * FROM events WHERE request_id=? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
-        if last and last["kind"] in ("blocked", "failed", "needs_decision"):
+        if last and (last["kind"] in ("blocked", "failed")
+                     or last["kind"] == "needs_decision" and without_judged_cards([last])):
             continue
-        if (last or r)["at"] + STALE_BLOCKED_SECONDS > now:
-            continue
-        if r["reminded_at"] is None or r["reminded_at"] + CLEANUP_RESEND_SECONDS <= now:
+        if remind_due(r, (last or r)["at"], now):
             silent.append(r)
     if not silent or t3_busy(p["thread_id"]):
         return
-    lines = [f"- event {r['id']}: {r['summary'][:60]}" for r in silent]
+    lines = [f"- event {r['id']}: {r['summary'][:60]}" + (f" [card {r['card_key']}]" if r["card_key"] else "") for r in silent]
     send_to_project(desk, p, "\n".join(
-        ["[agent-desk] 報告の無いまま動きが止まっている依頼。終わっていれば `report done --for <event>`、続いていれば progress を書く:",
+        ["[agent-desk] 報告の無いまま動きが止まっている依頼とカード。答えの出たカードは、先に `report decided --card <key>` で答えを残す。"
+         "依頼は、終わっていれば `report done --for <event>`、続いていれば progress を書く:",
          *lines]))
     repeated = [line for r, line in zip(silent, lines) if r["reminded_at"] is not None]
     if repeated:
         t3_send(desk["orchestrator_thread"], "\n".join(
-            [f"[agent-desk] {p['name']} に知らせた後も報告の無い依頼:", *repeated]))
+            [f"[agent-desk] {p['name']} に知らせた後も報告の無い依頼とカード:", *repeated]))
     conn.executemany("UPDATE events SET reminded_at=? WHERE id=?", [(now, r["id"]) for r in silent])
 
 
@@ -890,10 +1008,13 @@ def project_context(conn, project) -> str:
     recent = conn.execute(f"SELECT * FROM events WHERE desk_id=? AND (request_to=? OR actor=? OR {CHILD_EVENTS.format('=?')}) "
                           "ORDER BY id DESC LIMIT 10",
                           (project["desk_id"], name, f"worker:{name}", name)).fetchall()[::-1]
+    cards = waiting_cards(conn, project)
+    waiting = without_judged_cards(cards)
     lines = [f"プロジェクト: {name}（{project['path']}）"]
     for title, items in (("進行中の依頼", map(fmt, open_requests(conn, project))),
                          ("配下の worker", (f"{w['name']}: {w['thread_id']}" for w in children)),
-                         ("答えを待っているカード", map(fmt, without_judged_cards(waiting_cards(conn, project)))),
+                         ("答えを待っているカード", map(fmt, waiting)),
+                         ("答えが出たのに decided の無いカード", (fmt(r) for r in cards if r not in waiting)),
                          ("dev-loop の未回答の問い", pending_questions(project)),
                          ("最近の events", map(fmt, recent))):
         lines += [f"{title}:", *([f"- {item}" for item in items] or ["- なし"])]
@@ -972,6 +1093,7 @@ def cmd_project_add(args) -> None:
         print(f"登録した。{plan}")
         if old:
             unmark_member(old)
+            redirect_goals(goals_owned_by(conn, name), f"orchestrator {desk_id}", new)
             if cards := waiting_cards(conn, project_named(conn, desk_id, name)):
                 print(f"{CARD_REPLY_GUIDE}未回答なら、返送先を新しいスレッドに変える:\n"
                       + "\n".join("- " + fmt(r) for r in cards))
@@ -990,6 +1112,7 @@ def cmd_project_remove(args) -> None:
                              "orchestrator が同じカードで needs_decision を書いてから外す:\n"
                              + "\n".join("- " + fmt(r) for r in cards))
         requests = open_requests(conn, p)
+        goals = goals_owned_by(conn, p["name"])
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.executemany("UPDATE events SET answered_by=0 WHERE id=?", [(r["id"],) for r in requests])
@@ -998,6 +1121,7 @@ def cmd_project_remove(args) -> None:
             add_event(conn, p["desk_id"], f"worker:{p['name']}", "progress", "プロジェクト別オーケストレーターの登録を外した")
             conn.execute("UPDATE sessions SET project=NULL WHERE project=?", (p["name"],))
             conn.execute("DELETE FROM project_questions WHERE project=?", (p["name"],))
+            conn.execute("DELETE FROM goal_owners WHERE project=?", (p["name"],))
             conn.execute("DELETE FROM projects WHERE name=?", (p["name"],))
             conn.execute("DELETE FROM sessions WHERE thread_id=?", (p["thread_id"],))
             conn.execute("COMMIT")
@@ -1006,6 +1130,9 @@ def cmd_project_remove(args) -> None:
             raise
         unmark_member(p["thread_id"])
         print(f"{p['name']} の登録を外した。配下の worker は orchestrator の受け持ちに戻り、スレッドは普通のスレッドに戻る。")
+        redirect_goals(goals, f"orchestrator {p['desk_id']}", sess["thread_id"])
+        if goals:
+            print(f"担当していたゴール。orchestrator が引き取る: {', '.join(sorted(goals))}")
         if requests:
             print("途中だった依頼。orchestrator が引き取る:\n" + "\n".join("- " + fmt(r) for r in requests))
 
@@ -1351,32 +1478,44 @@ def cmd_goal_review(args) -> None:
     if not desk or not desk["orchestrator_thread"]:
         print("最新の desk に orchestrator がいないので、棚卸しは送らない。")
         return
-    status, res = board_request("GET", "/api/goals?status=active")
-    if status != 200:
-        raise SystemExit(f"判断ボードからゴールを読めない（HTTP {status}）: {res}")
     today = date.today()
     month = today.strftime("%Y-%m")
     full = desk["goal_full_month"] != month
-    picked, deferred = select_goals_for_review(res.get("goals", []), today, full)
+    picked, deferred = select_goals_for_review(board_goals(), today, full)
     if not picked:
         print("確かめるゴールは無い。")
         return
-    label = "全件" if full else "週次"
     with connect() as conn:
-        eid = add_event(conn, desk["id"], GOAL_REVIEW_ACTOR, "request", f"ゴールの棚卸し（{label}）{len(picked)}件",
-                        body=goal_review_body(picked, deferred, today, full))
-        line = (f"[agent-desk] goal review: ゴールの棚卸し（{label}）{len(picked)}件 (event {eid})。"
-                f"材料は `agent-desk show {eid}`、進め方は `agent-desk role` で読む。")
-        try:
-            t3_send(desk["orchestrator_thread"], line)
-        except subprocess.TimeoutExpired:
-            print(f"t3 の応答が時間内に無かった。event {eid} は残した。", file=sys.stderr)
-        except (SystemExit, OSError) as e:
-            conn.execute("DELETE FROM events WHERE id=?", (eid,))
-            raise SystemExit(f"goal review を orchestrator へ送れなかった。次の回で送り直す: {e}")
+        projects = projects_of_desk(conn, desk["id"])
+        owners = {key: p["name"] for p in projects for key in goals_owned_by(conn, p["name"])}
+        for project in [None, *projects]:
+            name = project["name"] if project else None
+            mine = [(g, reasons) for g, reasons in picked if owners.get(g["key"]) == name]
+            if mine:
+                body = goal_review_body(mine, [g for g in deferred if owners.get(g["key"]) == name], today, full)
+                title = f"ゴールの棚卸し（{'全件' if full else '週次'}）{len(mine)}件"
+                send_goal_review(conn, desk, project, title, body)
         if full:
             conn.execute("UPDATE desks SET goal_full_month=? WHERE id=?", (month, desk["id"]))
-    print(f"ゴール {len(picked)}件（{label}）を desk {desk['id']} の orchestrator へ渡した。")
+
+
+def send_goal_review(conn, desk, project, title: str, body: str) -> None:
+    name = project["name"] if project else None
+    eid = add_event(conn, desk["id"], GOAL_REVIEW_ACTOR, "request", title, body=body, request_to=name)
+    line = (f"[agent-desk] goal review: {title} (event {eid})。"
+            f"材料は `agent-desk show {eid}`、進め方は `agent-desk role` で読む。"
+            + (f"この件の report に `--for {eid}` を付ける。" if project else ""))
+    try:
+        t3_send(project["thread_id"] if project else desk["orchestrator_thread"], line)
+    except subprocess.TimeoutExpired:
+        print(f"t3 の応答が時間内に無かった。event {eid} は残した。", file=sys.stderr)
+    except (SystemExit, OSError) as e:
+        conn.execute("DELETE FROM events WHERE id=?", (eid,))
+        if not project:
+            raise SystemExit(f"goal review を orchestrator へ送れなかった。次の回で送り直す: {e}")
+        send_goal_review(conn, desk, None, f"{title}（担当の {name} へ送れなかった分）", body)
+        return
+    print(f"{title}を desk {desk['id']} の {name or 'orchestrator'} へ渡した。")
 
 
 REPO_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~/])(~?/(?!/)[^\s'\"`<>()（）「」『』、。，,]+)")
@@ -1682,7 +1821,7 @@ def cmd_handover(args) -> None:
         return
 
     handover_note = (f"前の orchestrator（{old}）から引き継ぐ。`agent-desk status` と `agent-desk goal list` で現状を確かめて続ける。"
-                     "\nactive のゴールがあれば、返送先をこのスレッドへ移すため `agent-desk goal put <key> \"<今のタイトル>\"` を実行する。")
+                     "\n担当の付いていない active のゴールがあれば、返送先をこのスレッドへ移すため `agent-desk goal put <key> \"<今のタイトル>\"` を実行する。")
     if role == "orchestrator" and open_cards:
         handover_note += f"\n{CARD_REPLY_GUIDE}未回答のカードは返送先（reply_to）をこのスレッドへ変える: {', '.join(open_cards)}"
 
@@ -1924,7 +2063,7 @@ def front_context(conn, sess, handed_over: bool = False) -> str:
     orchestrator = desk_of(conn, desk_id)["orchestrator_thread"]
     if orchestrator:
         parts.append(f"agent-desk がエラーで動かないときの送り先（orchestrator のスレッド ID）: {orchestrator}")
-    parts += [GOAL_GUIDE, *active_goal_lines()]
+    parts += [GOAL_GUIDE, *active_goal_lines(conn)]
     cards = present_cards(conn, desk_id, open_items, only_new=not handed_over)
     if cards:
         parts += ["", PRESENT_GUIDE, *cards]
@@ -2067,12 +2206,13 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
                        "返事の最後に1行だけ添える。\n") + ctx
             hook_output("UserPromptSubmit", ctx, agy=agy)
         else:
+            own = project_of_thread(conn, thread_id)
             ctx = (f"[agent-desk desk {sess['desk_id']} / {actor_of(sess)}] "
                    "役割の指示は `agent-desk role`。報告は `agent-desk report` で書き、"
-                   + ("他のスレッドへは、登録で許した先にだけ送る。" if project_of_thread(conn, thread_id)
+                   + ("他のスレッドへは、登録で許した先にだけ送る。" if own
                       else "他のスレッドへ直接送らない。"))
-            if sess["role"] == "orchestrator":
-                ctx += "\n" + "\n".join([GOAL_GUIDE, *active_goal_lines()])
+            if sess["role"] == "orchestrator" or own:
+                ctx += "\n" + "\n".join([GOAL_GUIDE, *active_goal_lines(conn, own)])
             hook_output("UserPromptSubmit", ctx, agy=agy)
 
 
@@ -2091,7 +2231,7 @@ def hook_session_start(payload: dict, agy: bool = False) -> None:
             lines.append("未解決（止まった作業・判断待ちのカード）:")
             open_items = without_judged_cards(unresolved(conn, sess["desk_id"]))
             lines += ["- " + fmt(r) for r in open_items] or ["- なし"]
-            lines += [GOAL_GUIDE, *active_goal_lines()]
+            lines += [GOAL_GUIDE, *active_goal_lines(conn)]
             cards = present_cards(conn, sess["desk_id"], open_items, only_new=False)
             if cards:
                 lines += ["", PRESENT_GUIDE, *cards]
@@ -2334,7 +2474,7 @@ def main(argv=None) -> None:
     i = sub.add_parser("intake", help="jobd から5分ごと: 受付の新着を desk の依頼にして orchestrator へ渡す")
     i.add_argument("--timeout", type=int, default=280)
     i.set_defaults(fn=cmd_intake)
-    g = sub.add_parser("goal", help="依頼の目的（ゴール）を書く・読む。書くのは orchestrator だけ")
+    g = sub.add_parser("goal", help="依頼の目的（ゴール）を書く・読む。書くのは orchestrator と、担当のプロジェクト別オーケストレーター")
     gs = g.add_subparsers(dest="goal_cmd", required=True)
     gp = gs.add_parser("put", help="ゴールを作る、またはタイトル・説明・期限を書き換える")
     gp.add_argument("key")
@@ -2343,6 +2483,9 @@ def main(argv=None) -> None:
     gp.add_argument("--deadline", help="YYYY-MM-DD。省くと今の値を残し、空文字で消す")
     gp.add_argument("--done-when", help="達成条件。省くと今の値を残し、空文字で消す")
     gp.add_argument("--verify-at", help="達成を確かめる場所。省くと今の値を残し、空文字で消す")
+    ga = gs.add_parser("assign", help="orchestrator: ゴールの担当を、プロジェクト別オーケストレーターか orchestrator へ移す")
+    ga.add_argument("key")
+    ga.add_argument("owner", help="プロジェクトの名前。orchestrator に戻すなら orchestrator")
     gn = gs.add_parser("next-check", help="次に確かめる日を決める。none で消す")
     gn.add_argument("key")
     gn.add_argument("date", help="YYYY-MM-DD か none")
