@@ -50,6 +50,14 @@ function respond(status, text) {
   await assert.rejects(api("GET", "/api/cards", undefined, respond(502, "Bad Gateway")), /HTTP 502/);
   await assert.rejects(api("POST", "/api/cards/x/decide", {}, respond(409, '{"message":"conflict"}')), /conflict/);
 
+  await assert.rejects(api("GET", "/api/items/9", undefined, respond(404, '{"error":"not_found"}')), { status: 404 });
+
+  const timedOut = async (_path, opts) => {
+    assert.ok(opts.signal instanceof AbortSignal);
+    throw new DOMException("The operation timed out", "TimeoutError");
+  };
+  await assert.rejects(api("GET", "/api/board", undefined, timedOut), /応答がありません/);
+
   // 正常な応答はそのまま返す
   const data = await api("GET", "/api/cards", undefined, respond(200, '{"cards":[{"key":"a"}],"count":1}'));
   assert.deepEqual(requireList(data, "cards"), [{ key: "a" }]);

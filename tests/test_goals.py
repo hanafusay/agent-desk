@@ -286,6 +286,52 @@ class GoalApiTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/goals?status=active")[1]["goals"], [])
         self.assertEqual(self.call("GET", f"/api/goals/{key}")[1]["goal"]["status"], "completed")
 
+    def board(self, tab):
+        status, res = self.call("GET", f"/api/board?tab={tab}")
+        self.assertEqual(status, 200, res)
+        return {c["key"]: c for c in res["cards"]}, {g["key"]: g for g in res["goals"]}
+
+    def test_board_splits_open_and_closed_items_and_keeps_the_goal_of_each_card(self) -> None:
+        store = self.server.store
+        for key in ("c2", "c3"):
+            store.upsert_card(key, CARD)
+        for goal, card in (("g-active", "c1"), ("g-active", "c2"), ("g-done", "c3")):
+            self.call("PUT", f"/api/goals/{goal}", GOAL)
+            self.call("POST", f"/api/goals/{goal}/cards", {"card_key": card})
+        self.call("POST", "/api/goals/g-active/progress", {"text": "1つ目"})
+        self.call("POST", "/api/goals/g-active/progress", {"text": "公開範囲を聞いた"})
+        self.call("POST", "/api/goals/g-done/complete", {"reason": "確かめた"})
+        store.withdraw_card("c2")
+
+        cards, goals = self.board("active")
+        self.assertEqual(set(cards), {"c1", "c3"})
+        self.assertEqual(cards["c1"], self.call("GET", "/api/cards/c1")[1]["card"])
+        self.assertEqual(set(goals), {"g-active", "g-done"})
+        self.assertEqual(goals["g-active"]["open_card_count"], 1)
+        self.assertEqual(goals["g-active"]["latest_progress"]["text"], "公開範囲を聞いた")
+        self.assertEqual(goals["g-active"]["card_keys"], ["c1", "c2"])
+
+        cards, goals = self.board("history")
+        self.assertEqual(set(cards), {"c2"})
+        self.assertEqual((cards["c2"]["state"], cards["c2"]["partial"]), ("withdrawn", True))
+        self.assertEqual(set(goals), {"g-active", "g-done"})
+        self.assertEqual(self.call("GET", "/api/board?tab=other")[0], 400)
+
+    def test_board_does_not_grow_with_the_bodies_of_closed_cards(self) -> None:
+        self.call("PUT", "/api/goals/g1", GOAL)
+        self.call("POST", "/api/goals/g1/cards", {"card_key": "c1"})
+        self.server.store.withdraw_card("c1")
+        res = json.dumps([self.call("GET", f"/api/board?tab={tab}")[1] for tab in ("active", "history")], ensure_ascii=False)
+        self.assertNotIn(CARD["context"], res)
+
+    def test_goal_list_keeps_card_order_and_skips_deleted_cards(self) -> None:
+        self.call("PUT", "/api/goals/g1", GOAL)
+        for key in ("c3", "c2", "c1"):
+            self.server.store.upsert_card(key, CARD)
+            self.call("POST", "/api/goals/g1/cards", {"card_key": key})
+        self.server.store.delete_card("c2")
+        self.assertEqual([c["key"] for c in self.call("GET", "/api/goals")[1]["goals"][0]["cards"]], ["c3", "c1"])
+
     def test_errors_are_reported_with_status(self) -> None:
         self.assertEqual(self.call("PUT", "/api/goals/g1", {**GOAL, "deadline": "明日"})[0], 400)
         self.assertEqual(self.call("POST", "/api/goals/missing/progress", {"text": "進んだ"})[0], 404)

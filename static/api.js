@@ -2,6 +2,8 @@
 (function (root) {
   "use strict";
 
+  const GET_TIMEOUT_MS = 15000;
+
   // 応答の本文を JSON として読めないときは、成功の応答でも失敗として扱う。
   // 空の結果として扱うと、画面が「0件」と表示してしまうため。
   async function api(method, path, body, fetchImpl = root.fetch) {
@@ -12,7 +14,14 @@
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
-    const res = await fetchImpl(path, opts);
+    if (method === "GET") opts.signal = AbortSignal.timeout(GET_TIMEOUT_MS);
+    let res;
+    try {
+      res = await fetchImpl(path, opts);
+    } catch (err) {
+      if (err.name === "TimeoutError") throw new Error(`${GET_TIMEOUT_MS / 1000}秒待っても応答がありません`);
+      throw err;
+    }
     let data = null;
     try {
       data = await res.json();
@@ -22,7 +31,7 @@
     if (!res.ok) {
       const d = data || {};
       const msg = d.details ? d.details.join(" / ") : d.message || d.error || `HTTP ${res.status}`;
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { status: res.status });
     }
     if (data === null || typeof data !== "object") {
       throw new Error(`応答を読めませんでした（HTTP ${res.status}）`);

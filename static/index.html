@@ -6,7 +6,7 @@
   <title>私のボール — decision-inbox</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -18,7 +18,7 @@
         </button>
         <div class="brand-title-group">
           <h1 class="app-title">私のボール</h1>
-          <span id="active-count-badge" class="count-badge" aria-live="polite">0</span>
+          <span id="active-count-badge" class="count-badge" aria-live="polite">–</span>
         </div>
       </div>
       <div class="topbar-right">
@@ -35,28 +35,31 @@
         </button>
       </div>
     </header>
-    <div id="load-error" class="load-error" role="alert" hidden></div>
+    <div id="load-error" class="load-error" role="alert" hidden>
+      <span id="load-error-text"></span>
+      <button type="button" id="load-error-retry" class="btn btn-secondary">再読み込み</button>
+    </div>
 
     <div class="workspace">
       <aside class="list-pane" aria-label="カード一覧">
         <div id="lane-tabs" class="lane-tabs" role="tablist" aria-label="ボールの種類">
           <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="goal">
-            ゴール<span class="lane-count" data-lane-count="goal">0</span>
+            ゴール<span class="lane-count" data-lane-count="goal">–</span>
           </button>
           <button type="button" role="tab" class="lane-tab is-active" aria-selected="true" data-lane="decision">
-            判断待ち<span class="lane-count" data-lane-count="decision">0</span>
+            判断待ち<span class="lane-count" data-lane-count="decision">–</span>
           </button>
           <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="work">
-            進行中<span class="lane-count" data-lane-count="work">0</span>
+            進行中<span class="lane-count" data-lane-count="work">–</span>
           </button>
           <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="closed" hidden>
-            カード<span class="lane-count" data-lane-count="closed">0</span>
+            カード<span class="lane-count" data-lane-count="closed">–</span>
           </button>
         </div>
         <div id="card-list" class="card-list" role="listbox" aria-label="判断カード一覧"></div>
-        <div id="list-empty" class="empty-state" hidden>
-          <p class="empty-title">私のボールは空です</p>
-          <p class="empty-desc">判断待ちと進行中の案件が登録されると、ここに並びます。</p>
+        <div id="list-empty" class="empty-state">
+          <p class="empty-title">一覧を読み込み中です</p>
+          <p class="empty-desc">読み終わると、ここに並びます。</p>
         </div>
         <div class="kbd-bar" aria-hidden="true">
           <span><kbd>j</kbd><kbd>k</kbd> 移動</span>
@@ -68,8 +71,8 @@
 
       <main class="detail-pane" aria-label="カード詳細">
         <div id="detail-empty" class="detail-empty">
-          <p class="empty-title">カードを選択してください</p>
-          <p class="empty-desc">左の一覧から判断する案件を選ぶと、結論・論点・選択肢が表示されます。</p>
+          <p class="empty-title">読み込み中です</p>
+          <p class="empty-desc"></p>
         </div>
         <article id="detail-content" class="detail-content" hidden></article>
       </main>

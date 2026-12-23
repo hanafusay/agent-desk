@@ -203,7 +203,13 @@ textarea {
   gap: 6px;
 }
 
+.card-list:empty {
+  display: none;
+}
+
 .card-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 90px;
   width: 100%;
   text-align: left;
   appearance: none;
@@ -1170,6 +1176,10 @@ textarea {
 }
 
 .load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   flex: none;
   padding: 8px 20px;
   background-color: var(--error-bg);
@@ -1177,6 +1187,10 @@ textarea {
   border-bottom: 1px solid var(--danger);
   font-size: 13px;
   line-height: 1.5;
+}
+
+.load-error .btn {
+  flex: none;
 }
 
 .load-error[hidden] {

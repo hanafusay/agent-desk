@@ -18,7 +18,7 @@ from typing import Any
 from app.blobs import attachment_size_errors, parse_attachment_ids
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
-from app.store import CardStore, ConflictError, NotFoundError, ValidationError
+from app.store import ACTIVE_STATES, ANSWERED_STATES, CardStore, ConflictError, NotFoundError, ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -273,6 +273,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                 states = [s.strip() for chunk in raw_states for s in chunk.split(",") if s.strip()]
             cards = self.server.store.list_cards(states=states)
             self._send_json(200, {"cards": cards, "count": len(cards)})
+            return
+
+        if path == "/api/board":
+            tab = (urllib.parse.parse_qs(parsed.query).get("tab") or [""])[0]
+            if tab == "active":
+                card_states, goal_statuses = ACTIVE_STATES, ("active",)
+                cards = self.server.store.list_cards(states=list(ACTIVE_STATES))
+            elif tab == "history":
+                card_states, goal_statuses = tuple(ANSWERED_STATES), ("completed", "cancelled")
+                cards = self.server.store.list_closed_summaries()
+            else:
+                self._send_json(400, {"error": "validation_error", "details": ["tab は active か history で指定してください"]})
+                return
+            self._send_json(200, {"cards": cards, "goals": self.server.goals.list_summaries(goal_statuses, card_states)})
             return
 
         if path == "/api/goals":

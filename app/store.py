@@ -813,6 +813,15 @@ class CardStore:
         cards.sort(key=sort_key)
         return cards
 
+    def list_closed_summaries(self) -> list[dict[str, Any]]:
+        states = sorted(ANSWERED_STATES)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, number, project, title, substr(recommendation, 1, 200) AS recommendation, state, owner, next_action, "
+                f"updated_at, last_activity_at FROM cards WHERE state IN ({','.join('?' * len(states))}) "
+                "ORDER BY COALESCE(decided_at, updated_at) DESC, key", states).fetchall()
+        return [{**dict(row), "partial": True} for row in rows]
+
     def decide_card(
         self,
         key: str,

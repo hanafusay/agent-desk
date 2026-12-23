@@ -13,7 +13,7 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from app.numbers import allocate_item_number, init_item_numbers
 from app.store import (ConflictError, NotFoundError, ValidationError, local_now, long_line_errors, now_iso,
@@ -120,7 +120,21 @@ class GoalStore:
             conn.close()
 
     @staticmethod
-    def _to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    def _close_request(row: sqlite3.Row) -> dict[str, Any] | None:
+        if row["close_state"] is None:
+            return None
+        return {
+            "option": row["close_option"],
+            "label": CLOSE_OPTIONS.get(row["close_option"], row["close_option"]),
+            "state": row["close_state"],
+            "delivering": bool(row["close_delivering"]),
+            "requested_at": row["close_requested_at"],
+            "grace_until": row["close_grace_until"],
+            "error": row["close_error"],
+        }
+
+    @classmethod
+    def _to_dict(cls, row: sqlite3.Row) -> dict[str, Any]:
         return {
             "key": row["key"],
             "number": row["number"],
@@ -138,15 +152,7 @@ class GoalStore:
             "updated_at": row["updated_at"],
             "completed_at": row["completed_at"],
             "reply_to": json.loads(row["reply_to_json"]) if row["reply_to_json"] else None,
-            "close_request": None if row["close_state"] is None else {
-                "option": row["close_option"],
-                "label": CLOSE_OPTIONS.get(row["close_option"], row["close_option"]),
-                "state": row["close_state"],
-                "delivering": bool(row["close_delivering"]),
-                "requested_at": row["close_requested_at"],
-                "grace_until": row["close_grace_until"],
-                "error": row["close_error"],
-            },
+            "close_request": cls._close_request(row),
         }
 
     def _row(self, conn: sqlite3.Connection, key: str) -> sqlite3.Row:
@@ -173,11 +179,40 @@ class GoalStore:
                 rows = conn.execute(f"SELECT * FROM goals WHERE status IN ({marks})", statuses).fetchall()
             else:
                 rows = conn.execute("SELECT * FROM goals").fetchall()
-        goals = [self._to_dict(r) for r in rows]
+        return self._sorted([self._to_dict(r) for r in rows])
+
+    @staticmethod
+    def _sorted(goals: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # 期限の近い順、期限なしは後ろ。同じなら最近動いたものを先に
         goals.sort(key=lambda g: g["updated_at"], reverse=True)
         goals.sort(key=lambda g: g["deadline"] or "9999-12-31")
         return goals
+
+    def list_summaries(self, statuses: Sequence[str], card_states: Sequence[str]) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT goals.*, json_extract(progress_json, '$[#-1]') AS latest_progress_json,
+                    count(CASE WHEN cards.state = 'open' THEN 1 END) AS open_card_count,
+                    max(cards.updated_at) AS cards_updated_at
+                FROM goals LEFT JOIN json_each(goals.card_keys_json) AS linked LEFT JOIN cards ON cards.key = linked.value
+                GROUP BY goals.key
+                HAVING goals.status IN ({",".join("?" * len(statuses))})
+                    OR count(CASE WHEN cards.state IN ({",".join("?" * len(card_states))}) THEN 1 END) > 0
+                """, (*statuses, *card_states)).fetchall()
+        return self._sorted([self._to_summary(r) for r in rows])
+
+    @classmethod
+    def _to_summary(cls, row: sqlite3.Row) -> dict[str, Any]:
+        latest = row["latest_progress_json"]
+        return {
+            **{name: row[name] for name in ("key", "number", "title", "status", "deadline", "next_check", "updated_at", "completed_at",
+                                            "open_card_count", "cards_updated_at")},
+            "latest_progress": json.loads(latest) if latest else None,
+            "card_keys": json.loads(row["card_keys_json"]),
+            "close_request": cls._close_request(row),
+            "partial": True,
+        }
 
     def upsert(self, key: str, payload: Any) -> tuple[dict[str, Any], bool]:
         """タイトル・説明・期限・返送先を作るか書き換える。状態・進捗・紐付くカードはここでは変えない。"""
