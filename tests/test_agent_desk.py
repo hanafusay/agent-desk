@@ -799,10 +799,88 @@ class AgentDeskTest(DeskCase):
             self.assertEqual(send("t-2", "t-1")["permissionDecision"], "deny")
 
         check()
-        Path(self.env["AGENT_DESK_DB"]).write_bytes(b"broken" * 1000)
-        for suffix in ("-wal", "-shm"):
-            Path(self.env["AGENT_DESK_DB"] + suffix).unlink(missing_ok=True)
+        for extra in ({"mode": "restart"}, {"freshContext": True}, {"environmentId": "e"}):
+            out = self.hook("front", "pre-tool", {"tool_name": "mcp__t3-code__t3_thread_send",
+                                                  "tool_input": {"threadId": "t-1", "message": "x", **extra}})
+            self.assertEqual(out["permissionDecision"], "deny", extra)
+        self.assertEqual(send("front", ["t-1"])["permissionDecision"], "deny")
+        self.break_db()
         check()
+        out = self.hook("front", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": "agent-desk status"}})
+        self.assertIn("orchestrator のスレッド t-1 へ送る", out["permissionDecisionReason"])
+
+    def break_db(self, content=b"broken" * 1000):
+        db = Path(self.env["AGENT_DESK_DB"])
+        for suffix in ("", "-wal", "-shm"):
+            Path(str(db) + suffix).unlink(missing_ok=True)
+        if content:
+            db.write_bytes(content)
+
+    def direct_send(self, target):
+        return self.hook("front", "pre-tool", {"tool_name": "mcp__t3-code__t3_thread_send",
+                                               "tool_input": {"threadId": target, "message": "x"}})
+
+    def test_direct_send_works_right_after_first_ask_and_when_db_is_gone(self):
+        self.open_desk()
+        for content in (b"broken" * 1000, None):
+            self.break_db(content)
+            self.assertIsNone(self.direct_send("t-1"))
+            self.assertEqual(self.direct_send("t-2")["permissionDecision"], "deny")
+
+    def test_direct_send_follows_orchestrator_handover_without_db(self):
+        self.open_desk()
+        self.run_cli("t-1", "handover", "o-2", "--role", "orchestrator")
+        self.break_db()
+        self.assertIsNone(self.direct_send("o-2"))
+        self.assertEqual(self.direct_send("t-1")["permissionDecision"], "deny")
+
+    def test_unreadable_member_file_still_blocks_tools(self):
+        self.open_desk()
+        member = self.tmp / "members" / "front"
+        edit = lambda: self.hook("front", "pre-tool", {"tool_name": "Edit"})["permissionDecision"]
+        member.chmod(0)
+        self.assertEqual(edit(), "deny")
+        self.break_db()
+        for broken in (lambda: member.write_bytes(b"\xff\xfe"), lambda: member.chmod(0)):
+            broken()
+            self.assertEqual(edit(), "deny")
+            self.assertEqual(self.direct_send("t-1")["permissionDecision"], "deny")
+
+    def test_antigravity_front_sends_directly_only_to_its_orchestrator(self):
+        self.open_desk()
+        self.map_codex_threads({"agy-front": "front"}, provider="antigravity")
+
+        def send(call):
+            return self.agy_hook("agy-front", "pre-tool", {"toolCall": {"name": "call_mcp_tool", "args": {
+                "ServerName": "t3-code", **call}}})["decision"]
+
+        def check():
+            for target, decision in (("t-1", "allow"), ("t-2", "deny")):
+                args = {"threadId": target, "message": "x"}
+                self.assertEqual(send({"ToolName": "t3_thread_send", "Arguments": args}), decision)
+                self.assertEqual(send({"ToolName": "tool_call", "Arguments": {
+                    "name": "t3_thread_send", "arguments": args}}), decision)
+
+        check()
+        self.break_db()
+        check()
+
+    def test_front_stays_blocked_when_db_is_locked_and_member_file_is_missing(self):
+        self.open_desk()
+        (self.tmp / "members" / "front").unlink()
+        lock = sqlite3.connect(self.env["AGENT_DESK_DB"], isolation_level=None)
+        self.addCleanup(lock.close)
+        lock.execute("BEGIN IMMEDIATE")
+        out = self.hook("front", "pre-tool", {"tool_name": "Bash", "tool_input": {"command": "rm x; agent-desk status"}})
+        self.assertEqual(out["permissionDecision"], "deny")
+
+    def test_unreadable_members_directory_leaves_the_role_check_working(self):
+        self.open_desk()
+        members = self.tmp / "members"
+        members.chmod(0)
+        self.addCleanup(members.chmod, 0o755)
+        self.assertEqual(self.hook("front", "pre-tool", {"tool_name": "Edit"})["permissionDecision"], "deny")
+        self.assertIsNone(self.hook("unrelated", "pre-tool", {"tool_name": "Edit"}))
 
     def test_cli_parses_on_macos_system_python(self):
         python = "/usr/bin/python3"

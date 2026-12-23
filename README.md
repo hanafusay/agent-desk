@@ -465,7 +465,7 @@ CLI は環境変数 `T3CODE_THREAD_ID` でスレッドを知るが、この値�
 そのため pre-tool hook が、本物のスレッド ID で Bash の呼び出しを `bash_calls` に記録する。
 CLI は60秒以内の記録があるときだけ、そのスレッドとして動く。
 例えば worker が `T3CODE_THREAD_ID=<orchestrator> agent-desk tell ...` と打っても、記録は worker のものなので断る。
-worker の Bash は、`T3CODE_THREAD_ID`・`AGENT_DESK_`・`desk.sqlite3` を含むコマンドも hook が止める。
+worker の Bash は、`T3CODE_THREAD_ID`・`AGENT_DESK_`・`desk.sqlite3`・`agent-desk/members` を含むコマンドも hook が止める。
 
 DB を開けずに pre-tool hook が失敗したときは、desk のスレッドだけツールを止める。
 desk のスレッドかどうかは、DB とは別の `~/.local/state/agent-desk/members/` のファイルで見分ける。
@@ -473,7 +473,10 @@ desk に関係ないスレッドは、DB の障害でも止めない。
 
 front は、`t3_thread_send` で自分の desk の orchestrator にだけ直接送れる。
 `agent-desk` が壊れたときに、依頼を渡す手段が無くなるのを防ぐため。
-DB を開けないときの宛先は、上の `members/` のファイルに残した orchestrator のスレッド ID で確かめる。
+`threadId`・`message`・`clientRequestId`・`mode`（`auto` か `queue`）以外の引数が付いた送信は止める。orchestrator の作業を中断したり、文脈を消したりさせないため。
+DB を開けないときと DB のファイルが消えたときの宛先は、上の `members/` のファイルに残した orchestrator のスレッド ID で確かめる。
+このスレッド ID は、orchestrator が最初に起きたとき、引き継いだとき、front がツールを使うときに書き直す。
+ツールを止めたときの文面にも、この送り先を書く。
 
 同じユーザーで動くプロセスは DB を直接書けるため、悪意のあるエージェントまでは防げない。
 エージェントの取り違えと、指示に紛れた書き換えの指示を止めるための仕組みとして使う。

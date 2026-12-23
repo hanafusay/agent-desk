@@ -152,7 +152,6 @@ CREATE TABLE IF NOT EXISTS bash_calls (
 """
 # pre-tool hook が Bash の呼び出しを書き、CLI はこの秒数以内の記録で呼び出し元のスレッドを確かめる
 CALL_TTL_SECONDS = 60
-# DB を開けないとき、ここにファイルがあるスレッドは desk の一員として pre-tool hook でツールを止める
 MEMBERS_DIR = DB_PATH.parent / "members"
 
 
@@ -969,7 +968,7 @@ def cmd_project_add(args) -> None:
         except BaseException:
             conn.execute("ROLLBACK")
             raise
-        mark_member(new)
+        mark_member(new, "")
         print(f"登録した。{plan}")
         if old:
             unmark_member(old)
@@ -1108,32 +1107,42 @@ def agent_desk_subcommands(command: str) -> list[str]:
             if (t in names or t.endswith("/bin/agent-desk")) and tokens[i + 1] not in ("&&", "||", ";", "|")]
 
 
-def mark_member(thread_id: str) -> None:
+def member_path(thread_id: str) -> Path:
+    return MEMBERS_DIR / thread_id.replace("/", "_")
+
+
+def mark_member(thread_id: str, orchestrator: str) -> None:
+    if saved_orchestrator(thread_id) == orchestrator:
+        return
     MEMBERS_DIR.mkdir(parents=True, exist_ok=True)
-    (MEMBERS_DIR / thread_id.replace("/", "_")).touch()
+    path = member_path(thread_id)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(orchestrator, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def unmark_member(thread_id: str) -> None:
     for key in [thread_id, *native_member_keys(thread_id)]:
-        (MEMBERS_DIR / key.replace("/", "_")).unlink(missing_ok=True)
+        member_path(key).unlink(missing_ok=True)
 
 
-def save_front_fallback(thread_id: str, orchestrator: str | None) -> None:
-    """DB を開けないときも front が送れる宛先を、member のファイルに残す。front 以外は空にする。"""
-    path = MEMBERS_DIR / thread_id.replace("/", "_")
-    text = orchestrator or ""
-    if path.read_text(encoding="utf-8") != text:
-        path.write_text(text, encoding="utf-8")
-
-
-def front_fallback(thread_id: str | None) -> str | None:
-    if not is_member_file(thread_id):
+def saved_orchestrator(thread_id: str) -> str | None:
+    try:
+        return member_path(thread_id).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
         return None
-    return (MEMBERS_DIR / thread_id.replace("/", "_")).read_text(encoding="utf-8") or None
+
+
+def save_front_orchestrator(conn, desk_id: str) -> None:
+    desk = desk_of(conn, desk_id)
+    front = desk["front_thread"]
+    for key in [front, *native_member_keys(front)]:
+        if is_member_file(key):
+            mark_member(key, desk["orchestrator_thread"] or "")
 
 
 def is_member_file(thread_id: str | None) -> bool:
-    return bool(thread_id) and (MEMBERS_DIR / thread_id.replace("/", "_")).exists()
+    return bool(thread_id) and os.path.exists(member_path(thread_id))
 
 
 def cmd_role(args) -> None:
@@ -1168,7 +1177,8 @@ def to_orchestrator(conn, desk, line: str, first_task: str) -> None:
                    role="orchestrator")
     conn.execute("UPDATE desks SET orchestrator_thread=? WHERE id=?", (tid, desk["id"]))
     conn.execute("INSERT INTO sessions(thread_id,desk_id,role) VALUES(?,?,'orchestrator')", (tid, desk["id"]))
-    mark_member(tid)
+    mark_member(tid, "")
+    save_front_orchestrator(conn, desk["id"])
 
 
 def cmd_ask(args) -> None:
@@ -1496,7 +1506,7 @@ def cmd_spawn(args) -> None:
                        args.provider, args.model, args.option, role="worker")
         conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project) VALUES(?,?,'worker',?,?,?)",
                      (tid, desk["id"], args.name, time.time(), own["name"] if own else None))
-        mark_member(tid)
+        mark_member(tid, "")
         print(f"{args.name} を起こした: thread {tid}")
 
 
@@ -1609,6 +1619,13 @@ def _commit_handover(desk_id: str, role: str, old: str, new: str, actor: str, re
             raise
 
 
+def move_member(desk_id: str, old: str, new: str) -> None:
+    mark_member(new, "")
+    unmark_member(old)
+    with connect() as conn:
+        save_front_orchestrator(conn, desk_id)
+
+
 def cmd_handover(args) -> None:
     role = args.role
     create_new = bool(args.new)
@@ -1680,16 +1697,14 @@ def cmd_handover(args) -> None:
             print(f"警告: 新規スレッド {new} を起動したが DB 更新に失敗したため手動で片付ける。", file=sys.stderr)
         raise
 
-    mark_member(new)
-    unmark_member(old)
+    move_member(desk["id"], old, new)
 
     if role == "orchestrator" and not create_new:
         try:
             t3_send(new, start_message("orchestrator", desk["id"], handover_note))
         except SystemExit:
             _commit_handover(desk["id"], role, new, old, actor, record_event=False)
-            mark_member(old)
-            unmark_member(new)
+            move_member(desk["id"], new, old)
             raise
 
     if role == "front":
@@ -1951,21 +1966,28 @@ def agy_tool_and_command(payload: dict) -> tuple[str, str]:
     return canonical_tool_name(name), ""
 
 
-def send_target(payload: dict, agy: bool) -> str | None:
-    """t3_thread_send の宛先。Antigravity では MCP の呼び出しの中に、ツールの引数がもう1段入ることがある。"""
+DIRECT_SEND_ARGS = {"threadId", "message", "clientRequestId", "mode"}
+
+
+def send_args(payload: dict, agy: bool) -> dict:
+    """Antigravity では MCP の呼び出しの中に、引数がもう1段入ることがある。"""
+    tool = agy_tool_and_command(payload)[0] if agy else canonical_tool_name(payload.get("tool_name", ""))
+    if tool != "mcp__t3-code__t3_thread_send":
+        return {}
     args = payload.get("tool_input")
     if agy:
         call = (payload.get("toolCall") or {}).get("args") or {}
         args = call.get("Arguments")
         if call.get("ToolName") == "tool_call" and isinstance(args, dict):
             args = args.get("arguments")
-    return args.get("threadId") if isinstance(args, dict) else None
+    return args if isinstance(args, dict) else {}
 
 
-def sends_to(payload: dict, agy: bool, threads: set[str | None]) -> bool:
-    tool = agy_tool_and_command(payload)[0] if agy else canonical_tool_name(payload.get("tool_name", ""))
-    target = send_target(payload, agy) if tool == "mcp__t3-code__t3_thread_send" else None
-    return bool(target) and target in threads
+def is_direct_send(payload: dict, agy: bool, orchestrator: str | None) -> bool:
+    """orchestrator の作業の中断（mode=restart）、文脈の消去（freshContext）、別の環境への送信（environmentId）を通さないため、引数を限る。"""
+    args = send_args(payload, agy)
+    return (bool(orchestrator) and args.get("threadId") == orchestrator and set(args) <= DIRECT_SEND_ARGS
+            and args.get("mode", "auto") in ("auto", "queue"))
 
 
 def hook_output(event: str, context: str, agy: bool = False) -> None:
@@ -2022,7 +2044,7 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
                          (desk_id, thread_id, payload.get("cwd") or os.getcwd(), time.time()))
             conn.execute("INSERT INTO sessions(thread_id,desk_id,role,last_human_at) VALUES(?,?,'front',?)",
                          (thread_id, desk_id, time.time()))
-            mark_member(thread_id)
+            mark_member(thread_id, "")
             sess = session_of(conn, thread_id)
             hook_output("UserPromptSubmit", f"このスレッドを agent-desk の front として登録した（desk {desk_id}）。"
                         "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"), agy=agy)
@@ -2126,7 +2148,8 @@ def is_plain_agent_desk(command: str) -> bool:
 INTERNAL_COMMANDS = {"hook", "cycle", "goal-review"}
 NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\\\"']*\s+[\\\"']*(?:hook|cycle|goal-review)\b")
 CARD_PUT_COMMAND = "decision-inbox put"
-WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "statev2.sqlite", CARD_PUT_COMMAND)
+WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "agent-desk/members",
+                          "statev2.sqlite", CARD_PUT_COMMAND)
 
 
 def hook_pre_tool(payload: dict, agy: bool = False) -> None:
@@ -2138,25 +2161,34 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
     agy_key = (f"agy-{conv_id}" if not os.environ.get("T3CODE_THREAD_ID")
                and isinstance(conv_id, str) and conv_id else None)
     member_keys = [k for k in (thread_id, codex_key, agy_key) if k]
+    is_member = any(is_member_file(k) for k in member_keys)
+    saved = next((t for t in map(saved_orchestrator, member_keys) if t), None)
+
+    def stop_member(reason: str) -> None:
+        if is_member and not is_direct_send(payload, agy, saved):
+            deny(reason + (f"エラーの全文と利用者の原文を、`t3_thread_send` で orchestrator のスレッド {saved} へ送る。"
+                           "引数は `threadId` と `message` だけにする。"
+                           if saved else "利用者に伝えて待つ。"), agy=agy)
+        else:
+            allow_tool(agy)
+
     try:
         # 毎回のツール呼び出しで走るため、DB が詰まっていても hook の timeout（10秒）より先に返す
         with connect(timeout=2) as conn:
             sess = session_of(conn, thread_id)
             if not sess:
-                if any(is_member_file(k) for k in member_keys):
-                    deny("このスレッドは agent-desk の一員だが、DB に登録が無い（DB が消えたか差し替えられた）。"
-                         "ツールを止めた。利用者に伝えて待つ。", agy=agy)
-                else:
-                    allow_tool(agy)
+                stop_member("このスレッドは agent-desk の一員だが、DB に登録が無い（DB が消えたか差し替えられた）。ツールを止めた。")
                 return
+            is_member = True
             project = project_of_thread(conn, thread_id)
-            for key in member_keys:
-                if not is_member_file(key):
-                    mark_member(key)
             orchestrator = (desk_of(conn, sess["desk_id"])["orchestrator_thread"]
                             if sess["role"] == "front" else None)
+            saved = orchestrator
             for key in member_keys:
-                save_front_fallback(key, orchestrator)
+                try:
+                    mark_member(key, orchestrator or "")
+                except OSError:
+                    pass
             if agy:
                 tool, command = agy_tool_and_command(payload)
             else:
@@ -2177,16 +2209,10 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
                 conn.executemany("INSERT INTO bash_calls(thread_id,command,at) VALUES(?,?,?)",
                                  [(thread_id, sub, now) for sub in subs])
     except Exception as e:  # noqa: BLE001 — DB の障害でも desk のスレッドだけは止める
-        if sends_to(payload, agy, {front_fallback(k) for k in member_keys}):
-            allow_tool(agy)
-        elif any(is_member_file(k) for k in member_keys):
-            deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
-                 "利用者に伝えて待つ。", agy=agy)
-        else:
-            allow_tool(agy)
+        stop_member(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。")
         return
     if sess["role"] == "front":
-        if sends_to(payload, agy, {orchestrator}):
+        if is_direct_send(payload, agy, orchestrator):
             allow_tool(agy)
             return
         if tool in FRONT_BLOCKED_TOOLS:
@@ -2199,7 +2225,7 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
             return
     elif sess["role"] == "worker":
         flat = " ".join(command.split())
-        if project and tool == "mcp__t3-code__t3_thread_send" and send_target(payload, agy) in json.loads(project["send_to"]):
+        if project and send_args(payload, agy).get("threadId") in json.loads(project["send_to"]):
             allow_tool(agy)
             return
         forbidden = [w for w in WORKER_FORBIDDEN_WORDS if not (project and w == CARD_PUT_COMMAND)]
