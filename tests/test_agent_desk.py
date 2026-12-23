@@ -222,6 +222,57 @@ class AgentDeskTest(DeskCase):
         ctx = self.hook("front", "user-prompt", {"prompt": "b"})["additionalContext"]
         self.assertNotIn("card c1", ctx.split("未解決")[1])
 
+    def report_cards(self, *keys):
+        self.start_board()
+        self.open_desk()
+        for key in keys:
+            self.put_card(key)
+            self.run_cli("t-1", "report", "needs_decision", "公開範囲を選ぶ", "--card", key)
+
+    def unresolved_texts(self):
+        status = self.run_cli("front", "status").stdout.split("未解決:")[1].split("最近の events:")[0]
+        prompt = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
+        start = self.hook("front", "session-start", {})["additionalContext"]
+        return [status, *(ctx.split("未解決（止まった作業・判断待ちのカード）:")[1] for ctx in (prompt, start))]
+
+    def test_cards_closed_on_the_board_leave_unresolved_without_a_decided_report(self):
+        self.report_cards("card-open", "card-withdrawn", "card-answered")
+        self.board_call("POST", "card-withdrawn", "withdraw")
+        self.board_call("POST", "card-answered", "decide", {"option": "internal"})
+        self.wait_state("card-answered", "delivered")
+        for text in self.unresolved_texts():
+            self.assertIn("card-open", text)
+            self.assertNotIn("card-withdrawn", text)
+            self.assertNotIn("card-answered", text)
+        self.put_card("card-withdrawn")
+        for text in self.unresolved_texts():
+            self.assertIn("card-withdrawn", text)
+
+    def test_cards_stay_unresolved_while_the_board_cannot_confirm_they_are_closed(self):
+        self.report_cards("card-open", "card-withdrawn", "card-deleted")
+        self.board_call("POST", "card-withdrawn", "withdraw")
+        self.board_call("DELETE", "card-deleted")
+        for text in self.unresolved_texts():
+            self.assertIn("card-deleted", text)
+        self.env["DECISION_INBOX_URL"] = "http://127.0.0.1:9"
+        for text in self.unresolved_texts():
+            for key in ("card-open", "card-withdrawn", "card-deleted"):
+                self.assertIn(key, text)
+
+    def test_event_written_while_the_board_answers_is_shown_on_the_next_turn(self):
+        self.report_cards("card-open")
+        get_card = self.board.store.get_card
+
+        def report_then_get(key):
+            self.board.store.get_card = get_card
+            self.run_cli("t-2", "report", "done", "待つ間の報告")
+            return get_card(key)
+
+        self.board.store.get_card = report_then_get
+        first = self.hook("front", "user-prompt", {"prompt": "a"})["additionalContext"]
+        self.assertNotIn("待つ間の報告", first)
+        self.assertIn("待つ間の報告", self.hook("front", "user-prompt", {"prompt": "b"})["additionalContext"])
+
     def test_needs_decision_wakes_front_with_title_and_board_link_only(self):
         outbound = [{"channel": "Slack", "to": "#架空チャンネル", "body": "1行目の本文。\n2行目の本文。"}]
         ctx = self.decision_open(outbound=outbound, deadline="2026-12-10")

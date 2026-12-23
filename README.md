@@ -333,6 +333,7 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
+判断待ちのカードは、`decided` の event が書かれるか、判断ボードで取り下げ・返送済みになると未解決から外れる。判断ボードで確かめられないカードは残す。
 `blocked`・`failed`・`delivered`・`needs_decision` のときだけ、起こし文「·」で front を起こす。
 front が返事を書いている間は起こさない。jobd の `agent-desk:tick` が毎分判定し直し、返事が終わってもまだ渡していなければ起こす。
 利用者が直前に話していても待たない。利用者はその答えを待っていることが多いため。
