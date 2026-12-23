@@ -108,8 +108,17 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/static/api.js"></script>
-  <script src="/static/attachments.js"></script>
-  <script src="/static/app.js"></script>
+  <script>
+    function showScriptError() {
+      document.getElementById("load-error-text").textContent = "画面を読み込めませんでした。";
+      document.getElementById("load-error-retry").onclick = () => location.reload();
+      document.getElementById("load-error").hidden = false;
+      for (const title of document.querySelectorAll(".empty-title")) title.textContent = "読み込めませんでした";
+      for (const desc of document.querySelectorAll(".empty-desc")) desc.textContent = "上の「再読み込み」で読み直せます。";
+    }
+  </script>
+  <script src="/static/api.js" onerror="showScriptError()"></script>
+  <script src="/static/attachments.js" onerror="showScriptError()"></script>
+  <script src="/static/app.js" onerror="showScriptError()"></script>
 </body>
 </html>

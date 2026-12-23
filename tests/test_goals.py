@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -331,6 +332,17 @@ class GoalApiTest(unittest.TestCase):
             self.call("POST", "/api/goals/g1/cards", {"card_key": key})
         self.server.store.delete_card("c2")
         self.assertEqual([c["key"] for c in self.call("GET", "/api/goals")[1]["goals"][0]["cards"]], ["c3", "c1"])
+
+    def test_simultaneous_connections_are_all_answered(self) -> None:
+        barrier = threading.Barrier(30)
+
+        def get(_: int) -> int:
+            barrier.wait()
+            return self.call("GET", "/api/goals")[0]
+
+        with ThreadPoolExecutor(30) as pool:
+            for _ in range(5):
+                self.assertEqual(set(pool.map(get, range(30))), {200})
 
     def test_errors_are_reported_with_status(self) -> None:
         self.assertEqual(self.call("PUT", "/api/goals/g1", {**GOAL, "deadline": "明日"})[0], 400)

@@ -101,6 +101,8 @@ def log(message: str) -> None:
 
 class DecisionInboxServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    # 既定の5では、画面を同時に開くと接続が切られて app.js などが届かない
+    request_queue_size = 128
 
     def __init__(
         self,
