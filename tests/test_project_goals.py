@@ -131,6 +131,12 @@ class ProjectGoalTest(DeskCase):
         self.assertEqual(len([s for s in self.sends_to("t-1") if "goal review" in s]), 2)
         self.assertTrue([s for s in self.sends_to("t-1") if "app-a へ送れなかった分" in s])
 
+    def test_card_key_is_compared_the_way_the_board_reads_it(self) -> None:
+        self.put_card("c9")
+        self.run_cli("t-1", "goal", "link", "shared", "c9")
+        self.run_cli("proj", "goal", "put", "mine", "架空の目的")
+        self.assertIn("orchestrator の担当", self.run_cli("proj", "goal", "link", "mine", "c9 ", "--move", check=False).stderr)
+
     def test_creator_can_retry_when_only_the_response_was_lost(self) -> None:
         self.run_cli("proj", "goal", "put", "bad", "架空の目的", "--deadline", "12/11", check=False)
         self.run_cli("t-1", "goal", "put", "bad", "架空の目的")

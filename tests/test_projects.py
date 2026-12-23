@@ -45,6 +45,34 @@ class ProjectTest(DeskCase):
         self.assertIn("app-a が起こせるのは",
                       self.run_cli("proj", "spawn", "修正2", "直す", "--project", str(app_b), check=False).stderr)
 
+    def test_project_spawns_in_each_of_its_repositories(self):
+        app_a, app_b, app_c = (self.git_repo(f"app-{x}") for x in "abc")
+        self.open_desk()
+        self.run_cli("t-1", "project", "add", "app-a", "proj", "--path", str(app_a), "--path", str(app_b))
+        self.run_cli("proj", "spawn", "修正1", "直す")
+        self.assert_started_in(app_a)
+        self.run_cli("proj", "spawn", "修正2", "直す", "--project", str(app_b))
+        self.assert_started_in(app_b)
+        refused = self.run_cli("proj", "spawn", "修正3", "直す", "--project", str(app_c), check=False).stderr
+        self.assertIn(str(app_a), refused)
+        self.assertIn(str(app_b), refused)
+        self.run_cli("t-1", "project", "add", "app-a", "proj")
+        self.assertIn("tell app-a", self.spawn("修正3", "直す", "--project", str(app_b), check=False).stderr)
+        bad = self.run_cli("t-1", "project", "add", "app-a", "proj", "--path", str(app_a), "--path", str(self.tmp), check=False)
+        self.assertIn("Git リポジトリのパスではない", bad.stderr)
+        self.run_cli("t-1", "project", "add", "app-a", "proj", "--path", str(app_a))
+        self.spawn("修正3", "直す", "--project", str(app_b))
+
+    def test_refused_spawn_names_every_project_of_the_repository(self):
+        app_a = self.open_project()
+        app_b = self.git_repo("app-b")
+        self.run_cli("t-1", "project", "add", "窓口", "proj-b", "--path", str(app_b), "--path", str(app_a))
+        self.run_cli("t-1", "project", "add", "別件", "proj-c", "--path", str(app_b))
+        refused = self.spawn("修正1", "直す", "--project", str(app_a), check=False).stderr
+        self.assertIn("tell app-a", refused)
+        self.assertIn("tell 窓口", refused)
+        self.assertNotIn("別件", refused)
+
     def test_project_requests_are_tracked_one_by_one(self):
         self.open_project()
         self.run_cli("t-1", "tell", "app-a", "一覧を直す")
@@ -399,7 +427,7 @@ class ProjectTest(DeskCase):
         self.open_project()
         self.run_cli("t-1", "tell", "app-a", "一覧を直す")
         refused = self.run_cli("t-2", "report", "done", "終わった", "--answers", "2", check=False)
-        self.assertIn("orchestrator だけ", refused.stderr)
+        self.assertIn("--answers は orchestrator と", refused.stderr)
         self.assertIn("一覧を直す", self.run_cli("proj", "report", "done", "済み", check=False).stderr)
 
     def test_project_given_as_a_github_name_is_not_taken_for_the_repository(self):

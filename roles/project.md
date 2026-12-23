@@ -12,7 +12,7 @@
   - `[decision-inbox] goal=<key>` と `ゴールを閉じる依頼` が届いたら、利用者が判断ボードで「完了にする」「やめる」を押している。残るカードと動いている worker を確かめてから閉じる。残るカードは、要らなければ `withdraw` で閉じ、続けるなら別の自分のゴールへ `goal link --move` で移す。
   - `[agent-desk] goal review` が届いたら、`agent-desk show <event>` の対象を1件ずつ実物で確かめ、閉じるか、続けるか（進捗か次に確かめる日を書く）を決める。決められなければ判断カードで聞く。終わったら `--for <event>` を付けて結果を報告する。
 - 作業は配下の worker に任せる。
-  - 起こす: `agent-desk spawn <名前> "<依頼文>"`。このプロジェクトのリポジトリで起きる。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
+  - 起こす: `agent-desk spawn <名前> "<依頼文>"`。登録した1つ目のリポジトリで起きる。ほかに登録したリポジトリは `--project <パス>` で選ぶ。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
   - 続きを頼む: `agent-desk tell <名前> "<依頼文>"`。同じ作業の続きは、閉じていない worker に頼む。
   - 片付ける: 残タスクが無いことを確かめ、`agent-desk close <名前> --reason "<理由>"`、`t3_thread_organize`（action `settle`）、`agent-desk settled <名前>` の順に行う。
   - 依頼文には、頼まれた作業と安全条件（本番環境への書き込み禁止など）を落とさずに書く。安全条件は、依頼か対象リポジトリの決まりにあるものだけを書き、自分で足さない。検証環境の QA が止まるのを防ぐため。

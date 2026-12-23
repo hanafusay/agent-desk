@@ -644,7 +644,7 @@ class AgentDeskTest(DeskCase):
         self.assertEqual(self.agy_hook("agy-worker", "pre-tool",
                                        {"toolCall": {"name": "edit_file", "args": {}}}), ALLOW)
         self.assertEqual(self.agy_hook("agy-orch", "pre-tool",
-                                       {"toolCall": {"name": "edit_file", "args": {}}}), ALLOW)
+                                       {"toolCall": {"name": "edit_file", "args": {}}})["decision"], "deny")
 
     def test_antigravity_desk_thread_is_blocked_when_t3_state_is_unreadable(self):
         self.map_codex_threads({"agy-front": "front"}, provider="antigravity")
@@ -782,7 +782,7 @@ class AgentDeskTest(DeskCase):
         self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "mcp__t3-code__t3_thread_send"})))
         self.assertTrue(deny(self.hook("t-2", "pre-tool", {"tool_name": "Bash",
                                                            "tool_input": {"command": "t3 thread send t-1 hi"}})))
-        self.assertIsNone(self.hook("t-1", "pre-tool", {"tool_name": "Edit"}))
+        self.assertTrue(deny(self.hook("t-1", "pre-tool", {"tool_name": "Edit"})))
 
     def test_front_can_send_only_to_its_orchestrator_even_without_db(self):
         self.open_desk()

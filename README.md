@@ -330,7 +330,7 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 ### 役割と流れ
 
 - front：利用者と話す。依頼は `agent-desk ask` で原文のまま渡す。作業とファイル編集は hook が止める。
-- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（既定は最新の Sonnet・`effort=medium`。`--provider`・`--model`・`--option` で作業ごとに切り替えられる。依頼文に `--project` と別のリポジトリのパスや GitHub の URL があれば止まる。読むだけのリポジトリは `--reads` に挙げる。`~/.claude` の Skill のような、エージェントの設定のディレクトリにあるパスは数えない。`~/.t3/worktrees` などにある worktree のパスは数える）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。
+- orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（既定は最新の Sonnet・`effort=medium`。`--provider`・`--model`・`--option` で作業ごとに切り替えられる。依頼文に `--project` と別のリポジトリのパスや GitHub の URL があれば止まる。読むだけのリポジトリは `--reads` に挙げる。`~/.claude` の Skill のような、エージェントの設定のディレクトリにあるパスは数えない。`~/.t3/worktrees` などにある worktree のパスは数える）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。ファイルの編集ツールは hook が止める（「呼び出し元の確認」の節）。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
@@ -350,7 +350,9 @@ agent-desk project remove app-a
 ```
 
 - DB の上では worker のまま登録し、`projects` に名前・パス・スレッドを残す。前の版の agent-desk は `projects` を読まないので、そのまま開ける。
-- 登録したプロジェクトの worker は、orchestrator の `spawn` では起こせない。
+- 登録したプロジェクトの worker は、orchestrator の `spawn` では起こせない。断る文に、そのリポジトリを受け持つ名前を全部出す。
+- `--path` は繰り返して指定できる。どのリポジトリの worker も起こせる。1つ目が `spawn` の既定で、ほかは `spawn --project <パス>` で選ぶ。登録し直すときに `--path` を渡すと全部を置き換え、省くと今のまま残す。
+- 同じリポジトリを、用途の違う複数の名前で登録できる。
 - orchestrator に知らせるのは、依頼1件ごとの結果（`done`・`blocked`・`failed`）だけ。配下への指示と成果の確認は、プロジェクト別オーケストレーターで終わらせる。
 - 判断カードの答えは、カードを作ったプロジェクト別オーケストレーターが直接受け取る。`needs_decision` と `decided` は orchestrator に送らず、events に残す。orchestrator は `agent-desk status --limit 100` と `agent-desk show <id>` で後から読む。
 - 答えの出たカードに `decided` が書かれないまま2時間たつと、プロジェクト別オーケストレーターに知らせ直す。答えの記録が残らないと、orchestrator が後から読めないため。
@@ -360,7 +362,7 @@ agent-desk project remove app-a
 - `--guide` のファイルの本文は、役割の指示と一緒に毎回渡す（`agent-desk role` と、会話の圧縮後）。そのプロジェクトだけの進め方を書く。
 - worker と違い、判断カードを作れる。会話からの回答（`decide`）は、カードの返送先が、カードを作ったスレッドのときだけ通す。
 - スレッドへの送信は `--send-to` の先だけを hook が通す。
-- `dev-loop` の台帳（`.claude/dev-loop/state/questions/*/pending/`）に増えた未回答の問いを、cleanup の間隔で知らせる。今ある問いの一覧は `agent-desk role` でも出す。ループ名とファイル名が英数字と `.`・`_`・`-` だけの問いを扱い、ほかは標準エラーに出して飛ばす。
+- `dev-loop` の台帳（`.claude/dev-loop/state/questions/*/pending/`）に増えた未回答の問いを、cleanup の間隔で知らせる。今ある問いの一覧は `agent-desk role` でも出す。見るのは1つ目の `--path` だけ。ループ名とファイル名が英数字と `.`・`_`・`-` だけの問いを扱い、ほかは標準エラーに出して飛ばす。
 - 登録は desk ごとで、ほかの desk の `spawn` は止めない。プロジェクトの名前は、全部の desk を通して1つだけ使える。
 - 登録を外すと、途中だった依頼の一覧を出す。前の版に戻すときは、先に登録を外す。
 - スレッドが失敗で止まると、`agent-desk tick` が1回だけ再開を頼む。戻らないとき、中断されたとき、10分続けて状態を読めないときは、orchestrator に1回知らせる。
@@ -446,7 +448,7 @@ jobd の `agent-desk:tick` が10分ごとに、次のものを orchestrator へ 
 - blocked・failed のまま2時間動きが無く、スレッドが実行中でない worker
 - report を書かずに（または progress のまま）T3 スレッドが失敗・中断（30分）・完了（2時間）で止まった worker
 - 閉じたが settle されていない worker（6時間ごとに知らせ直す）
-- 答えた記録（`--answers`・`answered`）の無い、30分以上前の依頼（front・受付・ゴールの棚卸し。1回だけ）
+- 答えた記録（`--answers`・`answered`）の無い、30分以上前の依頼（orchestrator が受けた、front・受付・ゴールの棚卸しの依頼。1回だけ）
 
 worker を閉じるかは orchestrator が決める。
 done の後に別件の delivered が書かれることがあり、機械では仕事の終わりを決められないため。
@@ -455,16 +457,20 @@ orchestrator は `t3_thread_organize` で settle して `agent-desk settled <名
 
 ### 受付（intake）
 
-jobd の `agent-desk:intake` が平日7〜19時に5分ごと、受付の新着を desk の依頼にして orchestrator へ渡す。
+jobd の `agent-desk:intake` が平日7〜19時に5分ごと、受付の新着を desk の依頼にして、受付を受け持つプロジェクト別オーケストレーターへ渡す。
+受け持ちがいなければ orchestrator へ渡す。受け持ちは `agent-desk project add <名前> <スレッド ID> --intake` で決め、`--no-intake` か `project remove` で外す。desk で1つだけで、別の名前に付けると移る。
 受付のスクリプト（出どころの実行と、重複を除く台帳を扱う `intake.py` など）は、環境変数 `AGENT_DESK_INTAKE_SCRIPT` で指定する。未設定のときは `agent-desk intake` だけが使えず、他のコマンドはそのまま動く。
 
 - `intake.py poll` で出どころ（GitHub、jobd の失敗、メール巡回、Notion の Issue Queue）を見る。
 - 台帳で new・routed のまま desk に渡していない件を、1件ずつ依頼（actor は `intake`）にする。
 - 期限・再確認・出どころの失敗の知らせも依頼にする。
-- 30分ごとに `intake sweep` を送り、コネクタでしか読めない出どころ（Slack など）を orchestrator に見に行かせる。orchestrator が台帳へ `add` した件は、次の回に依頼になる。
+- 30分ごとに `intake sweep` を送り、コネクタでしか読めない出どころ（Slack など）を、依頼と同じ届け先に見に行かせる。届け先が台帳へ `add` した件は、次の回に依頼になる。
 
 Slack のスタンプ依頼は、reaction-intake が Issue Queue へ積み、Issue Queue の出どころから届く。
-見極めと任せ先は orchestrator が決め、front は他の依頼と同じく status と未解決の一覧で見る。
+見極めと任せ先は、依頼を受け取った側が決める。進め方は `roles/intake.md` にあり、`agent-desk role` が受け取る側にだけ渡す。
+orchestrator が受け取った依頼は、front が他の依頼と同じく status と未解決の一覧で見る。
+プロジェクト別オーケストレーターが受け取った依頼は、`report done --for <event>` か、何件かをまとめて `report done --answers <event> --answers <event>` で閉じる。知らせる結果の無い件は `agent-desk answered <event>` で閉じ、orchestrator には知らせない。答えの無いまま2時間たつと、本人に知らせ直す。スレッドへ送れなかった依頼は、orchestrator が受け持つ。
+受け持ちを変えても、渡し済みの依頼は前の受け持ちに残り、答え終わるまで進め方も `agent-desk role` に出る。
 open の desk が無いあいだは何もしない。
 
 ### 呼び出し元の確認
@@ -475,7 +481,13 @@ CLI は60秒以内の記録があるときだけ、そのスレッドとして�
 例えば worker が `T3CODE_THREAD_ID=<orchestrator> agent-desk tell ...` と打っても、記録は worker のものなので断る。
 worker の Bash は、`T3CODE_THREAD_ID`・`AGENT_DESK_`・`desk.sqlite3`・`agent-desk/members` を含むコマンドも hook が止める。
 
-DB を開けずに pre-tool hook が失敗したときは、desk のスレッドだけツールを止める。
+orchestrator のファイル編集ツール（Edit・Write・apply_patch など）は hook が止める。作業を抱えると、利用者への返事が遅れるため。
+
+- 通すファイル: 一時ディレクトリにあり、Git リポジトリの外のもの。判断カードの JSON や依頼文を書くために使う。ほかに通すディレクトリは `~/.config/agent-desk/orchestrator-writable-dirs` に1行1つで書く。
+- 通すとき: `agent-desk spawn` が T3 のエラーで失敗してから30分と、DB を開けないとき。`--provider`・`--model`・`--option` を付けた spawn の失敗は、指定の誤りかもしれないため数えない。担当を起こせないまま、誰も直せなくなるのを防ぐため。spawn が成功すると、また止める。
+- 止めないもの: Bash。シェルのコマンドで書き込むことは防げない。止めると、カードの登録と結果の確認もできなくなるため。
+
+DB を開けずに pre-tool hook が失敗したときは、desk のスレッドだけツールを止める。orchestrator は、agent-desk を直せるように止めない。ただし Codex の orchestrator は、T3 の状態 DB も読めないとスレッドを見分けられず、止まる。
 desk のスレッドかどうかは、DB とは別の `~/.local/state/agent-desk/members/` のファイルで見分ける。
 desk に関係ないスレッドは、DB の障害でも止めない。
 
@@ -558,7 +570,7 @@ jobd の `agent-desk:tick`・`agent-desk:intake`・`agent-desk:goal-review` を�
 ### テスト
 
 ```
-python3 -m unittest tests/test_agent_desk.py tests/test_projects.py
+python3 -m unittest discover -s tests
 ```
 
 ### 環境変数
@@ -578,4 +590,5 @@ python3 -m unittest tests/test_agent_desk.py tests/test_projects.py
 | `AGENT_DESK_STALE_BLOCKED_SECONDS` | `7200` | blocked・failed の worker について orchestrator に聞くまでの秒数 |
 | `AGENT_DESK_PROJECT_RESUME_GRACE_SECONDS` | `120` | プロジェクト別オーケストレーターに再開を頼んでから、戻ったかを判定するまでの秒数 |
 | `AGENT_DESK_PROJECT_UNREADABLE_SECONDS` | `600` | プロジェクト別オーケストレーターの状態を読めないまま、orchestrator に知らせるまでの秒数 |
+| `AGENT_DESK_SPAWN_FAILURE_EDIT_SECONDS` | `1800` | spawn が T3 のエラーで失敗した後、orchestrator の編集ツールを通す秒数 |
 | `AGENT_DESK_INTAKE_SCRIPT` | 未設定 | `agent-desk intake` が呼ぶ受付スクリプトのパス。未設定のときは受付機能を使えない |

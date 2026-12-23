@@ -1,7 +1,7 @@
 # agent-desk の開発
 
 判断ボード（`serve.py`・`app/`・`bin/decision-inbox`）と desk（`bin/agent-desk`・`roles/`）の2つがある。
-`bin/agent-desk` は全セッションの hooks から呼ばれるため、壊すとすべてのセッションに出る。変えたら `python3 -m unittest tests/test_agent_desk.py tests/test_projects.py tests/test_project_goals.py tests/test_goal_review.py` を実行する。
+`bin/agent-desk` は全セッションの hooks から呼ばれるため、壊すとすべてのセッションに出る。変えたら `python3 -m unittest discover -s tests` を実行する。
 
 最初に README.md を読む。
 カードは README.md の「よいカードの書き方」に従って書く。
