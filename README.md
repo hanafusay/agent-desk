@@ -469,6 +469,10 @@ DB を開けずに pre-tool hook が失敗したときは、desk のスレッド
 desk のスレッドかどうかは、DB とは別の `~/.local/state/agent-desk/members/` のファイルで見分ける。
 desk に関係ないスレッドは、DB の障害でも止めない。
 
+front は、`t3_thread_send` で自分の desk の orchestrator にだけ直接送れる。
+`agent-desk` が壊れたときに、依頼を渡す手段が無くなるのを防ぐため。
+DB を開けないときの宛先は、上の `members/` のファイルに残した orchestrator のスレッド ID で確かめる。
+
 同じユーザーで動くプロセスは DB を直接書けるため、悪意のあるエージェントまでは防げない。
 エージェントの取り違えと、指示に紛れた書き換えの指示を止めるための仕組みとして使う。
 

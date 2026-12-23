@@ -1098,6 +1098,20 @@ def unmark_member(thread_id: str) -> None:
         (MEMBERS_DIR / key.replace("/", "_")).unlink(missing_ok=True)
 
 
+def save_front_fallback(thread_id: str, orchestrator: str | None) -> None:
+    """DB を開けないときも front が送れる宛先を、member のファイルに残す。front 以外は空にする。"""
+    path = MEMBERS_DIR / thread_id.replace("/", "_")
+    text = orchestrator or ""
+    if path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+
+
+def front_fallback(thread_id: str | None) -> str | None:
+    if not is_member_file(thread_id):
+        return None
+    return (MEMBERS_DIR / thread_id.replace("/", "_")).read_text(encoding="utf-8") or None
+
+
 def is_member_file(thread_id: str | None) -> bool:
     return bool(thread_id) and (MEMBERS_DIR / thread_id.replace("/", "_")).exists()
 
@@ -1604,7 +1618,11 @@ def cmd_handover(args) -> None:
         unresolved_count = len(unresolved(conn, desk["id"]))
         if role == "front":
             front = session_of(conn, old)
-            summary_detail = (f"未読の events {conn.execute(f'SELECT COUNT(*) FROM events WHERE desk_id=? AND {FRONT_EVENTS} AND id>? AND actor!=\'front\'', (desk['id'], front['seen_event_id'])).fetchone()[0]} 件、"
+            unread_count = conn.execute(
+                f"SELECT COUNT(*) FROM events WHERE desk_id=? AND {FRONT_EVENTS} AND id>? AND actor!='front'",
+                (desk["id"], front["seen_event_id"]),
+            ).fetchone()[0]
+            summary_detail = (f"未読の events {unread_count} 件、"
                               f"判断待ちのカード {len(open_cards)} 件、未解決 {unresolved_count} 件。")
         else:
             workers = conn.execute(
@@ -1869,6 +1887,9 @@ def front_context(conn, sess, handed_over: bool = False) -> str:
     parts += ["- " + fmt(r) for r in new] or ["- なし"]
     parts.append("未解決（止まった作業・判断待ちのカード）:")
     parts += ["- " + fmt(r) for r in open_items] or ["- なし"]
+    orchestrator = desk_of(conn, desk_id)["orchestrator_thread"]
+    if orchestrator:
+        parts.append(f"agent-desk がエラーで動かないときの送り先（orchestrator のスレッド ID）: {orchestrator}")
     parts += [GOAL_GUIDE, *active_goal_lines()]
     cards = present_cards(conn, desk_id, only_new=not handed_over)
     if cards:
@@ -1920,6 +1941,12 @@ def send_target(payload: dict, agy: bool) -> str | None:
         if call.get("ToolName") == "tool_call" and isinstance(args, dict):
             args = args.get("arguments")
     return args.get("threadId") if isinstance(args, dict) else None
+
+
+def sends_to(payload: dict, agy: bool, threads: set[str | None]) -> bool:
+    tool = agy_tool_and_command(payload)[0] if agy else canonical_tool_name(payload.get("tool_name", ""))
+    target = send_target(payload, agy) if tool == "mcp__t3-code__t3_thread_send" else None
+    return bool(target) and target in threads
 
 
 def hook_output(event: str, context: str, agy: bool = False) -> None:
@@ -2106,6 +2133,10 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
             for key in member_keys:
                 if not is_member_file(key):
                     mark_member(key)
+            orchestrator = (desk_of(conn, sess["desk_id"])["orchestrator_thread"]
+                            if sess["role"] == "front" else None)
+            for key in member_keys:
+                save_front_fallback(key, orchestrator)
             if agy:
                 tool, command = agy_tool_and_command(payload)
             else:
@@ -2126,13 +2157,18 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
                 conn.executemany("INSERT INTO bash_calls(thread_id,command,at) VALUES(?,?,?)",
                                  [(thread_id, sub, now) for sub in subs])
     except Exception as e:  # noqa: BLE001 — DB の障害でも desk のスレッドだけは止める
-        if any(is_member_file(k) for k in member_keys):
+        if sends_to(payload, agy, {front_fallback(k) for k in member_keys}):
+            allow_tool(agy)
+        elif any(is_member_file(k) for k in member_keys):
             deny(f"agent-desk の DB を開けないため、このスレッドのツールを止めた（{type(e).__name__}: {e}）。"
                  "利用者に伝えて待つ。", agy=agy)
         else:
             allow_tool(agy)
         return
     if sess["role"] == "front":
+        if sends_to(payload, agy, {orchestrator}):
+            allow_tool(agy)
+            return
         if tool in FRONT_BLOCKED_TOOLS:
             deny("front は作業や他スレッドへの送信をしない。作業の依頼は `agent-desk ask` で orchestrator へ渡す。",
                  agy=agy)

@@ -733,6 +733,33 @@ class AgentDeskTest(DeskCase):
                                                            "tool_input": {"command": "t3 thread send t-1 hi"}})))
         self.assertIsNone(self.hook("t-1", "pre-tool", {"tool_name": "Edit"}))
 
+    def test_front_can_send_only_to_its_orchestrator_even_without_db(self):
+        self.open_desk()
+        send = lambda thread, target, tool="mcp__t3-code__t3_thread_send": self.hook(
+            thread, "pre-tool", {"tool_name": tool, "tool_input": {"threadId": target, "message": "x"}})
+        self.assertIn("t-1", self.hook("front", "user-prompt", {"prompt": "続き"})["additionalContext"])
+
+        def check():
+            self.assertIsNone(send("front", "t-1"))
+            self.assertIsNone(send("front", "t-1", "mcp__t3_code__t3_thread_send"))
+            self.assertEqual(send("front", "t-2")["permissionDecision"], "deny")
+            self.assertEqual(send("front", None)["permissionDecision"], "deny")
+            self.assertEqual(send("front", "t-1", "mcp__t3-code__delegate_task")["permissionDecision"], "deny")
+            self.assertEqual(send("t-2", "t-1")["permissionDecision"], "deny")
+
+        check()
+        Path(self.env["AGENT_DESK_DB"]).write_bytes(b"broken" * 1000)
+        for suffix in ("-wal", "-shm"):
+            Path(self.env["AGENT_DESK_DB"] + suffix).unlink(missing_ok=True)
+        check()
+
+    def test_cli_parses_on_macos_system_python(self):
+        python = "/usr/bin/python3"
+        if not os.path.exists(python):
+            self.skipTest("macOS の Python が無い")
+        p = subprocess.run([python, str(BIN), "--help"], text=True, capture_output=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_codex_role_guards(self):
         self.open_desk()
         for tool in ("apply_patch", "spawn_agent", "collaborationspawn_agent", "mcp__t3_code__delegate_task",
