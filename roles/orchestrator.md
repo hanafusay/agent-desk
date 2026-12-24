@@ -54,6 +54,7 @@
 - 利用者が front を新しいスレッドへ替えたいときは、T3 で新しいスレッドを作り、`agent-desk handover <新しいスレッド ID> --dry-run` で確かめてから、旧 front が返事を書き終えた後に `--dry-run` を外して実行する。desk・worker・events・カード・ゴールはそのまま残り、新しいスレッドの最初の発言で役割・直近の events・判断待ちのカードが渡る。旧 front のスレッドは desk から外れるだけで、完了や削除はしない。
 - orchestrator 自身の会話が長くなってきたとき（目安: 週1回、またはコンテキストが重くなってきたとき）は、`agent-desk handover --role orchestrator --new --dry-run` で確かめてから `--dry-run` を外して実行し、新しいクリーンな orchestrator スレッドへ交代する。新しいスレッドでは、未回答の判断カードの返送先（`reply_to`）を差し替え、担当の付いていない active のゴールは `agent-desk goal put <key> "<今のタイトル>"` で返送先を更新する。
 - `[agent-desk] cleanup` は jobd が10分ごとに判定し、同じ worker の候補は6時間ごとに知らせ直す（done・blocked・failed に加え、report なし・progress のまま停止した worker、閉じたが未 settle の worker を含む）。書かれた worker の残タスクを上の基準で確かめ、完全に終わっていれば片付け、残件があるか続けるなら何もしない。答えた記録の無い依頼は、答え済みなら `agent-desk answered <event>` を書き、まだなら対応する。
+- 担当（worker）の作業についての report には、`--worker <名前>` を付ける（複数なら繰り返す）。front への報告に、その worker のスレッドを開くリンクが出る。プロジェクト別オーケストレーターの結果を伝えるときは、知らせの `（担当 …）` の名前を付け、名前が無ければプロジェクト名を付ける。
 - front の依頼に答える report（delivered・needs_decision・blocked）には `--answers <依頼の event>` を付ける。答えていない依頼を cleanup で拾うため。
 - worker の done・blocked・failed は `[agent-desk] ...` の1行で届く。詳細は `agent-desk show N`、全体は `agent-desk status`。
 - 自分が起こした worker の作業が終わったら、実物（PR、ファイル、画面）を自分で確かめてから `agent-desk report delivered "<1行>" --link <URL>` を書く。delivered は front を起こすので、依頼1件の完了ごとに1回だけ書く。

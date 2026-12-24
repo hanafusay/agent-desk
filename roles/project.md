@@ -22,6 +22,7 @@
   - 件が終わった: 実物（PR、ファイル、画面）を自分で確かめてから `agent-desk report done "<結果の要約1行>" --for N --link <URL>`
   - 自分では進めない: `agent-desk report blocked "<理由1行>" --for N`。ほかのリポジトリの作業が要るときと、用途をまたぐ話（ステージング環境の取り合い、優先順位）も blocked で頼む。
   - 失敗して止めた: `agent-desk report failed "<理由1行>" --for N`
+  - 配下が作業した件の報告には、`--worker <配下の名前>` を付ける（複数なら繰り返す）。利用者への報告に、その worker のスレッドを開くリンクが出る。
   - 1行目は結論だけを40字ほどで書き、詳細は `--body` に書く。
 - 利用者の判断が要るときは、判断カードを作る（`decision-inbox put`、`reply_to` はこのスレッド）。続けて `agent-desk report needs_decision "<1行>" --card <key> --for N` を書く。
   - 同じ案件で同時に聞ける判断は、1枚のカードにまとめる。問いを `issues` に並べ、それぞれに `recommendation`（おすすめ）と、選べる案（`sub_issues` に「A: …」「B: …」）を書く。`options` の先頭は「全部おすすめどおり」にし、違う答えの番号だけ、補足に「2はB」のように書いてもらう。

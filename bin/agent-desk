@@ -176,7 +176,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
                                 "cleanup_at": "REAL NOT NULL DEFAULT 0", "sweep_at": "REAL NOT NULL DEFAULT 0",
                                 "goal_full_month": "TEXT", "spawn_failed_at": "REAL"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL", "request_to": "TEXT",
-                                 "request_id": "INTEGER"})
+                                 "request_id": "INTEGER", "workers": "TEXT"})
     add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
                                    "archived_at": "REAL", "stale_asked_event_id": "INTEGER NOT NULL DEFAULT 0",
                                    "stale_asked_at": "REAL", "created_at": "REAL", "project": "TEXT",
@@ -257,14 +257,15 @@ def new_desk_id(conn) -> str:
 
 
 def add_event(conn, desk_id, actor, kind, summary, body=None, link=None, card_key=None,
-              request_to=None, request_id=None) -> int:
+              request_to=None, request_id=None, workers=()) -> int:
     if kind not in KINDS:
         raise SystemExit(f"kind は {', '.join(KINDS)} のどれか: {kind}")
     summary = " ".join(summary.split())[:120]
     cur = conn.execute(
-        "INSERT INTO events(desk_id,actor,kind,summary,body,link,card_key,at,request_to,request_id) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (desk_id, actor, kind, summary, body, link, card_key, time.time(), request_to, request_id))
+        "INSERT INTO events(desk_id,actor,kind,summary,body,link,card_key,at,request_to,request_id,workers) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (desk_id, actor, kind, summary, body, link, card_key, time.time(), request_to, request_id,
+         json.dumps(list(workers), ensure_ascii=False) if workers else None))
     return cur.lastrowid
 
 
@@ -318,10 +319,35 @@ def orchestrator_open_card_keys(conn, desk_id: str) -> list[str]:
                    if r["kind"] == "needs_decision" and r["actor"] == "orchestrator"})
 
 
-def fmt(r) -> str:
+def thread_link(name: str, thread_id: str) -> str:
+    """T3 が会話の中でスレッドを開くリンクにする Markdown。環境の ID を読めなければ名前だけ。"""
+    try:
+        environment = T3_STATE_DB.with_name("environment-id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return name
+    href = f"t3-thread://v2/{environment}/{thread_id}"
+    label = re.sub(r"[\[\]]", " ", name)
+    return f"[{label}](<{href}>)" if re.search(r"[()]", href) else f"[{label}]({href})"
+
+
+def assignee_links(conn, r) -> str:
+    """作業した worker のリンク。report に --worker が無ければ、書いた worker 本人。"""
+    own = [r["actor"].removeprefix("worker:")] if r["actor"].startswith("worker:") else []
+    links = []
+    for name in json.loads(r["workers"]) if r["workers"] else own:
+        w = conn.execute("SELECT thread_id FROM sessions WHERE desk_id=? AND role='worker' AND name=?",
+                         (r["desk_id"], name)).fetchone()
+        if w:
+            links.append(thread_link(name, w["thread_id"]))
+    return "、".join(links)
+
+
+def fmt(conn, r) -> str:
     extra = f" {r['link']}" if r["link"] else ""
     card = f" [card {r['card_key']}]" if r["card_key"] else ""
-    return f"#{r['id']} {r['actor']} {r['kind']}: {r['summary']}{card}{extra}"
+    assignees = assignee_links(conn, r)
+    assigned = f" 担当: {assignees}" if assignees else ""
+    return f"#{r['id']} {r['actor']} {r['kind']}: {r['summary']}{card}{extra}{assigned}"
 
 
 # ---------- T3 ----------
@@ -725,8 +751,10 @@ def assign_goal(conn, sess, key: str, to_name: str, actor: str) -> dict:
 
 # ---------- 通知と起こし ----------
 
-def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str, project: str | None = None) -> None:
-    line = f"[agent-desk] {actor} {kind}: {summary} (event {event_id})"
+def after_event(conn, desk, event_id: int, kind: str, actor: str, summary: str, project: str | None = None,
+                workers=()) -> None:
+    named = f"（担当 {'、'.join(workers)}）" if workers else ""
+    line = f"[agent-desk] {actor} {kind}: {summary}{named} (event {event_id})"
     if project:
         if kind in NOTIFY_ORCHESTRATOR:
             send_to_project(desk, project_named(conn, desk["id"], project), line)
@@ -1036,12 +1064,12 @@ def project_context(conn, project) -> str:
     cards = waiting_cards(conn, project)
     waiting = without_judged_cards(cards)
     lines = [f"プロジェクト: {name}（{'、'.join(project_paths(project))}）"]
-    for title, items in (("進行中の依頼", map(fmt, open_requests(conn, project))),
+    for title, items in (("進行中の依頼", (fmt(conn, r) for r in open_requests(conn, project))),
                          ("配下の worker", (f"{w['name']}: {w['thread_id']}" for w in children)),
-                         ("答えを待っているカード", map(fmt, waiting)),
-                         ("答えが出たのに decided の無いカード", (fmt(r) for r in cards if r not in waiting)),
+                         ("答えを待っているカード", (fmt(conn, r) for r in waiting)),
+                         ("答えが出たのに decided の無いカード", (fmt(conn, r) for r in cards if r not in waiting)),
                          ("dev-loop の未回答の問い", pending_questions(project)),
-                         ("最近の events", map(fmt, recent))):
+                         ("最近の events", (fmt(conn, r) for r in recent))):
         lines += [f"{title}:", *([f"- {item}" for item in items] or ["- なし"])]
     return "\n".join(lines)
 
@@ -1129,7 +1157,7 @@ def cmd_project_add(args) -> None:
             redirect_goals(goals_owned_by(conn, name), f"orchestrator {desk_id}", new)
             if cards := waiting_cards(conn, project_named(conn, desk_id, name)):
                 print(f"{CARD_REPLY_GUIDE}未回答なら、返送先を新しいスレッドに変える:\n"
-                      + "\n".join("- " + fmt(r) for r in cards))
+                      + "\n".join("- " + fmt(conn, r) for r in cards))
 
 
 def cmd_project_remove(args) -> None:
@@ -1143,7 +1171,7 @@ def cmd_project_remove(args) -> None:
         if cards := waiting_cards(conn, p):
             raise SystemExit(f"答えを待っているカードがある。{CARD_REPLY_GUIDE}未回答なら、返送先を orchestrator に変え、"
                              "orchestrator が同じカードで needs_decision を書いてから外す:\n"
-                             + "\n".join("- " + fmt(r) for r in cards))
+                             + "\n".join("- " + fmt(conn, r) for r in cards))
         requests = open_requests(conn, p)
         goals = goals_owned_by(conn, p["name"])
         conn.execute("BEGIN IMMEDIATE")
@@ -1167,7 +1195,7 @@ def cmd_project_remove(args) -> None:
         if goals:
             print(f"担当していたゴール。orchestrator が引き取る: {', '.join(sorted(goals))}")
         if requests:
-            print("途中だった依頼。orchestrator が引き取る:\n" + "\n".join("- " + fmt(r) for r in requests))
+            print("途中だった依頼。orchestrator が引き取る:\n" + "\n".join("- " + fmt(conn, r) for r in requests))
 
 
 def cmd_cycle(args) -> None:
@@ -1966,11 +1994,15 @@ def cmd_report(args) -> None:
                 args.request_id = args.answers[0]
         elif args.answers and sess["role"] != "orchestrator":
             raise SystemExit("--answers は orchestrator とプロジェクト別オーケストレーターだけが使う。")
+        if args.worker and sess["role"] != "orchestrator" and not own:
+            raise SystemExit("--worker は orchestrator とプロジェクト別オーケストレーターだけが使う。")
+        for name in args.worker:
+            managed_worker(conn, sess, own, name)
         if args.request_id:
             check_request_of(conn, own, args.request_id)
         elif own and args.request_id is None and args.kind in PROJECT_REPORTS and (waiting := open_requests(conn, own)):
             raise SystemExit("どの依頼の報告かを --for <event> で書く。どれでもなければ --for 0:\n"
-                             + "\n".join("- " + fmt(r) for r in waiting))
+                             + "\n".join("- " + fmt(conn, r) for r in waiting))
         if sess["role"] == "worker" and args.card and (
                 args.kind == "decided" or args.kind == "needs_decision" and args.card in open_card_keys(conn, desk["id"])):
             check_card_author(conn, desk["id"], args.card, actor)
@@ -1987,7 +2019,7 @@ def cmd_report(args) -> None:
                          "stale_asked_at=NULL WHERE thread_id=?", (sess["thread_id"],))
         eid = add_event(conn, desk["id"], actor, args.kind, args.summary,
                         body=args.body, link=args.link, card_key=args.card,
-                        request_id=args.request_id or None)
+                        request_id=args.request_id or None, workers=args.worker)
         if own:
             conn.execute("UPDATE projects SET resumed_at=NULL, alerted_at=NULL WHERE name=?", (own["name"],))
             if args.request_id and args.kind in ("done", "blocked", "failed"):
@@ -1996,7 +2028,8 @@ def cmd_report(args) -> None:
         if card:
             save_snapshot(conn, desk["id"], args.card, eid, card)
         mark_answered(conn, desk["id"], args.answers or [], eid)
-        after_event(conn, desk, eid, args.kind, actor, " ".join(args.summary.split())[:120], project=sess["project"])
+        after_event(conn, desk, eid, args.kind, actor, " ".join(args.summary.split())[:120], project=sess["project"],
+                    workers=args.worker)
         print(f"event {eid} を記録した。")
 
 
@@ -2100,11 +2133,11 @@ def cmd_status(args) -> None:
         print("未解決:")
         own = project_of_thread(conn, sess["thread_id"])
         for r in without_judged_cards(unresolved(conn, desk_id, own["name"] if own else None)):
-            print("  " + fmt(r))
+            print("  " + fmt(conn, r))
         print("最近の events:")
         for r in conn.execute("SELECT * FROM events WHERE desk_id=? ORDER BY id DESC LIMIT ?",
                               (desk_id, args.limit)).fetchall()[::-1]:
-            print("  " + fmt(r))
+            print("  " + fmt(conn, r))
 
 
 def cmd_show(args) -> None:
@@ -2112,7 +2145,7 @@ def cmd_show(args) -> None:
         r = conn.execute("SELECT * FROM events WHERE id=?", (args.id,)).fetchone()
         if not r:
             raise SystemExit(f"event {args.id} は無い。")
-        print(fmt(r))
+        print(fmt(conn, r))
         print(datetime.fromtimestamp(r["at"]).strftime("%Y-%m-%d %H:%M"))
         if r["body"]:
             print(r["body"])
@@ -2133,11 +2166,11 @@ def front_context(conn, sess, handed_over: bool = False) -> str:
         recent = conn.execute(f"SELECT * FROM events WHERE desk_id=? AND {FRONT_EVENTS} AND id<=? ORDER BY id DESC LIMIT 10",
                               (desk_id, sess["seen_event_id"])).fetchall()[::-1]
         parts += [role_text("front"), f"このスレッドは desk {desk_id} の front を前のスレッドから引き継いだ。"
-                  "引き継ぎ前の直近の events:", *(["- " + fmt(r) for r in recent] or ["- なし"])]
+                  "引き継ぎ前の直近の events:", *(["- " + fmt(conn, r) for r in recent] or ["- なし"])]
     parts.append(f"[agent-desk desk {desk_id}] 前回から増えた events:")
-    parts += ["- " + fmt(r) for r in new] or ["- なし"]
+    parts += ["- " + fmt(conn, r) for r in new] or ["- なし"]
     parts.append("未解決（止まった作業・判断待ちのカード）:")
-    parts += ["- " + fmt(r) for r in open_items] or ["- なし"]
+    parts += ["- " + fmt(conn, r) for r in open_items] or ["- なし"]
     orchestrator = desk_of(conn, desk_id)["orchestrator_thread"]
     if orchestrator:
         parts.append(f"agent-desk がエラーで動かないときの送り先（orchestrator のスレッド ID）: {orchestrator}")
@@ -2341,10 +2374,10 @@ def hook_session_start(payload: dict, agy: bool = False) -> None:
             recent = conn.execute(f"SELECT * FROM events WHERE desk_id=? AND {FRONT_EVENTS} ORDER BY id DESC LIMIT 10",
                                   (sess["desk_id"],)).fetchall()[::-1]
             lines = [role_text("front"), f"[agent-desk desk {sess['desk_id']}] 会話の圧縮後に渡し直す。最近の events:"]
-            lines += ["- " + fmt(r) for r in recent] or ["- なし"]
+            lines += ["- " + fmt(conn, r) for r in recent] or ["- なし"]
             lines.append("未解決（止まった作業・判断待ちのカード）:")
             open_items = without_judged_cards(unresolved(conn, sess["desk_id"]))
-            lines += ["- " + fmt(r) for r in open_items] or ["- なし"]
+            lines += ["- " + fmt(conn, r) for r in open_items] or ["- なし"]
             lines += [GOAL_GUIDE, *active_goal_lines(conn)]
             cards = present_cards(conn, sess["desk_id"], open_items, only_new=False)
             if cards:
@@ -2556,6 +2589,8 @@ def main(argv=None) -> None:
     r.add_argument("--link")
     r.add_argument("--card")
     r.add_argument("--body")
+    r.add_argument("--worker", action="append", default=[],
+                   help="orchestrator・プロジェクト別オーケストレーター: 作業した worker の名前。繰り返して指定する")
     r.add_argument("--answers", type=int, action="append", help="この event で答えた依頼の event 番号。繰り返して指定する")
     r.add_argument("--for", dest="request_id", type=int, help="プロジェクト別オーケストレーター: この report が答える依頼の event 番号。どの依頼でもなければ 0")
     r.set_defaults(fn=cmd_report)

@@ -341,6 +341,10 @@ decision-inbox と `dev:orchestrator-mode` は変えない。
 - orchestrator：最初の `ask` で起きる。`agent-desk spawn` で worker を起こし（既定は最新の Sonnet・`effort=medium`。`--provider`・`--model`・`--option` で作業ごとに切り替えられる。依頼文に `--project` と別のリポジトリのパスや GitHub の URL があれば止まる。読むだけのリポジトリは `--reads` に挙げる。`~/.claude` の Skill のような、エージェントの設定のディレクトリにあるパスは数えない。`~/.t3/worktrees` などにある worktree のパスは数える）、続きは `agent-desk tell` で同じ worker に頼む。結果を確かめて `delivered` を書く。ファイルの編集ツールは hook が止める（「呼び出し元の確認」の節）。
 - worker：作業して、`agent-desk report` で節目を書く。他のスレッドへの送信は hook が止める。
 
+events の行には、作業した worker のスレッドを開くリンクが `担当: [名前](t3-thread://v2/<環境の ID>/<スレッド ID>)` の形で付く。
+worker の report には本人のリンクが付く。
+orchestrator とプロジェクト別オーケストレーターは、`report --worker <名前>`（繰り返せる）で作業した worker を書く。
+
 front へは通知を送らない。利用者が話しかけたとき、hook が増えた events と未解決のものを渡す。
 判断待ちのカードは、`decided` の event が書かれるか、判断ボードで取り下げ・返送済みになると未解決から外れる。判断ボードで確かめられないカードは残す。
 `blocked`・`failed`・`delivered`・`needs_decision` のときだけ、起こし文「·」で front を起こす。
