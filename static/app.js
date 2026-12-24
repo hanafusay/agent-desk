@@ -49,7 +49,7 @@
     refreshBtn: document.getElementById("refresh-btn"),
     cardList: document.getElementById("card-list"),
     listEmpty: document.getElementById("list-empty"),
-    detailPane: document.querySelector(".detail-pane"),
+    detailScroll: document.querySelector(".detail-scroll"),
     detailEmpty: document.getElementById("detail-empty"),
     detailContent: document.getElementById("detail-content"),
     composer: document.getElementById("composer"),
@@ -1312,7 +1312,7 @@
       } else if (options.advanceAfterKey) {
         state.directItem = null;
         state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
-        els.detailPane.scrollTop = 0;
+        els.detailScroll.scrollTop = 0;
         if (isMobile()) {
           setMobileView(state.selectedKey ? "detail" : "list");
         }
@@ -1512,7 +1512,7 @@
     if (!next) return;
     selectCard(next.key);
     if (keepFocus) document.getElementById("skip-btn")?.focus({ preventScroll: true });
-    els.detailPane.scrollTop = 0;
+    els.detailScroll.scrollTop = 0;
     const selectedEl = els.cardList.querySelector(".card-item.is-selected");
     if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
   }

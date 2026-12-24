@@ -70,11 +70,13 @@
       </aside>
 
       <main class="detail-pane" aria-label="カード詳細">
-        <div id="detail-empty" class="detail-empty">
-          <p class="empty-title">読み込み中です</p>
-          <p class="empty-desc"></p>
+        <div class="detail-scroll">
+          <div id="detail-empty" class="detail-empty">
+            <p class="empty-title">読み込み中です</p>
+            <p class="empty-desc"></p>
+          </div>
+          <article id="detail-content" class="detail-content" hidden></article>
         </div>
-        <article id="detail-content" class="detail-content" hidden></article>
         <div id="composer" class="composer" hidden></div>
       </main>
     </div>

@@ -486,6 +486,13 @@ textarea {
 .detail-pane {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+}
+
+.detail-scroll {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   padding: 24px 32px 96px;
   min-height: 0;
@@ -742,21 +749,16 @@ textarea {
   display: none;
 }
 
-.detail-pane:has(.composer:not([hidden])) {
+.detail-scroll:has(+ .composer:not([hidden])) {
   padding-bottom: 0;
-  scroll-padding-bottom: 220px;
 }
 
 .composer {
-  position: sticky;
-  bottom: 0;
-  z-index: 30;
   flex: none;
   width: 100%;
-  max-width: 780px;
+  max-width: 844px;
   margin: 0 auto;
-  padding: 12px 0;
-  background-color: var(--canvas);
+  padding: 12px 32px;
 }
 
 .composer .decision-panel {
@@ -1314,7 +1316,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
     gap: 10px;
   }
 
-  .detail-pane {
+  .detail-scroll {
     padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
   }
 
@@ -1346,8 +1348,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   }
 
   .composer {
-    margin: 0 -16px;
-    width: auto;
     max-width: none;
     padding: 0;
   }
