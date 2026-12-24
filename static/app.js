@@ -192,6 +192,10 @@
     return window.matchMedia("(max-width: 859px)").matches;
   }
 
+  function isListHidden() {
+    return isMobile() && els.app.dataset.view === "detail";
+  }
+
   function setMobileView(view) {
     els.app.dataset.view = view;
     els.mobileBackBtn.hidden = !(isMobile() && view === "detail");
@@ -432,6 +436,26 @@
   };
   const NOT_LOADED_COUNT = "–";
 
+  function visibleListPositions() {
+    if (els.cardList.scrollTop === 0) return [];
+    const { top, bottom } = els.cardList.getBoundingClientRect();
+    return [...els.cardList.querySelectorAll(".card-item")]
+      .map((el) => ({ key: el.dataset.key, rect: el.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.bottom > top && rect.top < bottom)
+      .map(({ key, rect }) => ({ key, offset: rect.top - top }));
+  }
+
+  // 1枚を基準にすると、そのカードの並び替えに一覧がついて行くので、移動量の中央値だけ戻す
+  function restoreListPosition(positions) {
+    const offsets = new Map(positions.map(({ key, offset }) => [key, offset]));
+    const top = els.cardList.getBoundingClientRect().top;
+    const shifts = [...els.cardList.querySelectorAll(".card-item")]
+      .filter((el) => offsets.has(el.dataset.key))
+      .map((el) => el.getBoundingClientRect().top - top - offsets.get(el.dataset.key))
+      .sort((a, b) => a - b);
+    if (shifts.length) els.cardList.scrollTop += shifts[Math.floor((shifts.length - 1) / 2)];
+  }
+
   function renderList() {
     if (state.tab === "active") {
       els.activeCountBadge.textContent = state.loaded ? String(state.cards.filter(isDecision).length) : NOT_LOADED_COUNT;
@@ -450,7 +474,11 @@
     }
 
     els.listEmpty.hidden = true;
+    // スマホの詳細表示中は一覧の位置を測れないので、戻ったときに描き直す
+    if (isListHidden()) return;
+    const positions = visibleListPositions();
     els.cardList.innerHTML = cards.map((item) => (item.isGoal ? renderGoalItem(item) : renderCardItem(item))).join("");
+    restoreListPosition(positions);
   }
 
   function cardSummary(card) {
@@ -1458,6 +1486,7 @@
     state.directItem = null;
     state.selectedKey = null;
     setMobileView("list");
+    els.cardList.scrollTop = 0;
     // 読み込みに失敗したときに、前のタブの一覧を残さない
     renderList();
     renderDetail();

@@ -208,8 +208,6 @@ textarea {
 }
 
 .card-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 90px;
   width: 100%;
   text-align: left;
   appearance: none;
