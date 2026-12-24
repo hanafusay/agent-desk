@@ -128,7 +128,7 @@
       status.setAttribute("role", "status");
       actions.append(pick);
       if (clipboard && clipboard.read) {
-        const paste = button("attach-paste-btn", "クリップボードの画像を貼る");
+        const paste = button("attach-paste-btn", "画像を貼る");
         paste.addEventListener("click", async () => {
           try {
             const blobs = [];

@@ -17,6 +17,7 @@
     graceSeconds: 5,
     issueLabel: "Issue",
     renderedDetailSig: null,
+    composerSig: null,
     // 今のタブの一覧を一度でも読めたか。読めていないときは「空です」と表示しない
     loaded: false,
     loadFailed: false,
@@ -52,6 +53,7 @@
     detailPane: document.querySelector(".detail-pane"),
     detailEmpty: document.getElementById("detail-empty"),
     detailContent: document.getElementById("detail-content"),
+    composer: document.getElementById("composer"),
     undoBar: document.getElementById("undo-bar"),
     undoMessage: document.getElementById("undo-message"),
     undoSub: document.getElementById("undo-sub"),
@@ -749,11 +751,13 @@
       els.detailEmpty.hidden = false;
       els.detailContent.hidden = true;
       els.detailContent.innerHTML = "";
+      renderComposer(null);
       return;
     }
 
     els.detailEmpty.hidden = true;
     els.detailContent.hidden = false;
+    renderComposer(card.partial || card.isGoal ? null : card);
 
     if (card.partial) {
       renderPartialDetail(card);
@@ -764,14 +768,6 @@
       return;
     }
     const goal = goalOf(card.key);
-
-    const currentOpt =
-      state.selectedOptionByKey[card.key] ||
-      (card.options && card.options.length > 0 ? card.options[0].id : "");
-    if (currentOpt) {
-      state.selectedOptionByKey[card.key] = currentOpt;
-    }
-    const currentNote = state.noteByKey[card.key] || "";
 
     const replyLabel =
       card.reply_to.kind === "t3"
@@ -879,43 +875,8 @@
           </div>
         </section>
       `;
-    } else if (card.state === "open" && !isDecision(card)) {
-      stateSectionHtml = "";
     } else if (card.state === "open") {
-      const optionsHtml = card.options
-        .map((opt, idx) => {
-          const selected = opt.id === currentOpt;
-          return `
-            <button type="button" class="option-btn ${selected ? "is-selected" : ""}"
-              data-option-id="${escapeHtml(opt.id)}" aria-pressed="${selected ? "true" : "false"}">
-              <span class="option-radio" aria-hidden="true"></span>
-              <span class="option-text">
-                <span class="option-label-row">
-                  <span class="option-label">${escapeHtml(opt.label)}</span>
-                  <span class="option-kbd">${idx + 1}</span>
-                </span>
-                <span class="option-effect">${escapeHtml(opt.effect)}</span>
-              </span>
-            </button>
-          `;
-        })
-        .join("");
-
-      stateSectionHtml = `
-        <section class="decision-panel" aria-label="判断入力">
-          <h3 class="section-label">判断を選ぶ</h3>
-          <div class="option-list">${optionsHtml}</div>
-          <label class="section-label" for="decision-note">補足<span id="note-requirement">${noteRequirementLabel(currentOpt)}</span></label>
-          <textarea id="decision-note" class="note-field" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(currentNote)}</textarea>
-          <div id="attach-area" class="attach-area"></div>
-          <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
-          <p class="send-hint">${escapeHtml(sendHint(card))}</p>
-        </section>
-        <div class="action-row decision-bar">
-          <button type="button" id="skip-btn" class="btn btn-secondary"></button>
-          <button type="button" id="decide-submit-btn" class="btn btn-primary">この判断で返す</button>
-        </div>
-      `;
+      stateSectionHtml = "";
     } else if (card.state === "decided") {
       stateSectionHtml = `
         <section class="surface-section">
@@ -1014,46 +975,113 @@
     bindDetailEvents(card);
   }
 
-  function bindDetailEvents(card) {
-    els.detailContent.querySelectorAll(".option-btn").forEach((btn) => {
+  function renderComposer(card) {
+    if (!card || card.state !== "open" || !isDecision(card)) {
+      state.composerSig = null;
+      els.composer.hidden = true;
+      els.composer.innerHTML = "";
+      return;
+    }
+    if (!state.selectedOptionByKey[card.key] && card.options.length > 0) {
+      state.selectedOptionByKey[card.key] = card.options[0].id;
+    }
+    els.composer.hidden = false;
+    // 説明の更新では作り直さない。作り直すと入力中のカーソルが外れ、スマホではキーボードも閉じる
+    const sig = JSON.stringify([card.key, card.options, sendHint(card)]);
+    if (sig !== state.composerSig) {
+      const focused = document.activeElement;
+      const caret =
+        focused && focused.id === "decision-note" && els.composer.dataset.key === card.key
+          ? [focused.selectionStart, focused.selectionEnd]
+          : null;
+      buildComposer(card);
+      state.composerSig = sig;
+      if (caret) {
+        const noteEl = document.getElementById("decision-note");
+        noteEl.focus({ preventScroll: true });
+        noteEl.setSelectionRange(...caret);
+      }
+    }
+    syncSelectedOption(card);
+  }
+
+  function buildComposer(card) {
+    const optionsHtml = card.options
+      .map(
+        (opt, idx) => `
+          <button type="button" class="option-btn" data-option-id="${escapeHtml(opt.id)}">
+            <span class="option-radio" aria-hidden="true"></span>
+            <span class="option-text">
+              <span class="option-label-row">
+                <span class="option-label">${escapeHtml(opt.label)}</span>
+                <span class="option-kbd">${idx + 1}</span>
+              </span>
+              <span class="option-effect">${escapeHtml(opt.effect)}</span>
+            </span>
+          </button>
+        `
+      )
+      .join("");
+
+    els.composer.dataset.key = card.key;
+    els.composer.innerHTML = `
+      <section class="decision-panel" aria-label="判断入力">
+        <div class="composer-options">
+          <div class="option-list">${optionsHtml}</div>
+          <p class="send-hint">${escapeHtml(sendHint(card))}</p>
+        </div>
+        <label class="section-label" for="decision-note">補足<span id="note-requirement"></span></label>
+        <textarea id="decision-note" class="note-field" rows="2" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(state.noteByKey[card.key] || "")}</textarea>
+        <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
+        <div class="action-row decision-bar">
+          <div id="attach-area" class="attach-area"></div>
+          <button type="button" id="skip-btn" class="btn btn-secondary"></button>
+          <button type="button" id="decide-submit-btn" class="btn btn-primary">この判断で返す</button>
+        </div>
+      </section>
+    `;
+
+    els.composer.querySelectorAll(".option-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const optId = btn.dataset.optionId;
-        state.selectedOptionByKey[card.key] = optId;
-        els.detailContent.querySelectorAll(".option-btn").forEach((other) => {
-          const on = other.dataset.optionId === optId;
-          other.classList.toggle("is-selected", on);
-          other.setAttribute("aria-pressed", on ? "true" : "false");
-        });
-        document.getElementById("note-requirement").textContent = noteRequirementLabel(optId);
+        state.selectedOptionByKey[card.key] = btn.dataset.optionId;
+        syncSelectedOption(card);
         document.getElementById("note-error").hidden = true;
-        if (optId === OTHER_OPTION_ID) {
+        if (btn.dataset.optionId === OTHER_OPTION_ID) {
           document.getElementById("decision-note").focus();
         }
       });
     });
 
     const noteEl = document.getElementById("decision-note");
-    if (noteEl) {
-      noteEl.addEventListener("input", () => {
-        state.noteByKey[card.key] = noteEl.value;
-        document.getElementById("note-error").hidden = true;
-      });
-    }
+    noteEl.addEventListener("input", () => {
+      state.noteByKey[card.key] = noteEl.value;
+      document.getElementById("note-error").hidden = true;
+    });
 
     attachments.bind(card, noteEl);
 
-    const submitBtn = document.getElementById("decide-submit-btn");
-    if (submitBtn) {
-      submitBtn.addEventListener("click", () => handleDecideRequest(card));
-    }
+    document
+      .getElementById("decide-submit-btn")
+      .addEventListener("click", () => handleDecideRequest(getSelectedCard()));
 
-    const skipBtn = document.getElementById("skip-btn");
-    if (skipBtn) {
-      // detail が 0 はキーボード操作
-      skipBtn.addEventListener("click", (e) => skipToNextDecision({ keepFocus: e.detail === 0 }));
-      updateSkipButton();
-    }
+    // detail が 0 はキーボード操作
+    document
+      .getElementById("skip-btn")
+      .addEventListener("click", (e) => skipToNextDecision({ keepFocus: e.detail === 0 }));
+    updateSkipButton();
+  }
 
+  function syncSelectedOption(card) {
+    const selected = state.selectedOptionByKey[card.key];
+    els.composer.querySelectorAll(".option-btn").forEach((btn) => {
+      const on = btn.dataset.optionId === selected;
+      btn.classList.toggle("is-selected", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    document.getElementById("note-requirement").textContent = noteRequirementLabel(selected);
+  }
+
+  function bindDetailEvents(card) {
     const retryBtn = document.getElementById("retry-btn");
     if (retryBtn) {
       retryBtn.addEventListener("click", () => handleRetry(card));
@@ -1649,6 +1677,20 @@
     }
   });
 
+  // キーボードを出しても 100dvh は縮まないブラウザがあるので、見えている高さに合わせる
+  const viewport = window.visualViewport;
+  if (viewport) {
+    viewport.addEventListener("resize", () => {
+      const rootStyle = document.documentElement.style;
+      if (viewport.scale === 1 && window.innerHeight - viewport.height > 100) {
+        rootStyle.setProperty("--app-height", `${viewport.height}px`);
+        window.scrollTo(0, 0);
+      } else {
+        rootStyle.removeProperty("--app-height");
+      }
+    });
+  }
+
   api("GET", "/api/health")
     .then((health) => {
       state.graceSeconds = health.grace_seconds;
@@ -1656,7 +1698,7 @@
     })
     .catch(() => {})
     .finally(() => {
-      if (!document.activeElement || document.activeElement.id !== "decision-note") renderDetail();
+      renderDetail();
     });
   state.pendingItemNumber = parseItemNumber(window.location.pathname, window.location.search, window.location.hash);
   reload();
