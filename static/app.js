@@ -461,6 +461,7 @@
       els.activeCountBadge.textContent = state.loaded ? String(state.cards.filter(isDecision).length) : NOT_LOADED_COUNT;
     }
     renderLaneTabs();
+    updateSkipButton();
 
     const cards = visibleCards();
     if (cards.length === 0) {
@@ -911,6 +912,7 @@
           <p class="send-hint">${escapeHtml(sendHint(card))}</p>
         </section>
         <div class="action-row decision-bar">
+          <button type="button" id="skip-btn" class="btn btn-secondary"></button>
           <button type="button" id="decide-submit-btn" class="btn btn-primary">この判断で返す</button>
         </div>
       `;
@@ -1043,6 +1045,13 @@
     const submitBtn = document.getElementById("decide-submit-btn");
     if (submitBtn) {
       submitBtn.addEventListener("click", () => handleDecideRequest(card));
+    }
+
+    const skipBtn = document.getElementById("skip-btn");
+    if (skipBtn) {
+      // detail が 0 はキーボード操作
+      skipBtn.addEventListener("click", (e) => skipToNextDecision({ keepFocus: e.detail === 0 }));
+      updateSkipButton();
     }
 
     const retryBtn = document.getElementById("retry-btn");
@@ -1439,6 +1448,34 @@
     }
   }
 
+  function nextDecision() {
+    const cards = visibleCards();
+    const idx = cards.findIndex((c) => c.key === state.selectedKey);
+    const isTarget = (c) => c.key !== state.selectedKey && c.state === "open";
+    const below = cards.slice(idx + 1).find(isTarget);
+    const card = below || cards.find(isTarget);
+    return card ? { key: card.key, wraps: !below } : null;
+  }
+
+  function updateSkipButton() {
+    const btn = document.getElementById("skip-btn");
+    if (!btn) return;
+    const next = nextDecision();
+    btn.disabled = !next;
+    const none = state.loaded && !next;
+    btn.textContent = none ? "ほかの判断待ちなし" : next?.wraps ? "最初の判断に戻る" : "スキップして次へ";
+  }
+
+  function skipToNextDecision({ keepFocus }) {
+    const next = nextDecision();
+    if (!next) return;
+    selectCard(next.key);
+    if (keepFocus) document.getElementById("skip-btn")?.focus({ preventScroll: true });
+    els.detailPane.scrollTop = 0;
+    const selectedEl = els.cardList.querySelector(".card-item.is-selected");
+    if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
+  }
+
   function moveSelection(delta) {
     const cards = visibleCards();
     if (cards.length === 0) return;
@@ -1557,7 +1594,7 @@
           renderDetail();
         }
       }
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && document.activeElement?.id !== "skip-btn") {
       const card = getSelectedCard();
       if (card && card.state === "open" && isDecision(card)) {
         e.preventDefault();
