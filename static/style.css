@@ -744,6 +744,7 @@ textarea {
 
 .detail-pane:has(.composer:not([hidden])) {
   padding-bottom: 0;
+  scroll-padding-bottom: 220px;
 }
 
 .composer {
@@ -759,51 +760,46 @@ textarea {
 }
 
 .composer .decision-panel {
-  --composer-min-height-cap: 300px;
-  --composer-screen-share: 0.55;
-  max-height: max(var(--composer-min-height-cap), calc(var(--app-height, 100dvh) * var(--composer-screen-share)));
-  padding: 12px;
+  padding: 10px;
   gap: 8px;
   box-shadow: 0 -2px 16px rgba(0, 0, 0, 0.06);
-  overflow-y: auto;
 }
 
-.composer .decision-panel > * {
-  flex-shrink: 0;
+.composer-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-.composer .decision-panel > .composer-options {
-  flex-shrink: 1;
-  min-height: 56px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+.composer-option {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 8px;
+  border: 1px solid var(--brand-primary);
+  border-radius: var(--radius-md);
+  background-color: var(--selected-bg);
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  text-overflow: ellipsis;
 }
 
-.composer .send-hint {
-  margin-top: 8px;
-  font-size: 12px;
+.composer .attach-strip,
+.composer .attach-status:not(:empty) {
+  order: -1;
+  flex-basis: 100%;
 }
 
-.composer .section-label {
-  margin: 0;
+.composer .btn {
+  min-height: 40px;
+  padding-block: 6px;
 }
 
 .action-row.decision-bar {
   gap: 8px;
   padding-top: 0;
-}
-
-.app-shell.is-short .topbar {
-  height: 44px;
-}
-
-.app-shell.is-short .composer .decision-panel {
-  gap: 6px;
-}
-
-
-.app-shell.is-short .composer:has(.note-field:focus) :is(.option-btn:not(.is-selected), .option-effect, .send-hint) {
-  display: none;
 }
 
 .option-list {
@@ -906,7 +902,7 @@ textarea {
 .note-field {
   width: 100%;
   field-sizing: content;
-  min-height: 52px;
+  min-height: 46px;
   max-height: max(96px, calc(var(--app-height, 100dvh) * 0.2));
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -933,21 +929,8 @@ textarea {
   display: none;
 }
 
-.composer-note-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .attach-area {
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-  gap: 8px;
-  min-width: 0;
-  margin-left: auto;
+  display: contents;
 }
 
 .attach-strip {
@@ -997,16 +980,16 @@ textarea {
 }
 
 .attach-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
+  display: contents;
 }
 
 .btn.btn-compact {
-  min-height: 32px;
-  padding: 4px 10px;
+  padding: 6px 10px;
   font-size: 13px;
+}
+
+.attach-status:empty {
+  position: absolute;
 }
 
 .attach-status {
@@ -1382,8 +1365,8 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 
   .action-row.decision-bar .btn {
     width: auto;
-    min-height: 48px;
-    padding: 8px 16px;
+    min-height: 40px;
+    padding: 6px 16px;
   }
 
   .modal-footer {

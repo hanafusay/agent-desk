@@ -92,12 +92,14 @@
       }
     }
 
-    function button(id, label) {
+    function button(id, label, name) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.id = id;
       btn.className = "btn btn-secondary btn-compact";
       btn.textContent = label;
+      btn.title = name;
+      btn.setAttribute("aria-label", name);
       return btn;
     }
 
@@ -115,7 +117,7 @@
       input.accept = "image/*";
       input.multiple = true;
       input.hidden = true;
-      const pick = button("attach-pick-btn", "画像を添付");
+      const pick = button("attach-pick-btn", "添付", "画像を添付");
       pick.addEventListener("click", () => input.click());
       input.addEventListener("change", () => {
         const files = Array.from(input.files || []);
@@ -128,7 +130,7 @@
       status.setAttribute("role", "status");
       actions.append(pick);
       if (clipboard && clipboard.read) {
-        const paste = button("attach-paste-btn", "画像を貼る");
+        const paste = button("attach-paste-btn", "貼り付け", "クリップボードの画像を貼る");
         paste.addEventListener("click", async () => {
           try {
             const blobs = [];

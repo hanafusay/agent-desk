@@ -874,8 +874,32 @@
           </div>
         </section>
       `;
-    } else if (card.state === "open") {
+    } else if (card.state === "open" && !isDecision(card)) {
       stateSectionHtml = "";
+    } else if (card.state === "open") {
+      const optionsHtml = card.options
+        .map(
+          (opt, idx) => `
+            <button type="button" class="option-btn" data-option-id="${escapeHtml(opt.id)}">
+              <span class="option-radio" aria-hidden="true"></span>
+              <span class="option-text">
+                <span class="option-label-row">
+                  <span class="option-label">${escapeHtml(opt.label)}</span>
+                  <span class="option-kbd">${idx + 1}</span>
+                </span>
+                <span class="option-effect">${escapeHtml(opt.effect)}</span>
+              </span>
+            </button>
+          `
+        )
+        .join("");
+      stateSectionHtml = `
+        <section class="decision-panel" aria-label="判断を選ぶ">
+          <h3 class="section-label">判断を選ぶ</h3>
+          <div class="option-list">${optionsHtml}</div>
+          <p class="send-hint">${escapeHtml(sendHint(card))}</p>
+        </section>
+      `;
     } else if (card.state === "decided") {
       stateSectionHtml = `
         <section class="surface-section">
@@ -987,19 +1011,24 @@
     }
     els.composer.hidden = false;
     if (els.composer.dataset.key !== card.key) buildComposer(card);
-    renderComposerOptions(card);
+    replaceHtmlIfChanged(
+      document.getElementById("composer-option"),
+      card.options
+        .map((opt, idx) => `<option value="${escapeHtml(opt.id)}">${idx + 1}. ${escapeHtml(opt.label)}</option>`)
+        .join("")
+    );
+    syncSelectedOption(card);
   }
 
   function buildComposer(card) {
     els.composer.dataset.key = card.key;
     els.composer.innerHTML = `
       <section class="decision-panel" aria-label="判断入力">
-        <div class="composer-options"></div>
-        <div class="composer-note-head">
-          <label class="section-label" for="decision-note">補足<span id="note-requirement"></span></label>
+        <div class="composer-choice">
+          <select id="composer-option" class="composer-option" aria-label="選んでいる判断"></select>
           <div id="attach-area" class="attach-area"></div>
         </div>
-        <textarea id="decision-note" class="note-field" rows="2" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(state.noteByKey[card.key] || "")}</textarea>
+        <textarea id="decision-note" class="note-field" rows="1">${escapeHtml(state.noteByKey[card.key] || "")}</textarea>
         <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
         <div class="action-row decision-bar">
           <button type="button" id="skip-btn" class="btn btn-secondary"></button>
@@ -1014,14 +1043,9 @@
       document.getElementById("note-error").hidden = true;
     });
 
-    els.composer.querySelector(".composer-options").addEventListener("click", (e) => {
-      const btn = e.target.closest(".option-btn");
-      if (!btn) return;
-      state.selectedOptionByKey[card.key] = btn.dataset.optionId;
-      syncSelectedOption(card);
-      document.getElementById("note-error").hidden = true;
-      if (btn.dataset.optionId === OTHER_OPTION_ID) noteEl.focus();
-    });
+    document
+      .getElementById("composer-option")
+      .addEventListener("change", (e) => chooseOption(card, e.target.value));
 
     attachments.bind(card, noteEl);
 
@@ -1044,40 +1068,32 @@
     renderedHtml.set(element, html);
   }
 
-  function renderComposerOptions(card) {
-    const box = els.composer.querySelector(".composer-options");
-    const optionsHtml = card.options
-      .map(
-        (opt, idx) => `
-          <button type="button" class="option-btn" data-option-id="${escapeHtml(opt.id)}">
-            <span class="option-radio" aria-hidden="true"></span>
-            <span class="option-text">
-              <span class="option-label-row">
-                <span class="option-label">${escapeHtml(opt.label)}</span>
-                <span class="option-kbd">${idx + 1}</span>
-              </span>
-              <span class="option-effect">${escapeHtml(opt.effect)}</span>
-            </span>
-          </button>
-        `
-      )
-      .join("");
-    const html = `<div class="option-list">${optionsHtml}</div><p class="send-hint">${escapeHtml(sendHint(card))}</p>`;
-    replaceHtmlIfChanged(box, html);
+  function chooseOption(card, optionId) {
+    state.selectedOptionByKey[card.key] = optionId;
     syncSelectedOption(card);
+    document.getElementById("note-error").hidden = true;
+    if (optionId === OTHER_OPTION_ID) document.getElementById("decision-note").focus({ preventScroll: true });
   }
 
   function syncSelectedOption(card) {
     const selected = state.selectedOptionByKey[card.key];
-    els.composer.querySelectorAll(".option-btn").forEach((btn) => {
+    els.detailContent.querySelectorAll(".option-btn").forEach((btn) => {
       const on = btn.dataset.optionId === selected;
       btn.classList.toggle("is-selected", on);
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
-    document.getElementById("note-requirement").textContent = noteRequirementLabel(selected);
+    document.getElementById("composer-option").value = selected;
+    const noteEl = document.getElementById("decision-note");
+    const hint = selected === OTHER_OPTION_ID ? "「その他」の中身を書く" : "条件や期限など";
+    noteEl.placeholder = `補足${noteRequirementLabel(selected)}${hint}`;
+    noteEl.setAttribute("aria-label", `補足${noteRequirementLabel(selected)}`);
   }
 
   function bindDetailEvents(card) {
+    const optionButtons = els.detailContent.querySelectorAll(".option-btn");
+    optionButtons.forEach((btn) => btn.addEventListener("click", () => chooseOption(card, btn.dataset.optionId)));
+    if (optionButtons.length > 0) syncSelectedOption(card);
+
     const retryBtn = document.getElementById("retry-btn");
     if (retryBtn) {
       retryBtn.addEventListener("click", () => handleRetry(card));
@@ -1602,6 +1618,10 @@
     }
 
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (activeTag === "SELECT" && !/^[1-9]$/.test(e.key)) {
+      if (e.key === "Escape") document.activeElement.blur();
+      return;
+    }
 
     if (e.key === "j" || e.key === "ArrowDown") {
       e.preventDefault();
@@ -1616,9 +1636,8 @@
         if (card.options[optIdx]) {
           e.preventDefault();
           state.selectedOptionByKey[card.key] = card.options[optIdx].id;
-          renderDetail();
-          const errorEl = document.getElementById("note-error");
-          if (errorEl) errorEl.hidden = true;
+          syncSelectedOption(card);
+          document.getElementById("note-error").hidden = true;
         }
       }
     } else if (e.key === "Enter" && document.activeElement?.id !== "skip-btn") {
@@ -1680,7 +1699,6 @@
   const viewport = window.visualViewport;
   if (viewport) {
     const fitViewport = () => {
-      els.app.classList.toggle("is-short", viewport.scale === 1 && viewport.height < 560);
       const rootStyle = document.documentElement.style;
       if (viewport.scale === 1 && window.innerHeight - viewport.height > 100) {
         rootStyle.setProperty("--app-height", `${viewport.height}px`);
@@ -1690,7 +1708,6 @@
       }
     };
     viewport.addEventListener("resize", fitViewport);
-    fitViewport();
   }
 
   api("GET", "/api/health")
