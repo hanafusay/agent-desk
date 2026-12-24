@@ -486,6 +486,7 @@ textarea {
 .detail-pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -754,7 +755,9 @@ textarea {
 }
 
 .composer {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   width: 100%;
   max-width: calc(780px + 2 * 32px);
   margin: 0 auto;
