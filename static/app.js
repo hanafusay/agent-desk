@@ -17,7 +17,6 @@
     graceSeconds: 5,
     issueLabel: "Issue",
     renderedDetailSig: null,
-    composerSig: null,
     // 今のタブの一覧を一度でも読めたか。読めていないときは「空です」と表示しない
     loaded: false,
     loadFailed: false,
@@ -975,9 +974,10 @@
     bindDetailEvents(card);
   }
 
+  // 同じカードの間は textarea を作り直さない。作り直すとカーソルが外れ、スマホではキーボードも閉じる
   function renderComposer(card) {
     if (!card || card.state !== "open" || !isDecision(card)) {
-      state.composerSig = null;
+      delete els.composer.dataset.key;
       els.composer.hidden = true;
       els.composer.innerHTML = "";
       return;
@@ -986,26 +986,66 @@
       state.selectedOptionByKey[card.key] = card.options[0].id;
     }
     els.composer.hidden = false;
-    // 説明の更新では作り直さない。作り直すと入力中のカーソルが外れ、スマホではキーボードも閉じる
-    const sig = JSON.stringify([card.key, card.options, sendHint(card)]);
-    if (sig !== state.composerSig) {
-      const focused = document.activeElement;
-      const caret =
-        focused && focused.id === "decision-note" && els.composer.dataset.key === card.key
-          ? [focused.selectionStart, focused.selectionEnd]
-          : null;
-      buildComposer(card);
-      state.composerSig = sig;
-      if (caret) {
-        const noteEl = document.getElementById("decision-note");
-        noteEl.focus({ preventScroll: true });
-        noteEl.setSelectionRange(...caret);
-      }
-    }
-    syncSelectedOption(card);
+    if (els.composer.dataset.key !== card.key) buildComposer(card);
+    renderComposerOptions(card);
   }
 
   function buildComposer(card) {
+    els.composer.dataset.key = card.key;
+    els.composer.innerHTML = `
+      <section class="decision-panel" aria-label="判断入力">
+        <div class="composer-options"></div>
+        <div class="composer-note-head">
+          <label class="section-label" for="decision-note">補足<span id="note-requirement"></span></label>
+          <div id="attach-area" class="attach-area"></div>
+        </div>
+        <textarea id="decision-note" class="note-field" rows="2" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(state.noteByKey[card.key] || "")}</textarea>
+        <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
+        <div class="action-row decision-bar">
+          <button type="button" id="skip-btn" class="btn btn-secondary"></button>
+          <button type="button" id="decide-submit-btn" class="btn btn-primary">この判断で返す</button>
+        </div>
+      </section>
+    `;
+
+    const noteEl = document.getElementById("decision-note");
+    noteEl.addEventListener("input", () => {
+      state.noteByKey[card.key] = noteEl.value;
+      document.getElementById("note-error").hidden = true;
+    });
+
+    els.composer.querySelector(".composer-options").addEventListener("click", (e) => {
+      const btn = e.target.closest(".option-btn");
+      if (!btn) return;
+      state.selectedOptionByKey[card.key] = btn.dataset.optionId;
+      syncSelectedOption(card);
+      document.getElementById("note-error").hidden = true;
+      if (btn.dataset.optionId === OTHER_OPTION_ID) noteEl.focus();
+    });
+
+    attachments.bind(card, noteEl);
+
+    document
+      .getElementById("decide-submit-btn")
+      .addEventListener("click", () => handleDecideRequest(getSelectedCard()));
+
+    // detail が 0 はキーボード操作
+    document
+      .getElementById("skip-btn")
+      .addEventListener("click", (e) => skipToNextDecision({ keepFocus: e.detail === 0 }));
+    updateSkipButton();
+  }
+
+  const renderedHtml = new WeakMap();
+
+  function replaceHtmlIfChanged(element, html) {
+    if (renderedHtml.get(element) === html) return;
+    element.innerHTML = html;
+    renderedHtml.set(element, html);
+  }
+
+  function renderComposerOptions(card) {
+    const box = els.composer.querySelector(".composer-options");
     const optionsHtml = card.options
       .map(
         (opt, idx) => `
@@ -1022,53 +1062,9 @@
         `
       )
       .join("");
-
-    els.composer.dataset.key = card.key;
-    els.composer.innerHTML = `
-      <section class="decision-panel" aria-label="判断入力">
-        <div class="composer-options">
-          <div class="option-list">${optionsHtml}</div>
-          <p class="send-hint">${escapeHtml(sendHint(card))}</p>
-        </div>
-        <label class="section-label" for="decision-note">補足<span id="note-requirement"></span></label>
-        <textarea id="decision-note" class="note-field" rows="2" placeholder="条件や期限、「その他」の中身を書く">${escapeHtml(state.noteByKey[card.key] || "")}</textarea>
-        <p id="note-error" class="note-error" role="alert" hidden>「その他」を選んだときは補足を書いてください。</p>
-        <div class="action-row decision-bar">
-          <div id="attach-area" class="attach-area"></div>
-          <button type="button" id="skip-btn" class="btn btn-secondary"></button>
-          <button type="button" id="decide-submit-btn" class="btn btn-primary">この判断で返す</button>
-        </div>
-      </section>
-    `;
-
-    els.composer.querySelectorAll(".option-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.selectedOptionByKey[card.key] = btn.dataset.optionId;
-        syncSelectedOption(card);
-        document.getElementById("note-error").hidden = true;
-        if (btn.dataset.optionId === OTHER_OPTION_ID) {
-          document.getElementById("decision-note").focus();
-        }
-      });
-    });
-
-    const noteEl = document.getElementById("decision-note");
-    noteEl.addEventListener("input", () => {
-      state.noteByKey[card.key] = noteEl.value;
-      document.getElementById("note-error").hidden = true;
-    });
-
-    attachments.bind(card, noteEl);
-
-    document
-      .getElementById("decide-submit-btn")
-      .addEventListener("click", () => handleDecideRequest(getSelectedCard()));
-
-    // detail が 0 はキーボード操作
-    document
-      .getElementById("skip-btn")
-      .addEventListener("click", (e) => skipToNextDecision({ keepFocus: e.detail === 0 }));
-    updateSkipButton();
+    const html = `<div class="option-list">${optionsHtml}</div><p class="send-hint">${escapeHtml(sendHint(card))}</p>`;
+    replaceHtmlIfChanged(box, html);
+    syncSelectedOption(card);
   }
 
   function syncSelectedOption(card) {
@@ -1161,6 +1157,7 @@
       const updated = res.card;
       delete state.noteByKey[card.key];
       attachments.clear(card.key);
+      delete els.composer.dataset.key;
       startUndoBar(updated);
       await loadCards({ advanceAfterKey: card.key });
     } catch (err) {
@@ -1620,6 +1617,8 @@
           e.preventDefault();
           state.selectedOptionByKey[card.key] = card.options[optIdx].id;
           renderDetail();
+          const errorEl = document.getElementById("note-error");
+          if (errorEl) errorEl.hidden = true;
         }
       }
     } else if (e.key === "Enter" && document.activeElement?.id !== "skip-btn") {
@@ -1680,7 +1679,8 @@
   // キーボードを出しても 100dvh は縮まないブラウザがあるので、見えている高さに合わせる
   const viewport = window.visualViewport;
   if (viewport) {
-    viewport.addEventListener("resize", () => {
+    const fitViewport = () => {
+      els.app.classList.toggle("is-short", viewport.scale === 1 && viewport.height < 560);
       const rootStyle = document.documentElement.style;
       if (viewport.scale === 1 && window.innerHeight - viewport.height > 100) {
         rootStyle.setProperty("--app-height", `${viewport.height}px`);
@@ -1688,7 +1688,9 @@
       } else {
         rootStyle.removeProperty("--app-height");
       }
-    });
+    };
+    viewport.addEventListener("resize", fitViewport);
+    fitViewport();
   }
 
   api("GET", "/api/health")

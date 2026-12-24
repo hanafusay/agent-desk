@@ -738,8 +738,7 @@ textarea {
   gap: 14px;
 }
 
-.detail-content[hidden],
-.composer[hidden] {
+.detail-content[hidden] {
   display: none;
 }
 
@@ -747,7 +746,6 @@ textarea {
   padding-bottom: 0;
 }
 
-/* sticky なので、最後まで送ると説明の下に並び、何も隠れない */
 .composer {
   position: sticky;
   bottom: 0;
@@ -760,9 +758,10 @@ textarea {
   background-color: var(--canvas);
 }
 
-/* 高さの上限を超える分は、選択肢の一覧だけを送る */
 .composer .decision-panel {
-  max-height: max(300px, calc(var(--app-height, 100dvh) * 0.55));
+  --composer-min-height-cap: 300px;
+  --composer-screen-share: 0.55;
+  max-height: max(var(--composer-min-height-cap), calc(var(--app-height, 100dvh) * var(--composer-screen-share)));
   padding: 12px;
   gap: 8px;
   box-shadow: 0 -2px 16px rgba(0, 0, 0, 0.06);
@@ -780,15 +779,6 @@ textarea {
   overscroll-behavior: contain;
 }
 
-.composer .option-list {
-  gap: 6px;
-}
-
-.composer .option-btn {
-  min-height: 44px;
-  padding: 8px 12px;
-}
-
 .composer .send-hint {
   margin-top: 8px;
   font-size: 12px;
@@ -798,53 +788,39 @@ textarea {
   margin: 0;
 }
 
-.composer .note-field {
-  field-sizing: content;
-  min-height: 52px;
-  max-height: max(96px, calc(var(--app-height, 100dvh) * 0.2));
-  resize: none;
-}
-
-.composer .attach-item {
-  width: 56px;
-  height: 56px;
-}
-
-
-.composer .note-error {
-  margin: 0;
-}
-
-.decision-bar {
-  flex-wrap: wrap;
-  align-items: flex-end;
+.action-row.decision-bar {
   gap: 8px;
   padding-top: 0;
 }
 
-.decision-bar .attach-area {
-  flex: 1 1 auto;
+.app-shell.is-short .topbar {
+  height: 44px;
 }
 
-#skip-btn {
-  margin-left: auto;
+.app-shell.is-short .composer .decision-panel {
+  gap: 6px;
+}
+
+
+.app-shell.is-short .composer:has(.note-field:focus) :is(.option-btn:not(.is-selected), .option-effect, .send-hint) {
+  display: none;
 }
 
 .option-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
 }
 
 .option-btn {
   width: 100%;
-  min-height: 52px;
+  min-height: 44px;
   text-align: left;
   appearance: none;
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 12px 14px;
+  padding: 8px 12px;
   cursor: pointer;
   display: flex;
   align-items: flex-start;
@@ -929,14 +905,16 @@ textarea {
 
 .note-field {
   width: 100%;
-  min-height: 76px;
+  field-sizing: content;
+  min-height: 52px;
+  max-height: max(96px, calc(var(--app-height, 100dvh) * 0.2));
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background-color: var(--surface);
   font-size: 16px;
   line-height: 1.6;
-  resize: vertical;
+  resize: none;
 }
 
 .note-field:focus {
@@ -946,7 +924,7 @@ textarea {
 }
 
 .note-error {
-  margin: -6px 0 0;
+  margin: 0;
   font-size: 13px;
   color: var(--error-text);
 }
@@ -955,17 +933,28 @@ textarea {
   display: none;
 }
 
+.composer-note-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .attach-area {
   display: flex;
-  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
   gap: 8px;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .attach-strip {
   display: flex;
   overflow-x: auto;
   gap: 8px;
-  padding-top: 8px;
+  padding: 8px 8px 0 0;
 }
 
 .attach-strip:empty {
@@ -974,8 +963,9 @@ textarea {
 
 .attach-item {
   position: relative;
-  width: 72px;
-  height: 72px;
+  flex: none;
+  width: 48px;
+  height: 48px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background-color: var(--canvas);
@@ -1008,14 +998,15 @@ textarea {
 
 .attach-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   align-items: center;
   gap: 8px;
 }
 
-.btn-compact {
-  min-height: 40px;
-  padding: 6px 14px;
+.btn.btn-compact {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
 }
 
 .attach-status {
@@ -1305,6 +1296,10 @@ textarea {
   max-width: calc(100vw - 40px);
 }
 
+body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
+  top: 120px;
+}
+
 .toast[hidden] {
   display: none;
 }
@@ -1382,18 +1377,13 @@ textarea {
 
   .action-row.decision-bar {
     flex-direction: row;
-    align-items: flex-end;
+    align-items: center;
   }
 
   .action-row.decision-bar .btn {
     width: auto;
     min-height: 48px;
     padding: 8px 16px;
-  }
-
-  .action-row.decision-bar .btn-compact {
-    min-height: 40px;
-    padding: 6px 10px;
   }
 
   .modal-footer {
