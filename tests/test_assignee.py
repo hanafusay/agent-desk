@@ -27,7 +27,8 @@ class AssigneeTest(DeskCase):
     def test_orchestrator_report_links_the_named_workers(self):
         self.open_desk()
         self.spawn("エンジニア2", "帳票を作る")
-        self.run_cli("t-1", "report", "delivered", "両方できた", "--worker", "エンジニア1", "--worker", "エンジニア2")
+        self.run_cli("t-1", "report", "delivered", "両方できた", "--worker", "エンジニア1", "--worker", "エンジニア2",
+                     "--worker", "エンジニア1")
         self.run_cli("t-1", "report", "delivered", "名前を書かない報告")
         text = self.front_text()
         self.assertTrue(self.line_of(text, "両方できた").endswith(
@@ -44,6 +45,14 @@ class AssigneeTest(DeskCase):
         self.assertTrue(any("一覧を直した（担当 修正1） (event 3)" in s for s in self.sends_to("t-1")))
         self.assertIn(linked("修正1", "t-3"), self.run_cli("t-1", "show", "3").stdout)
         self.assertNotIn("proj)", self.run_cli("t-1", "show", "3").stdout)
+
+    def test_link_stays_on_the_thread_that_did_the_work(self):
+        app_a = self.git_repo("app-a")
+        self.open_desk()
+        self.run_cli("t-1", "project", "add", "app-a", "old", "--path", str(app_a))
+        self.run_cli("old", "report", "done", "点検した")
+        self.run_cli("t-1", "project", "add", "app-a", "new", "--path", str(app_a), "--force")
+        self.assertIn(linked("app-a", "old"), self.run_cli("t-1", "show", "2").stdout)
 
     def test_worker_name_must_be_one_the_reporter_manages(self):
         self.open_desk()

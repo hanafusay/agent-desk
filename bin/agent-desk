@@ -265,7 +265,7 @@ def add_event(conn, desk_id, actor, kind, summary, body=None, link=None, card_ke
         "INSERT INTO events(desk_id,actor,kind,summary,body,link,card_key,at,request_to,request_id,workers) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         (desk_id, actor, kind, summary, body, link, card_key, time.time(), request_to, request_id,
-         json.dumps(list(workers), ensure_ascii=False) if workers else None))
+         json.dumps([(w["name"], w["thread_id"]) for w in workers], ensure_ascii=False) if workers else None))
     return cur.lastrowid
 
 
@@ -320,26 +320,27 @@ def orchestrator_open_card_keys(conn, desk_id: str) -> list[str]:
 
 
 def thread_link(name: str, thread_id: str) -> str:
-    """T3 が会話の中でスレッドを開くリンクにする Markdown。環境の ID を読めなければ名前だけ。"""
+    """T3 が会話の中でスレッドを開くリンクにする Markdown。"""
     try:
         environment = T3_STATE_DB.with_name("environment-id").read_text(encoding="utf-8").strip()
     except OSError:
+        environment = ""
+    if not environment:
         return name
-    href = f"t3-thread://v2/{environment}/{thread_id}"
-    label = re.sub(r"[\[\]]", " ", name)
-    return f"[{label}](<{href}>)" if re.search(r"[()]", href) else f"[{label}]({href})"
+    label = re.sub(r"[\[\]\\]", " ", name)
+    return f"[{label}](t3-thread://v2/{environment}/{thread_id})"
 
 
 def assignee_links(conn, r) -> str:
-    """作業した worker のリンク。report に --worker が無ければ、書いた worker 本人。"""
-    own = [r["actor"].removeprefix("worker:")] if r["actor"].startswith("worker:") else []
-    links = []
-    for name in json.loads(r["workers"]) if r["workers"] else own:
-        w = conn.execute("SELECT thread_id FROM sessions WHERE desk_id=? AND role='worker' AND name=?",
-                         (r["desk_id"], name)).fetchone()
-        if w:
-            links.append(thread_link(name, w["thread_id"]))
-    return "、".join(links)
+    if r["workers"]:
+        pairs = json.loads(r["workers"])
+    else:
+        name = r["actor"].removeprefix("worker:")
+        w = name != r["actor"] and conn.execute(
+            "SELECT thread_id FROM sessions WHERE desk_id=? AND role='worker' AND name=?",
+            (r["desk_id"], name)).fetchone()
+        pairs = [(name, w["thread_id"])] if w else []
+    return "、".join(thread_link(name, thread_id) for name, thread_id in pairs)
 
 
 def fmt(conn, r) -> str:
@@ -1996,8 +1997,10 @@ def cmd_report(args) -> None:
             raise SystemExit("--answers は orchestrator とプロジェクト別オーケストレーターだけが使う。")
         if args.worker and sess["role"] != "orchestrator" and not own:
             raise SystemExit("--worker は orchestrator とプロジェクト別オーケストレーターだけが使う。")
-        for name in args.worker:
-            managed_worker(conn, sess, own, name)
+        names = list(dict.fromkeys(args.worker))
+        workers = [managed_worker(conn, sess, own, name) for name in names]
+        if not names and sess["role"] == "worker":
+            workers = [sess]
         if args.request_id:
             check_request_of(conn, own, args.request_id)
         elif own and args.request_id is None and args.kind in PROJECT_REPORTS and (waiting := open_requests(conn, own)):
@@ -2019,7 +2022,7 @@ def cmd_report(args) -> None:
                          "stale_asked_at=NULL WHERE thread_id=?", (sess["thread_id"],))
         eid = add_event(conn, desk["id"], actor, args.kind, args.summary,
                         body=args.body, link=args.link, card_key=args.card,
-                        request_id=args.request_id or None, workers=args.worker)
+                        request_id=args.request_id or None, workers=workers)
         if own:
             conn.execute("UPDATE projects SET resumed_at=NULL, alerted_at=NULL WHERE name=?", (own["name"],))
             if args.request_id and args.kind in ("done", "blocked", "failed"):
@@ -2029,7 +2032,7 @@ def cmd_report(args) -> None:
             save_snapshot(conn, desk["id"], args.card, eid, card)
         mark_answered(conn, desk["id"], args.answers or [], eid)
         after_event(conn, desk, eid, args.kind, actor, " ".join(args.summary.split())[:120], project=sess["project"],
-                    workers=args.worker)
+                    workers=names)
         print(f"event {eid} を記録した。")
 
 
