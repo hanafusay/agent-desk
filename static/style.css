@@ -499,7 +499,7 @@ textarea {
 }
 
 .detail-content {
-  flex: 1 0 auto;
+  flex: none;
   width: 100%;
   max-width: 780px;
   margin: 0 auto;
@@ -756,7 +756,7 @@ textarea {
 .composer {
   flex: none;
   width: 100%;
-  max-width: 844px;
+  max-width: calc(780px + 2 * 32px);
   margin: 0 auto;
   padding: 12px 32px;
 }
