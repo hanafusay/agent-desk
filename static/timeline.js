@@ -1,4 +1,3 @@
-// ゴールの「これから・これまで」を描く。判定は app/timeline.py が行い、ここでは受け取った値を並べるだけにする。
 (function (root) {
   "use strict";
 
@@ -12,7 +11,6 @@
     planned: "timeline-state-planned",
   };
 
-  // 値は Mac の時刻の文字列なので、見る端末の時差で動かさない
   function formatDay(at) {
     const [year, month, day] = at.slice(0, 10).split("-").map(Number);
     return `${month}/${day}（${WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()]}）`;

@@ -1,5 +1,3 @@
-"""T3 Code の1回だけの予約を読む。読み取り専用で開き、作成・変更・削除はしない。"""
-
 from __future__ import annotations
 
 import contextlib
@@ -9,18 +7,19 @@ import sqlite3
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Literal
 
 from app.store import ValidationError
 
 DEFAULT_T3_STATE_DB = "~/.t3/userdata/statev2.sqlite"
-# 全セッションの hook が、毎ターンこの読み取りを含む一覧を2秒の制限で読む
-READ_TIMEOUT_SECONDS = 0.3
+TIMEOUT_WITHIN_HOOK_LIMIT_SECONDS = 0.3
+
+ScheduleState = Literal["waiting", "running", "ran", "failed", "off", "missed", "missing", "unreadable"]
 
 
 @dataclass(frozen=True)
 class Schedule:
-    state: str  # timeline.py の SCHEDULE_VIEWS のどれか
+    state: ScheduleState
     run_at: str
     error: str | None = None
 
@@ -31,7 +30,6 @@ def _parse_time(iso: str) -> dt.datetime:
 
 
 def local_minute(iso: str) -> str:
-    """時差つきの時刻を、工程の日時と同じ「この Mac の時刻・分まで」の文字にする。"""
     return _parse_time(iso).astimezone().strftime("%Y-%m-%dT%H:%M")
 
 
@@ -54,17 +52,13 @@ def _parse(row: sqlite3.Row) -> Schedule | None:
 
 
 def read_schedules(state_db: Path, ids: Iterable[str]) -> dict[str, Schedule | None] | None:
-    """予約の ID ごとの状態。繰り返しの予約は None。
-
-    T3 は1回だけの予約を、無事に終わると消す。消えた予約は戻り値に入れない。
-    T3 の記録を読めないときは全体を None にし、「予約が消えた」と区別する。
-    """
+    """T3 は1回だけの予約を、無事に終わると消す。消えた予約は戻り値に入れない。"""
     ids = list(ids)
     if not ids:
         return {}
     try:
         uri = f"{state_db.absolute().as_uri()}?mode=ro"
-        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=READ_TIMEOUT_SECONDS)) as conn:
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=TIMEOUT_WITHIN_HOOK_LIMIT_SECONDS)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT task_id, enabled, schedule_json, next_run_at, last_run_at, last_run_status, last_run_error "
@@ -76,7 +70,6 @@ def read_schedules(state_db: Path, ids: Iterable[str]) -> dict[str, Schedule | N
 
 
 def require_schedule(state_db: Path, schedule_id: str) -> str:
-    """工程に付ける予約が実在することを確かめ、動く日時を返す。"""
     found = read_schedules(state_db, [schedule_id])
     if found is None:
         raise ValidationError(["T3 の予約を読めないため、予約を付けられません"])

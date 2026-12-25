@@ -1,8 +1,3 @@
-"""ゴールの工程: 期限に向けて進める作業の1つずつ。日時・予約・カード・結果を持つ。
-
-保存するのは担当が書いた内容だけで、「遅れている」「予約が動いた」などの見え方は timeline.py が毎回計算する。
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -96,7 +91,6 @@ def _links(value: Any, errors: list[str]) -> str:
 
 
 def parse_step(payload: Any) -> dict[str, Any]:
-    """渡された項目だけを、保存する列の値にする。"""
     if not isinstance(payload, dict):
         raise ValidationError(["リクエスト本文は JSON オブジェクトで指定してください"])
     errors = [f"{name} は工程の項目ではありません" for name in payload if name not in STEP_FIELDS]
@@ -116,8 +110,7 @@ def parse_step(payload: Any) -> dict[str, Any]:
     return fields
 
 
-def _is_check_after_deadline(step: dict[str, Any]) -> bool:
-    """これから来る期限より後に確かめる日を置くと、期限を過ぎた知らせが確かめる日まで止まる。"""
+def _would_silence_overdue_reminder(step: dict[str, Any]) -> bool:
     due, check = step.get("at") or step.get("schedule_at"), step.get("next_check")
     return bool(due and check) and due >= now_iso()[:len(due)] and check > due[:10]
 
@@ -135,7 +128,7 @@ def _check(step: dict[str, Any]) -> None:
         errors.append("外の人の作業を待つ工程には next_check（次に確かめる日）が必要です")
     if not is_done and step.get("at") and step.get("schedule_id"):
         errors.append("予約の付いた工程の日時は、予約の時刻です。at を外すか、schedule_id を外してください")
-    if not is_done and _is_check_after_deadline(step):
+    if not is_done and _would_silence_overdue_reminder(step):
         errors.append("next_check（次に確かめる日）は、工程の日時と同じ日か、それより前にしてください")
     if step["status"] == "stopped" and not step.get("note"):
         errors.append("止まっている工程には note（理由）が必要です")
@@ -154,11 +147,9 @@ def insert_step(conn: sqlite3.Connection, goal_key: str, fields: dict[str, Any])
     ts = now_iso()
     step = {"status": "planned", **fields, "goal_key": goal_key, "created_at": ts, "updated_at": ts}
     if step["status"] == "done":
-        # 終わった工程を後から足すときは、指定した日時を終わった日時にする
         now, at = ts[:16], step.get("at")
         step["done_at"] = at if at and at <= now else now
     _check(step)
-    # 応答を受け取れずに同じ登録をやり直しても、工程を2つにしない
     same = conn.execute("SELECT id FROM goal_steps WHERE goal_key = ? AND title = ? AND at IS ? AND schedule_id IS ?",
                         (goal_key, step["title"], step.get("at"), step.get("schedule_id"))).fetchone()
     if same:
@@ -174,7 +165,6 @@ def change_step(conn: sqlite3.Connection, goal_key: str, step_id: int, fields: d
         changed.setdefault("at", None)
     added = json.loads(fields.get("links_json", "[]"))
     if added:
-        # 結果のリンクを足しても、前からあるリンクを残す。空の配列を渡したときだけ全部消す
         changed["links_json"] = json.dumps(list(dict.fromkeys([*json.loads(before["links_json"]), *added])))
     if fields.get("status", before["status"]) != "done":
         changed |= {"done_at": None, "result": fields.get("result")}

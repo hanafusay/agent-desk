@@ -1,4 +1,3 @@
-"""ゴールの工程のテスト。架空のゴール・予約・カードだけを使う。"""
 from __future__ import annotations
 
 import json

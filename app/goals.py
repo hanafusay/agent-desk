@@ -309,8 +309,6 @@ class GoalStore:
             conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
                          (json.dumps(card_keys, ensure_ascii=False), ts, key))
 
-    # ---------- 工程 ----------
-
     def add_step(self, key: str, payload: Any, schedule_at: str | None = None) -> dict[str, Any]:
         return self._write_step(key, parse_step(payload), schedule_at,
                                 lambda conn, fields: insert_step(conn, key, fields))
@@ -340,7 +338,7 @@ class GoalStore:
             return steps_by_goal(conn, list(keys))
 
     def remember_schedule_times(self, times: dict[str, str]) -> None:
-        """T3 は動き終えた予約を消すので、最後に見た日時を工程に残す。"""
+        """T3 は無事に終わった1回だけの予約を消すので、最後に見た日時を工程に残す。"""
         with self._lock, self._connect() as conn:
             conn.executemany("UPDATE goal_steps SET schedule_at = ? WHERE schedule_id = ? AND status != 'done'",
                              [(at, schedule_id) for schedule_id, at in times.items()])

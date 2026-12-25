@@ -1,8 +1,3 @@
-"""ゴールの工程・カード・予約から、「これから」と「これまで」の一覧と、担当に知らせることを計算する。
-
-画面の表示と担当への知らせが食い違わないよう、判定はここだけに置く。日時はこの Mac の時刻で比べる。
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -13,10 +8,9 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from app.goals import GoalStore
-from app.schedules import Schedule, local_minute, read_schedules
+from app.schedules import Schedule, ScheduleState, local_minute, read_schedules
 from app.store import CardStore
 
-# 予約の時刻に動き出した作業が終わるまでの間は、遅れとして扱わない
 OVERDUE_GRACE = dt.timedelta(hours=1)
 STATE_LABELS = {"done": "完了", "doing": "進行中", "scheduled": "予約済み", "stopped": "止まり", "planned": "予定"}
 CARD_NOTES = {"open": "判断待ち", "decided": "判断済み。結果の報告待ち", "delivered": "判断済み。結果の報告待ち",
@@ -29,7 +23,7 @@ class ScheduleView(NamedTuple):
     problem: str | None = None
 
 
-SCHEDULE_VIEWS = {
+SCHEDULE_VIEWS: dict[ScheduleState, ScheduleView] = {
     "waiting": ScheduleView("scheduled"),
     "unreadable": ScheduleView("scheduled", note="予約の今の状態を読めない"),
     "running": ScheduleView("doing", note="予約した作業が動いている"),
@@ -58,7 +52,6 @@ def _link(url: str) -> dict[str, str]:
 
 
 def _schedule_of(step: dict[str, Any], schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> Schedule | None:
-    """工程に付いた予約。消えた予約は、動くはずだった日時の前か後かで、異常か実行済みかを分ける。"""
     if not step["schedule_id"]:
         return None
     if schedules is None:
@@ -74,7 +67,6 @@ def _problem(step: dict[str, Any], at: str | None, schedule: Schedule | None, ha
              now: dt.datetime) -> dict[str, Any] | None:
     today = now.date().isoformat()
     is_check_set = step["next_check"] is not None
-    # 担当が先の日を「次に確かめる日」にした工程は、その日まで遅れを知らせ直さない
     waits_for_check = is_check_set and step["next_check"] > today
     if schedule and (text := SCHEDULE_VIEWS[schedule.state].problem):
         text += f"（{schedule.error}）" if schedule.error else ""
@@ -133,7 +125,6 @@ def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict
 
 
 def _card_row(card: dict[str, Any]) -> dict[str, Any] | None:
-    """工程に付いていないカードの行。取り下げた判断カードは、決めたことが残らないので出さない。"""
     common = {"title": card["title"], "card": _card_ref(card)}
     is_decision = card["owner"] == "human"
     if card["state"] == "open":
@@ -163,7 +154,6 @@ def _next_step(upcoming: list[dict[str, Any]], today: dt.date) -> dict[str, Any]
 def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
                    schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> dict[str, Any]:
     by_key = {card["key"]: card for card in cards}
-    # 工程を完了にしても、まだ動いているカードは「これから」に残す
     in_steps = {step["card_key"] for step in steps
                 if step["status"] != "done" or by_key.get(step["card_key"], {}).get("state") not in ("open", "failed")}
     rows = [_step_row(step, by_key.get(step["card_key"]), schedules, now) for step in steps]
@@ -172,17 +162,15 @@ def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
     past = sorted((row for row in rows if row["state"] == "done"), key=lambda row: row["at"], reverse=True)
     pending = [row for row in upcoming if row["step_id"]]
     return {"upcoming": upcoming, "past": past, "next": _next_step(upcoming, now.date()),
-            "is_watched": bool(pending) and all(_due(row) for row in pending)}
+            "is_every_step_dated": bool(pending) and all(_due(row) for row in pending)}
 
 
 def _without_alerts(timeline: dict[str, Any]) -> dict[str, Any]:
-    """閉じたゴールは、残った工程を見せるだけにする。"""
     return {**timeline, "upcoming": [{**row, "problem": None} for row in timeline["upcoming"]], "next": None}
 
 
 def attach_timelines(goals: list[dict[str, Any]], goal_store: GoalStore, cards: CardStore,
                      t3_state_db: Path) -> list[dict[str, Any]]:
-    """工程のあるゴールに timeline を添える。一覧用（partial）のゴールには、次の節目と変化の検知に要る分だけを添える。"""
     steps = goal_store.steps_of([goal["key"] for goal in goals])
     if not steps:
         return goals

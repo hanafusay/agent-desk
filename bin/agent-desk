@@ -1116,10 +1116,6 @@ def cleanup_if_due(conn, desk_id: str, now: float) -> None:
 
 
 def remind_steps(conn, desk, now: float) -> None:
-    """日時を過ぎた工程、予約もカードも無い工程、予約が動かなかった工程を、ゴールの担当に知らせる。
-
-    何を知らせるかは判断ボードが決める。同じ工程の同じ理由は、再送間隔ごとに知らせ直す。
-    """
     found = [(g, row) for g in board_goals() for row in pending_step_rows(g) if row["problem"] and row["problem"]["notify"]]
     told = {r["step_id"]: r for r in conn.execute("SELECT * FROM step_reminders")}
     solved = told.keys() - {row["step_id"] for _, row in found}
@@ -1842,7 +1838,7 @@ def goal_review_reasons(g: dict, today: date) -> list[str]:
     reasons = []
     if g.get("deadline") and g["deadline"] < today.isoformat():
         reasons.append("期限切れ")
-    if (g.get("timeline") or {}).get("is_watched"):  # 残りの工程すべてに日付があり、remind_steps がその日に知らせる
+    if (g.get("timeline") or {}).get("is_every_step_dated"):
         return reasons
     moved = last_progress_or_created_day(g)
     if (today - moved).days >= GOAL_STALE_DAYS:
