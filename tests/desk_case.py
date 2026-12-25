@@ -48,7 +48,7 @@ if [ "$2" = "start" ]; then
   if [ -e "$log.running" ]; then echo "t-$((n+1))" >> "$log.running"; fi
   echo "{\\"threadId\\": \\"t-$((n+1))\\"}"
 else
-  if [ -e "$log.nosend" ]; then echo "送れない" >&2; exit 1; fi
+  if [ -e "$log.nosend" ] || grep -qsx "$3" "$log.nosend-to"; then echo "送れない" >&2; exit 1; fi
   if [ -e "$log.slowsend" ]; then sleep 2; fi
   printf 'send %s %s\\n' "$3" "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
 fi

@@ -362,7 +362,7 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 外部送信案の本文の編集（`{"index", "expected", "body"}`。`expected` は、編集を始めたときの `outbound[index]`。同じ送信案が今の `outbound` に無ければ 409）。担当が外した送信案の編集の破棄（`{"discard": <outbound_edits の1件>}`） | `POST /api/cards/{key}/outbound` | （UI から行う） |
 | 取り消し（取り消しできる時間内） | `POST /api/cards/{key}/undo` | |
 | 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
-| 取り下げ（`{"reason": "…"}` を付けると、理由を `withdraw_reason` に残し、画面に出す） | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
+| 取り下げ（任意の `reason` は、`withdraw_reason` に残して画面に出す。任意の `expected_updated_at` が今の `updated_at` と違えば 409） | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
 | 削除 | `DELETE /api/cards/{key}` | |
 | 判断ボードの一覧（`tab` は `active` か `history`。`partial` が `true` の項目は一覧に出す分だけで、全文は詳細の API で読む） | `GET /api/board?tab=active` | 判断ボード・`agent-desk` の hook |
 | 検索（`q` の語をすべて含み、`project` に属するカードとゴール。どちらかは省略できる。`project` に指定できる名前は、応答と `/api/board` の `projects`。当たったゴールの key は `matched_goal_keys`。`goals` には当たったカードが属するゴールも入る） | `GET /api/search?q=&project=` | 判断ボード |
@@ -637,8 +637,8 @@ open の desk が無いあいだは何もしない。
 `sweep close` は、次のどれかに当たるカードを閉じない。返信を書いた人と、問いが済んだかは、担当が Slack を読んで確かめる。
 
 - 答え待ちではない。
-- 返信が、カードの指すスレッドの中に無い。スレッドは、`outbound` の本文を除くカードの中の Slack のリンクと、`outbound` の宛先に書いたチャンネル ID と ts で見分ける。
-- 返信が、カードの最後の登録より前にある。
+- 返信が、カードの指すスレッドの中に無い。スレッドは、`sources`・`issue_url`・`outbound` の宛先にある Slack のリンクと、`outbound` の宛先に書いたチャンネル ID と ts で見分ける。
+- 返信が、カードの最後の更新より前にある。または、確かめてから閉じるまでの間にカードが更新された。
 
 閉じたカードは「取り下げ」になり、理由と返信のリンクが判断ボードに残る。選択肢や送信文を承認した扱いにはならない。
 カードの返送先のスレッドにも、同じ理由とリンクを送る。閉じ間違えたら、同じキーで登録し直すと判断待ちに戻る。

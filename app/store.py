@@ -1069,13 +1069,16 @@ class CardStore:
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
 
-    def withdraw_card(self, key: str, reason: str | None = None) -> dict[str, Any]:
+    def withdraw_card(self, key: str, reason: str | None = None,
+                      expected_updated_at: str | None = None) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             if row is None:
                 raise NotFoundError(f"card not found: {key}")
             if row["state"] not in ("open", "failed", "snoozed"):
                 raise ConflictError(f"状態が '{row['state']}' のカードは取り下げできません")
+            if expected_updated_at is not None and row["updated_at"] != expected_updated_at:
+                raise ConflictError("カードが更新されています。読み直してください")
             ts = now_iso()
             conn.execute(
                 "UPDATE cards SET state = 'withdrawn', withdraw_reason = ?, updated_at = ?, last_activity_at = ? WHERE key = ?",

@@ -560,9 +560,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "withdraw":
-                self.server.delivery.cancel_scheduled(key)
                 reason = body.get("reason")
-                card = self.server.store.withdraw_card(key, reason if isinstance(reason, str) and reason.strip() else None)
+                card = self.server.store.withdraw_card(key, reason if isinstance(reason, str) and reason.strip() else None,
+                                                       body.get("expected_updated_at"))
+                self.server.delivery.cancel_scheduled(key)
                 self._send_json(200, {"card": card})
                 return
 

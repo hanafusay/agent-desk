@@ -91,16 +91,22 @@ class SweepRequestTest(SweepCase):
         self.intake()
         self.assertIn("読めない", self.warnings("proj")[0])
         self.unmark("unreadable")
-        fake = self.tmp / "t3"
-        fake.write_text(fake.read_text().replace("body=$(cat)", 'body=$(cat)\n[ "$2 $3" = "send t-3" ] && exit 1', 1))
+        self.mark("nosend-to", "t-3")
         self.intake()
         self.assertIn("始められなかった", self.warnings("proj")[1])
 
     def test_orchestrator_is_told_when_the_receiver_cannot_be_reached_either(self) -> None:
-        fake = self.tmp / "t3"
-        fake.write_text(fake.read_text().replace("body=$(cat)", 'body=$(cat)\n[ "$2 $3" = "send proj" ] && exit 1', 1))
+        self.mark("nosend-to", "proj")
         self.intake()
         self.assertEqual(len(self.warnings("t-1")), 1)
+
+    def test_range_before_the_first_assignment_is_not_lost(self) -> None:
+        self.db("UPDATE desks SET sweep_at=?", datetime(2026, 1, 5, 9, 0).timestamp())
+        self.intake()
+        self.intake()
+        self.assign()
+        self.intake()
+        self.assertIn("2026-01-05 09:00 から今まで", self.asked()[0])
 
     def test_failed_warning_is_sent_again_on_the_next_run(self) -> None:
         self.env["AGENT_DESK_INTAKE_SWEEP_SECONDS"] = "3600"
@@ -228,6 +234,21 @@ class SweepCardTest(SweepCase):
             self.assertIn(text, told)
         self.assertNotIn("c1", self.run_cli("t-1", "status").stdout.split("最近の events")[0].split("未解決:")[1])
 
+    def test_close_can_be_repeated_until_the_owner_is_told(self) -> None:
+        self.mark("nosend")
+        self.assertIn("もう一度実行する", self.close(check=False).stderr)
+        self.assertEqual(self.card()["state"], "withdrawn")
+        self.unmark("nosend")
+        self.close()
+        self.assertEqual(len([s for s in self.sends_to("proj") if "見回りがカードを閉じた" in s]), 1)
+        self.assertIn("答え待ちではない", self.close(check=False).stderr)
+
+    def test_board_refuses_to_withdraw_a_card_updated_since_it_was_read(self) -> None:
+        before = self.card()["updated_at"]
+        self.put("c1", title="問いを直した件")
+        status, _ = self.board_call("POST", "c1", "withdraw", {"expected_updated_at": before})
+        self.assertEqual((status, self.card()["state"]), (409, "open"))
+
     def test_registering_again_reopens_a_closed_card(self) -> None:
         self.close()
         self.put("c1")
@@ -248,8 +269,13 @@ class SweepCardTest(SweepCase):
         self.close("c2")
         self.assertEqual(self.card("c2")["state"], "withdrawn")
 
-    def test_reply_before_the_last_registration_does_not_close(self) -> None:
+    def test_thread_linked_only_from_the_background_does_not_count(self) -> None:
+        self.put("c2", sources=[], context=f"参考の別件: {THREAD}")
+        self.assert_refused("指すスレッドへの返信ではない", key="c2")
+
+    def test_reply_before_the_last_update_or_in_the_future_does_not_close(self) -> None:
         self.assert_refused("より前にある", url=reply_url(time.time() - 60))
+        self.assert_refused("先の日時", url=reply_url(time.time() + 3600))
         self.assertEqual(self.card()["state"], "open")
 
     def test_cards_that_are_not_waiting_for_an_answer_are_left_alone(self) -> None:
@@ -264,15 +290,14 @@ class SweepCardTest(SweepCase):
 
     def test_tell_keeps_the_card_open_and_tells_once_per_post(self) -> None:
         self.tell(self.reply)
-        self.tell(self.reply)
+        self.tell(self.reply.split("&")[0])
         self.assertEqual(len([s for s in self.sends_to("proj") if "期限だけに答えている" in s]), 1)
         self.assertEqual(self.card()["state"], "open")
         self.tell(reply_url(time.time() + 120))
         self.assertEqual(len([s for s in self.sends_to("proj") if "期限だけに答えている" in s]), 2)
 
     def test_orchestrator_is_told_when_the_owner_cannot_be_reached(self) -> None:
-        fake = self.tmp / "t3"
-        fake.write_text(fake.read_text().replace("body=$(cat)", 'body=$(cat)\n[ "$2 $3" = "send proj" ] && exit 1', 1))
+        self.mark("nosend-to", "proj")
         self.close()
         self.assertTrue([s for s in self.sends_to("t-1") if "見回りがカードを閉じた" in s and "送れなかった" in s])
 
@@ -281,17 +306,19 @@ class SweepCardTest(SweepCase):
         self.put("work", title="作業の記録", owner="external", waiting_on="架空商事", next_action="返事を待つ")
         self.tell(self.reply)
         listed = self.run_cli("t-3", "sweep", "cards").stdout
-        for text in ("[card c1]", THREAD, "誰に見せるか", self.reply):
+        for text in ("[card c1]", THREAD, "誰に見せるか", self.reply.split("?")[0]):
             self.assertIn(text, listed)
         for text in ("no-link", "[card work]"):
             self.assertNotIn(text, listed)
 
     def test_workers_cannot_run_the_card_commands_directly(self) -> None:
         for thread in ("t-2", "t-3"):
-            for action in ("put c.json", "withdraw c1", "retry c1"):
-                out = self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {
-                    "command": f"bin/decision-inbox {action}"}})
-                self.assertEqual(out["permissionDecision"], "deny", (thread, action))
+            for command in ("bin/decision-inbox put c.json", "bin/decision-inbox withdraw c1", "bin/decision-inbox retry c1",
+                            "bin/decision-inbox --url http://127.0.0.1:1 withdraw c1", '"bin/decision-inbox" "withdraw" c1'):
+                out = self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {"command": command}})
+                self.assertEqual(out["permissionDecision"], "deny", (thread, command))
+            self.assertIsNone(self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {
+                "command": "bin/decision-inbox show c1"}}))
         self.assertIsNone(self.hook("proj", "pre-tool", {"tool_name": "Bash", "tool_input": {
             "command": "bin/decision-inbox withdraw c1"}}))
 
