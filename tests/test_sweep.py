@@ -27,7 +27,7 @@ class SweepCase(DeskCase):
         self.path = str(self.git_repo("app-a"))
         self.open_desk()
         self.run_cli("t-1", "project", "add", "受付係", "proj", "--path", self.path, "--intake")
-        self.run_cli("proj", "spawn", "見回り1", "見回りの担当", "--project", self.path)  # t-3
+        self.run_cli("proj", "spawn", "見回り1", "見回りの担当", "--project", self.path)
 
     def assign(self) -> None:
         self.run_cli("proj", "sweep", "assign", "見回り1")
@@ -162,7 +162,7 @@ class SweepRequestTest(SweepCase):
         self.db("UPDATE desks SET sweep_since=?", datetime(2026, 1, 5, 9, 0).timestamp())
         self.intake()
         self.run_cli("proj", "settled", "見回り1")
-        self.run_cli("proj", "spawn", "見回り2", "見回りの担当", "--project", self.path)  # t-4
+        self.run_cli("proj", "spawn", "見回り2", "見回りの担当", "--project", self.path)
         self.run_cli("proj", "sweep", "assign", "見回り2")
         self.intake()
         self.assertIn("2026-01-05 09:00 から今まで", self.sends_to("t-4")[-1])
@@ -314,11 +314,12 @@ class SweepCardTest(SweepCase):
     def test_workers_cannot_run_the_card_commands_directly(self) -> None:
         for thread in ("t-2", "t-3"):
             for command in ("bin/decision-inbox put c.json", "bin/decision-inbox withdraw c1", "bin/decision-inbox retry c1",
-                            "bin/decision-inbox --url http://127.0.0.1:1 withdraw c1", '"bin/decision-inbox" "withdraw" c1'):
+                            "bin/decision-inbox --url http://127.0.0.1:1 withdraw c1", '"bin/decision-inbox" "withdraw" c1',
+                            "bin/decision-inbox \\\n  --ur 'http://127.0.0.1:1' withdraw c1"):
                 out = self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {"command": command}})
                 self.assertEqual(out["permissionDecision"], "deny", (thread, command))
-            self.assertIsNone(self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {
-                "command": "bin/decision-inbox show c1"}}))
+            for command in ("bin/decision-inbox show c1", "cat bin/decision-inbox\ngrep -n retry README.md"):
+                self.assertIsNone(self.hook(thread, "pre-tool", {"tool_name": "Bash", "tool_input": {"command": command}}))
         self.assertIsNone(self.hook("proj", "pre-tool", {"tool_name": "Bash", "tool_input": {
             "command": "bin/decision-inbox withdraw c1"}}))
 
