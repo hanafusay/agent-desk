@@ -420,7 +420,7 @@ agent-desk cycle <worker の名前> - < prompt.md
 
 - orchestrator が `report needs_decision --card <key>` を書くと、agent-desk は判断ボードからカードを読み、写しを desk の DB（`decision_cards`）に残す。カードが無い、または判断待ち（owner が human で state が open）でなければ report を断る。
 - front を起こし、次の hook でカードの題と判断ボードのリンクを渡す。送信を伴うカードは、送り先も1行ずつ渡す。背景・論点・選択肢・画像と動画・送る本文は渡さない。渡した時刻も残す。
-- 会話に出すリンクは、そのカードが直接開く `<アドレス>/items/<number>` で、カードごとにカードの行の下へ出す。front に渡す events と未解決の行にも、`[card <key>]` の後ろに同じ URL を空白で区切って添える。番号を判断ボードから読めないときは、ボードのトップの URL を出す。
+- 会話に出すリンクは、そのカードが直接開く `<アドレス>/items/<number>` で、カードごとにカードの行の下へ出す。events と未解決の行（front への受け渡し、`status`、`show` など）にも、`[card <key>]` の後ろに同じ URL を空白で区切って添える。番号は report のときに `decision_cards` へ残す。番号が分からないときは、ボードのトップの URL を出す。
 - 出すのは `DECISION_INBOX_URL`（Mac 用）の1行。iPad・スマホから開けるアドレスを設定すると、その1行も並べて出す。Mac が Tailscale の DNS を使わない設定だと、`tailscale serve` の名前を Mac では開けないため、置き換えずに両方を出す。
 - 利用者が会話で答えたら、front が `agent-desk decide <key> <option> [--note]` を呼ぶ。agent-desk は判断ボードの `POST /api/cards/{key}/decide` を呼び、猶予・返送・`outbound_hash` の照合はボードが今までどおり行う。
 - decide は次のときに断る。

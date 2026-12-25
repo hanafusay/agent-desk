@@ -132,6 +132,7 @@ CREATE TABLE IF NOT EXISTS decision_cards (
   fingerprint TEXT NOT NULL,
   outbound_hash TEXT,
   presented_at REAL,
+  number INTEGER,
   PRIMARY KEY (desk_id, card_key)
 );
 CREATE TABLE IF NOT EXISTS projects (
@@ -205,6 +206,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
                                    "stale_asked_at": "REAL", "created_at": "REAL", "project": "TEXT",
                                    "cycle_at": "REAL", "cycle_failures": "INTEGER NOT NULL DEFAULT 0",
                                    "cycle_alert_event": "INTEGER"})
+    add_columns(conn, "decision_cards", {"number": "INTEGER"})
     add_columns(conn, "projects", {"guide": "TEXT", "intake": "INTEGER NOT NULL DEFAULT 0",
                                    "more_paths": "TEXT NOT NULL DEFAULT '[]'"})
     return conn
@@ -366,9 +368,14 @@ def assignee_links(conn, r) -> str:
     return "、".join(thread_link(name, thread_id) for name, thread_id in pairs)
 
 
+def card_number(conn, key: str) -> int | None:
+    row = conn.execute("SELECT number FROM decision_cards WHERE card_key=? AND number IS NOT NULL", (key,)).fetchone()
+    return row["number"] if row else None
+
+
 def fmt(conn, r) -> str:
     extra = f" {r['link']}" if r["link"] else ""
-    card = " ".join([f" [card {r['card_key']}]", *board_urls(r["card_key"])]) if r["card_key"] else ""
+    card = " ".join([f" [card {r['card_key']}]", *board_urls(card_number(conn, r["card_key"]))]) if r["card_key"] else ""
     assignees = assignee_links(conn, r)
     assigned = f" 担当: {assignees}" if assignees else ""
     return f"#{r['id']} {r['actor']} {r['kind']}: {r['summary']}{card}{extra}{assigned}"
@@ -697,7 +704,7 @@ CARD_JUDGED_STATES = {"delivered", "withdrawn"}
 BOARD_CHECK_BUDGET_SECONDS = 2
 
 
-def without_judged_cards(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+def refresh_open_cards(conn, rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
     deadline = time.monotonic() + BOARD_CHECK_BUDGET_SECONDS
     kept = []
     for r in rows:
@@ -707,6 +714,9 @@ def without_judged_cards(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
                 card = board_card(r["card_key"], timeout=left)
             except (SystemExit, Exception):
                 card = None
+            if card:
+                conn.execute("UPDATE decision_cards SET number=? WHERE card_key=? AND number IS NULL",
+                             (card.get("number"), r["card_key"]))
             if card and card["state"] in CARD_JUDGED_STATES:
                 continue
         kept.append(r)
@@ -725,7 +735,8 @@ def card_snapshot(card: dict) -> tuple[str, str]:
 def save_snapshot(conn, desk_id: str, key: str, event_id: int, card: dict) -> None:
     snap, fp = card_snapshot(card)
     conn.execute("INSERT OR REPLACE INTO decision_cards(desk_id,card_key,event_id,snapshot,fingerprint,outbound_hash,"
-                 "presented_at) VALUES(?,?,?,?,?,?,NULL)", (desk_id, key, event_id, snap, fp, card.get("outbound_hash")))
+                 "presented_at,number) VALUES(?,?,?,?,?,?,NULL,?)",
+                 (desk_id, key, event_id, snap, fp, card.get("outbound_hash"), card.get("number")))
 
 
 def board_public_url() -> str:
@@ -738,44 +749,26 @@ def board_public_url() -> str:
     return url.strip().rstrip("/")
 
 
-CARD_NUMBER_TIMEOUT_SECONDS = 1
-card_numbers: dict[str, int | None] = {}
-card_number_lookup_failed = False
-
-
-def card_number(key: str) -> int | None:
-    """カードの通し番号。一度読めなかったプロセスでは聞き直さない。止まったボードで hook を待たせないため。"""
-    global card_number_lookup_failed
-    if key not in card_numbers and not card_number_lookup_failed:
-        try:
-            card_numbers[key] = (board_card(key, timeout=CARD_NUMBER_TIMEOUT_SECONDS) or {}).get("number")
-        except (SystemExit, Exception):
-            card_number_lookup_failed = True
-    return card_numbers.get(key)
-
-
-def board_urls(key: str | None = None) -> list[str]:
-    """Mac 用と、設定があれば iPad・スマホ用の URL。key の番号が読めなければトップを返す。"""
-    number = card_number(key) if key else None
+def board_urls(number: int | None = None) -> list[str]:
     path = f"/items/{number}" if number else "/"
-    return [base + path for base in (BOARD_URL, board_public_url()) if base]
+    public_url = board_public_url()
+    return [base + path for base in (BOARD_URL, *([public_url] if public_url else []))]
 
 
-def board_links(key: str | None = None) -> list[str]:
+def board_links(number: int | None = None) -> list[str]:
     """会話に出すボードのリンク。Mac では tailnet の名前を引けないことがあるため、片方に寄せず両方を出す。"""
-    urls = board_urls(key)
+    urls = board_urls(number)
     if len(urls) == 1:
         return [f"- 判断ボード: {urls[0]}"]
     return [f"- 判断ボード（Mac）: {urls[0]}", f"- 判断ボード（iPad・スマホ）: {urls[1]}"]
 
 
-def render_card(key: str, snapshot: str) -> str:
-    """会話に出すのは題と送り先だけ。背景・論点・選択肢・送る本文は判断ボードで読む。"""
+def render_card(key: str, snapshot: str, number: int | None) -> str:
     c = json.loads(snapshot)
     lines = [f"- 判断待ち: {c.get('title') or ''}（card {key}）"]
     lines += [f"  - 送信: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}（本文は判断ボードで読む）"
               for ob in c.get("outbound") or []]
-    lines += ["  " + link for link in board_links(key)]
+    lines += ["  " + link for link in board_links(number)]
     return "\n".join(lines)
 
 
@@ -784,14 +777,13 @@ def open_card_keys(conn, desk_id: str) -> set[str]:
 
 
 def present_cards(conn, desk_id: str, open_items: list[sqlite3.Row], only_new: bool) -> list[str]:
-    """判断待ちのカードの題とそのカードのリンクを front に渡し、渡した時刻を残す。only_new なら、まだ渡していないカードだけ。"""
     keys = {r["card_key"] for r in open_items if r["kind"] == "needs_decision"}
     rows = conn.execute("SELECT * FROM decision_cards WHERE desk_id=? ORDER BY event_id", (desk_id,)).fetchall()
     out = []
     for r in rows:
         if r["card_key"] not in keys or (only_new and r["presented_at"] is not None):
             continue
-        out.append(render_card(r["card_key"], r["snapshot"]))
+        out.append(render_card(r["card_key"], r["snapshot"], r["number"]))
         conn.execute("UPDATE decision_cards SET presented_at=? WHERE desk_id=? AND card_key=?",
                      (time.time(), desk_id, r["card_key"]))
     return out
@@ -1265,7 +1257,7 @@ def tell_new_questions(conn, desk, p) -> None:
 
 def answered_cards_without_decided(conn, project) -> list[sqlite3.Row]:
     cards = waiting_cards(conn, project)
-    waiting = {r["id"] for r in without_judged_cards(cards)}
+    waiting = {r["id"] for r in refresh_open_cards(conn, cards)}
     return [r for r in cards if r["id"] not in waiting]
 
 
@@ -1279,7 +1271,7 @@ def remind_requests(conn, desk, p, now: float) -> None:
     for r in open_requests(conn, p):
         last = conn.execute("SELECT * FROM events WHERE request_id=? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
         if last and (last["kind"] in ("blocked", "failed")
-                     or last["kind"] == "needs_decision" and without_judged_cards([last])):
+                     or last["kind"] == "needs_decision" and refresh_open_cards(conn, [last])):
             continue
         if remind_due(r, (last or r)["at"], now):
             silent.append(r)
@@ -1305,7 +1297,7 @@ def project_context(conn, project) -> str:
                           "ORDER BY id DESC LIMIT 10",
                           (project["desk_id"], name, f"worker:{name}", name)).fetchall()[::-1]
     cards = waiting_cards(conn, project)
-    waiting = without_judged_cards(cards)
+    waiting = refresh_open_cards(conn, cards)
     lines = [f"プロジェクト: {name}（{'、'.join(project_paths(project))}）"]
     for title, items in (("進行中の依頼", (fmt(conn, r) for r in open_requests(conn, project))),
                          ("配下の worker", (f"{w['name']}: {w['thread_id']}" for w in children)),
@@ -2369,12 +2361,12 @@ def cmd_decide(args) -> None:
         check_reply_to(args.key, card, {reply_thread}, replier)  # 渡した後に返送先を差し替えたカードを決定させない
         snap, fp = card_snapshot(card)
         if fp != row["fingerprint"]:
-            conn.execute("UPDATE decision_cards SET snapshot=?, fingerprint=?, outbound_hash=?, presented_at=? "
+            conn.execute("UPDATE decision_cards SET snapshot=?, fingerprint=?, outbound_hash=?, presented_at=?, number=? "
                          "WHERE desk_id=? AND card_key=?",
-                         (snap, fp, card.get("outbound_hash"), time.time(), desk_id, args.key))
+                         (snap, fp, card.get("outbound_hash"), time.time(), card.get("number"), desk_id, args.key))
             raise SystemExit("カードの中身が書き換えられたので、決定していない。書き換えられたことと次の行を利用者に出し、"
                              "判断ボードで新しい内容を読んでから、もう一度答えてもらう。\n\n"
-                             + render_card(args.key, snap))
+                             + render_card(args.key, snap, card.get("number")))
         payload = {"option": args.option, "note": args.note or ""}
         if row["outbound_hash"]:
             payload["confirmed_outbound_hash"] = row["outbound_hash"]
@@ -2414,7 +2406,7 @@ def cmd_status(args) -> None:
             print(line)
         print("未解決:")
         own = project_of_thread(conn, sess["thread_id"])
-        for r in without_judged_cards(unresolved(conn, desk_id, own["name"] if own else None)):
+        for r in refresh_open_cards(conn, unresolved(conn, desk_id, own["name"] if own else None)):
             print("  " + fmt(conn, r))
         print("最近の events:")
         for r in conn.execute("SELECT * FROM events WHERE desk_id=? ORDER BY id DESC LIMIT ?",
@@ -2441,7 +2433,7 @@ def front_context(conn, sess, handed_over: bool = False) -> str:
     top = conn.execute("SELECT MAX(id) FROM events WHERE desk_id=?", (desk_id,)).fetchone()[0] or 0
     new = conn.execute(f"SELECT * FROM events WHERE desk_id=? AND {FRONT_EVENTS} AND id>? AND actor!='front' ORDER BY id",
                        (desk_id, sess["seen_event_id"])).fetchall()
-    open_items = without_judged_cards(unresolved(conn, desk_id))
+    open_items = refresh_open_cards(conn, unresolved(conn, desk_id))
     conn.execute("UPDATE sessions SET seen_event_id=? WHERE thread_id=?", (top, sess["thread_id"]))
     parts = []
     if handed_over:
@@ -2655,10 +2647,10 @@ def hook_session_start(payload: dict, agy: bool = False) -> None:
         if sess["role"] == "front":
             recent = conn.execute(f"SELECT * FROM events WHERE desk_id=? AND {FRONT_EVENTS} ORDER BY id DESC LIMIT 10",
                                   (sess["desk_id"],)).fetchall()[::-1]
+            open_items = refresh_open_cards(conn, unresolved(conn, sess["desk_id"]))
             lines = [role_text("front"), f"[agent-desk desk {sess['desk_id']}] 会話の圧縮後に渡し直す。最近の events:"]
             lines += ["- " + fmt(conn, r) for r in recent] or ["- なし"]
             lines.append("未解決（止まった作業・判断待ちのカード）:")
-            open_items = without_judged_cards(unresolved(conn, sess["desk_id"]))
             lines += ["- " + fmt(conn, r) for r in open_items] or ["- なし"]
             lines += [GOAL_GUIDE, *active_goal_lines(conn)]
             cards = present_cards(conn, sess["desk_id"], open_items, only_new=False)

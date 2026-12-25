@@ -3,11 +3,9 @@ import importlib.machinery
 import importlib.util
 import json
 import os
-import socket
 import sqlite3
 import subprocess
 import sys
-import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -344,24 +342,35 @@ class AgentDeskTest(DeskCase):
         ctx = self.decision_open()
         self.assertIn(f"判断ボード: {self.env['DECISION_INBOX_URL']}/items/1", ctx)
 
-    def test_card_links_fall_back_to_the_board_top_when_the_number_cannot_be_read(self):
+    def forget_card_numbers(self):
+        conn = sqlite3.connect(self.env["AGENT_DESK_DB"])
+        with conn:
+            conn.execute("UPDATE decision_cards SET number=NULL")
+        conn.close()
+
+    def test_card_links_do_not_need_the_board_once_reported(self):
         self.report_cards("c1", "c2")
         self.env["DECISION_INBOX_URL"] = "http://127.0.0.1:9"
-        ctx = self.hook("front", "user-prompt", {"prompt": "·"})["additionalContext"]
-        for key in ("c1", "c2"):
-            self.assertIn(f"（card {key}）\n  - 判断ボード: http://127.0.0.1:9/\n", ctx + "\n")
-            self.assertIn(f"[card {key}] http://127.0.0.1:9/", ctx.split("未解決")[1])
-        self.assertNotIn("/items/", ctx)
+        ctx = self.hook("front", "user-prompt", {"prompt": "a"})["additionalContext"]
+        for number, key in ((1, "c1"), (2, "c2")):
+            self.assertIn(f"（card {key}）\n  - 判断ボード: http://127.0.0.1:9/items/{number}\n", ctx + "\n")
+            self.assertIn(f"[card {key}] http://127.0.0.1:9/items/{number}", ctx.split("未解決")[1])
 
-    def test_hanging_board_is_asked_for_a_card_number_only_once(self):
-        self.report_cards("c1", "c2", "c3")
-        silent = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(silent.close)
-        self.env["DECISION_INBOX_URL"] = url = f"http://127.0.0.1:{silent.getsockname()[1]}"
-        started = time.monotonic()
-        out = self.run_cli("front", "status").stdout
-        self.assertLess(time.monotonic() - started, 6)  # 未解決の確認で2秒、番号は最初の1回の1秒だけ待つ
-        self.assertIn(f"[card c3] {url}/", out)
+    def test_cards_reported_before_numbers_were_stored_get_their_links(self):
+        self.report_cards("c1")
+        self.forget_card_numbers()
+        ctx = self.hook("front", "user-prompt", {"prompt": "a"})["additionalContext"]
+        url = f"{self.env['DECISION_INBOX_URL']}/items/1"
+        self.assertIn(f"  - 判断ボード: {url}", ctx)
+        self.assertIn(f"[card c1] {url}", ctx)
+
+    def test_card_links_fall_back_to_the_board_top_when_the_number_is_unknown(self):
+        self.report_cards("c1")
+        self.forget_card_numbers()
+        self.env["DECISION_INBOX_URL"] = "http://127.0.0.1:9"
+        ctx = self.hook("front", "user-prompt", {"prompt": "a"})["additionalContext"]
+        self.assertIn("（card c1）\n  - 判断ボード: http://127.0.0.1:9/\n", ctx + "\n")
+        self.assertIn("[card c1] http://127.0.0.1:9/", ctx)
 
     def test_fingerprint_of_card_without_media_is_unchanged(self):
         """画像・動画を足す前に渡したカードを、更新後に書き換え扱いにしない。"""
