@@ -6,8 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 from desk_case import DeskCase
 
-# 偽の t3 は、起こした順に t-1（orchestrator）、t-2、t-3 … のスレッド ID を返す
-
 
 class WorkerLimitTest(DeskCase):
     def setUp(self):
@@ -84,8 +82,8 @@ class WorkerLimitTest(DeskCase):
 
     def test_only_running_workers_take_a_slot(self):
         self.fill()
-        self.threads_file("waiting", ["t-2"])  # 承認待ち
-        self.threads_file("background", ["t-3"])  # 裏の処理の終わりを待っている
+        self.threads_file("waiting", ["t-2"])
+        self.threads_file("background", ["t-3"])
         self.running("t-1", "front")
         self.assertIn("調査2 を起こした", self.spawn("調査2", "調べる").stdout)
         self.assertIn("調査3 を起こした", self.spawn("調査3", "調べる").stdout)
