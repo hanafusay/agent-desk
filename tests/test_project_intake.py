@@ -126,7 +126,8 @@ class ProjectIntakeTest(DeskCase):
     def test_receiver_can_run_the_ledger_script_named_in_the_notice(self) -> None:
         self.register("app-a", "proj", "--intake")
         self.arrive_event_ids("件1")
-        script = self.sends_to("proj")[-1].split("台帳のスクリプト: ")[1].split()[0]
+        notice, = [s for s in self.sends_to("proj") if "台帳のスクリプト: " in s]
+        script = notice.split("台帳のスクリプト: ")[1].split()[0]
         self.assertEqual(script, str(self.tmp / "intake.py"))
         self.assertIsNone(self.hook("proj", "pre-tool", {"tool_name": "Bash", "tool_input": {
             "command": f"python3 {script} set 件1 --state skipped"}}))
