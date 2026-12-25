@@ -157,6 +157,11 @@ CREATE TABLE IF NOT EXISTS goal_owners (
   goal_key TEXT PRIMARY KEY,
   project TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS step_reminders (
+  step_id INTEGER PRIMARY KEY,
+  problem TEXT NOT NULL,
+  told_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   desk_id TEXT NOT NULL REFERENCES desks(id),
@@ -818,6 +823,10 @@ def fmt_goal(conn, g: dict) -> str:
     latest = g.get("latest_progress") or (g.get("progress") or [{}])[-1]
     progress = f" / 最新 {latest['at'][:10]} {latest['text']}" if latest else ""
     owner = goal_owner(conn, g["key"])
+    step = (g.get("timeline") or {}).get("next")
+    if step:
+        late = "、遅れ" if step["is_late"] else ""
+        deadline += f"、次の工程 {step['at'].replace('T', ' ')} {step['title']}{late}"
     return f"{g['title']}（{deadline}）{progress} [goal {g['key']}]" + (f"（担当 {owner['name']}）" if owner else "")
 
 
@@ -889,6 +898,11 @@ def cmd_goal(args) -> None:
         sess = me(conn)  # list でも呼び出しの記録を消費する。残すと別の呼び出しがこの記録で名乗れるため
         if args.goal_cmd == "list":
             list_goals(conn, args.all)
+        elif args.goal_cmd == "step" and args.step_cmd == "list":
+            goal = board_goal(args.key)
+            if not goal:
+                raise SystemExit(f"ゴール {args.key} が無い。")
+            print("\n".join(step_lines(goal)) or "工程は無い。")
         else:
             write_goal(conn, sess, args)
 
@@ -903,6 +917,41 @@ def list_goals(conn, include_closed: bool) -> None:
             print(f"    次に確かめる日: {g['next_check']}")
         for c in g.get("cards", []):
             print(f"    card {c['key']} ({c['state']}): {c['title']}")
+
+
+def step_line(row: dict) -> str:
+    when = (row["at"] or "日時なし").replace("T", " ")
+    details = [*row["notes"], *([f"要確認: {row['problem']['text']}"] if row["problem"] else []),
+               *([f"次に確かめる日 {row['next_check']}"] if row["next_check"] else [])]
+    return f"{when} [{row['state_label']}] {row['title']}" + (f"（{'、'.join(details)}）" if details else "")
+
+
+def pending_step_rows(goal: dict) -> list[dict]:
+    return [row for row in (goal.get("timeline") or {}).get("upcoming", []) if row["step_id"]]
+
+
+def step_lines(goal: dict) -> list[str]:
+    done = [row for row in (goal.get("timeline") or {}).get("past", []) if row["step_id"]]
+    return [f"工程 {row['step_id']}: {step_line(row)}" for row in [*done[::-1], *pending_step_rows(goal)]]
+
+
+def write_step(args) -> dict:
+    path = goal_path(args.key, "steps")
+    if args.step_cmd == "remove":
+        return goal_call("DELETE", f"{path}/{args.step}")
+    if args.step_cmd == "done":
+        return goal_call("POST", f"{path}/{args.step}", {"status": "done", "result": args.result,
+                                                         **({"links": args.link} if args.link else {})})
+    given = {"title": args.title, "at": args.at, "schedule_id": args.schedule, "card_key": args.card,
+             "waiting_on": args.waiting_on, "next_check": args.next_check, "note": args.note, "status": args.status}
+    fields = {name: None if value == "none" else value for name, value in given.items() if value is not None}
+    if args.link:
+        fields["links"] = [] if args.link == ["none"] else args.link
+    if args.step_cmd == "set":
+        return goal_call("POST", f"{path}/{args.step}", fields)
+    if args.done is not None:
+        fields |= {"status": "done", "result": args.done}
+    return goal_call("POST", path, fields)
 
 
 def check_own_goal(conn, key: str, own) -> None:
@@ -940,6 +989,9 @@ def write_goal(conn, sess, args) -> None:
         g = goal_call("POST", goal_path(args.key, "next-check"),
                       {"next_check": None if args.date == "none" else args.date})
         print(f"次に確かめる日: {g.get('next_check') or 'なし'}")
+    elif args.goal_cmd == "step":
+        g = write_step(args)
+        print("\n".join(step_lines(g)))
     elif args.goal_cmd == "progress":
         g = goal_call("POST", goal_path(args.key, "progress"), {"text": args.text})
     elif args.goal_cmd == "link":
@@ -1060,6 +1112,43 @@ def cleanup_if_due(conn, desk_id: str, now: float) -> None:
         run_step(desk_id, tell_new_questions, conn, desk, p)
         run_step(desk_id, remind_requests, conn, desk, p, now)
     run_step(desk_id, remind_workers, conn, desk, now)
+    run_step(desk_id, remind_steps, conn, desk, now)
+
+
+def remind_steps(conn, desk, now: float) -> None:
+    """日時を過ぎた工程、予約もカードも無い工程、予約が動かなかった工程を、ゴールの担当に知らせる。
+
+    何を知らせるかは判断ボードが決める。同じ工程の同じ理由は、再送間隔ごとに知らせ直す。
+    """
+    found = [(g, row) for g in board_goals() for row in pending_step_rows(g) if row["problem"] and row["problem"]["notify"]]
+    told = {r["step_id"]: r for r in conn.execute("SELECT * FROM step_reminders")}
+    solved = told.keys() - {row["step_id"] for _, row in found}
+    conn.executemany("DELETE FROM step_reminders WHERE step_id=?", [(step_id,) for step_id in solved])
+    due = []
+    for g, row in found:
+        last = told.get(row["step_id"])
+        if not last or last["problem"] != row["problem"]["kind"] or last["told_at"] + CLEANUP_RESEND_SECONDS <= now:
+            due.append((g, row, goal_owner(conn, g["key"])))
+    is_current = current_desk(conn)["id"] == desk["id"]
+    for project in [*projects_of_desk(conn, desk["id"]), *([None] if is_current else [])]:
+        name = project["name"] if project else None
+        mine = [(g, row) for g, row, owner in due if (owner["name"] if owner else None) == name]
+        if mine:
+            run_step(desk["id"], send_step_reminder, conn, desk, project, mine, now)
+
+
+def send_step_reminder(conn, desk, project, steps: list[tuple[dict, dict]], now: float) -> None:
+    text = "\n".join([
+        "[agent-desk] 確認の要る工程。実物で今の状態を確かめ、終わっていれば "
+        "`agent-desk goal step done <goal> <工程> \"<確かめた結果>\"`、続くなら `agent-desk goal step set <goal> <工程>` で "
+        "日時（--at）・予約（--schedule）・カード（--card）・次に確かめる日（--next-check）を直す:",
+        *(f"- [goal {g['key']}] 工程 {row['step_id']}: {step_line(row)}" for g, row in steps)])
+    if project:
+        send_to_project(desk, project, text)
+    else:
+        t3_send(desk["orchestrator_thread"], text)
+    conn.executemany("INSERT OR REPLACE INTO step_reminders(step_id,problem,told_at) VALUES(?,?,?)",
+                     [(row["step_id"], row["problem"]["kind"], now) for _, row in steps])
 
 
 def remind_workers(conn, desk, now: float) -> None:
@@ -1745,13 +1834,22 @@ def iso_day(value: str) -> date:
 
 def last_progress_or_created_day(g: dict) -> date:
     progress = g.get("progress") or []
-    return iso_day(progress[-1]["at"] if progress else g["created_at"])
+    finished_steps = [row["at"] for row in (g.get("timeline") or {}).get("past", []) if row["step_id"]]
+    return max(iso_day(at) for at in [progress[-1]["at"] if progress else g["created_at"], *finished_steps])
+
+
+def is_watched_by_steps(g: dict) -> bool:
+    """残りの工程すべてに日付があれば、tick の remind_steps がその日に知らせる。"""
+    pending = pending_step_rows(g)
+    return bool(pending) and all(row["at"] or row["next_check"] for row in pending)
 
 
 def goal_review_reasons(g: dict, today: date) -> list[str]:
     reasons = []
     if g.get("deadline") and g["deadline"] < today.isoformat():
         reasons.append("期限切れ")
+    if is_watched_by_steps(g):
+        return reasons
     moved = last_progress_or_created_day(g)
     if (today - moved).days >= GOAL_STALE_DAYS:
         reasons.append(f"{GOAL_STALE_DAYS}日以上動きが無い（最後の動き {moved.isoformat()}、{(today - moved).days}日前）")
@@ -1783,7 +1881,8 @@ def goal_review_entry(n: int, g: dict, reasons: list[str]) -> list[str]:
             f"   期限: {g.get('deadline') or 'なし'}",
             *(goal_text_line("   ", label, g.get(field) or "未記入") for label, field in GOAL_TEXT_FIELDS),
             f"   カード: 開いている {', '.join(open_cards) or 'なし'} / 閉じた {len(cards) - len(open_cards)}枚",
-            f"   最新の進捗: {latest}"]
+            f"   最新の進捗: {latest}",
+            *(f"   残りの工程 {row['step_id']}: {step_line(row)}" for row in pending_step_rows(g))]
 
 
 def goal_review_body(picked, deferred: list[dict], today: date, full: bool) -> str:
@@ -2817,6 +2916,33 @@ def cmd_hook(args) -> None:
      "pre-tool": hook_pre_tool}[args.event](payload, agy=agy)
 
 
+def add_step_parsers(parser) -> None:
+    ss = parser.add_subparsers(dest="step_cmd", required=True)
+    add = ss.add_parser("add", help="工程を足す。予約を付けると、日時は予約の時刻になる")
+    change = ss.add_parser("set", help="工程を書き換える。省いた項目は残り、none で消す")
+    done = ss.add_parser("done", help="確かめた結果を書いて、工程を完了にする")
+    remove = ss.add_parser("remove", help="要らなくなった工程を消す")
+    listing = ss.add_parser("list", help="工程を番号つきで並べる")
+    for sp in (add, change, done, remove, listing):
+        sp.add_argument("key", help="ゴールの key")
+    for sp in (change, done, remove):
+        sp.add_argument("step", type=int, help="工程の番号。goal step list で分かる")
+    add.add_argument("title", help="やることを1行で")
+    change.add_argument("--title")
+    for sp in (add, change):
+        sp.add_argument("--at", help="YYYY-MM-DD か YYYY-MM-DDTHH:MM。省くと予約の時刻を使う")
+        sp.add_argument("--schedule", help="T3 の1回だけの予約の scheduledTaskId")
+        sp.add_argument("--card", help="判断カードの key。ゴールに付いていなければ、一緒に付ける")
+        sp.add_argument("--waiting-on", help="待っている外の人。--next-check も要る")
+        sp.add_argument("--next-check", help="次に確かめる日。YYYY-MM-DD")
+        sp.add_argument("--note", help="補足を1行で。止まっている工程では理由")
+        sp.add_argument("--status", choices=["planned", "doing", "stopped"])
+    for sp in (add, change, done):
+        sp.add_argument("--link", action="append", help="PR や Slack の URL。繰り返せる")
+    add.add_argument("--done", metavar="RESULT", help="終わった工程を足すときの、確かめた結果。--at が終わった日時になる")
+    done.add_argument("result", help="確かめた結果を1行で")
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="agent-desk")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -2926,6 +3052,7 @@ def main(argv=None) -> None:
     gn = gs.add_parser("next-check", help="次に確かめる日を決める。none で消す")
     gn.add_argument("key")
     gn.add_argument("date", help="YYYY-MM-DD か none")
+    add_step_parsers(gs.add_parser("step", help="ゴールの工程（これまで・これからの1行ずつ）を書く・読む"))
     gr = gs.add_parser("progress", help="進捗を日付つきで1行足す")
     gr.add_argument("key")
     gr.add_argument("text")

@@ -10,6 +10,10 @@
   - 達成条件を満たす前の続きの依頼は、既存のゴールに足す。満たした後の追加の依頼は、今のゴールを閉じて新しいゴールにする。足し続けると、達成したゴールが開いたまま残るため。
   - 終わりの無い運用（レビューの巡回など）はゴールにせず、定期実行で見守る。
   - 決まった日まで動かないゴールは `agent-desk goal next-check <goal> YYYY-MM-DD` で次に確かめる日を付ける。その日までは棚卸しの対象にならない。日付を外すときは `none` にする。
+  - 期限を動かせないもの、遅れると人に迷惑がかかるもの、リリースに関わるもののゴールには、工程を登録する。日時を過ぎた工程と、予約もカードも無い工程を、機械が知らせるため。
+    - 足す: `agent-desk goal step add <goal> "<やること>" --at <YYYY-MM-DD か YYYY-MM-DDTHH:MM>`。予約した作業は `--at` の代わりに `--schedule <schedule_task が返した scheduledTaskId>`、判断カードを待つ作業は `--card <card>`、外の人を待つ作業は `--waiting-on <相手> --next-check <日付>` を付ける。もう終わった作業は `--done "<結果>"` を付ける。
+    - 予約を作ったら、すぐに工程へ付ける。予約が動いても、工程は完了にならない。結果を実物で確かめてから `agent-desk goal step done <goal> <工程の番号> "<確かめた結果>" --link <URL>` を書く。番号は `agent-desk goal step list <goal>` で分かる。
+    - `[agent-desk] 確認の要る工程` が届いたら、1件ずつ実物で確かめ、`goal step done` で完了にするか、`goal step set` で日時・予約・カード・次に確かめる日を直す。
   - 作ったカードは `agent-desk goal link <goal> <card>` でゴールに紐付ける。別のゴールに付いたカードを付け替えるときは `--move` を付ける。
   - worker の結果、利用者に聞いたこと、返事を待っていることは `agent-desk goal progress <goal> "<1行>"` で足す。
   - ゴールを閉じるのは担当だけ。目的を達成したら `agent-desk goal complete <goal> --reason "<理由>"`、達成せずにやめたら `agent-desk goal cancel <goal> --reason "<理由>"` にする。

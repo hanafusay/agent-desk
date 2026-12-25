@@ -13,9 +13,11 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from app.numbers import allocate_item_number, init_item_numbers
+from app.steps import (STEPS_SCHEMA_SQL, change_step, delete_step, insert_step, parse_step, pending_steps,
+                       steps_by_goal)
 from app.store import (ConflictError, NotFoundError, ValidationError, local_now, long_line_errors, now_iso,
                        parse_reply_to)
 
@@ -101,7 +103,7 @@ class GoalStore:
         self.db_path = Path(db_path)
         self._lock = threading.RLock()
         with self._connect() as conn:
-            conn.executescript(SCHEMA_SQL)
+            conn.executescript(SCHEMA_SQL + STEPS_SCHEMA_SQL)
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(goals)")}
             for name, decl in ADDED_COLUMNS:
                 if name not in existing:
@@ -290,30 +292,68 @@ class GoalStore:
         """
         if not isinstance(card_key, str) or not card_key.strip():
             raise ValidationError(["card_key は必須です"])
-        card_key = card_key.strip()
         with self._lock, self._connect() as conn:
-            row = self._row(conn, key)
-            if row["status"] != "active":
-                raise ConflictError(f"ゴール {key} は {row['status']} のため、カードを紐付けられません")
-            if conn.execute("SELECT 1 FROM cards WHERE key = ?", (card_key,)).fetchone() is None:
-                raise NotFoundError(f"card not found: {card_key}")
-            ts = now_iso()
-            for other in conn.execute("SELECT key, card_keys_json FROM goals WHERE key != ?", (key,)).fetchall():
-                other_keys = json.loads(other["card_keys_json"])
-                if card_key not in other_keys:
-                    continue
-                if not move:
-                    raise ConflictError(f"カード {card_key} は既にゴール {other['key']} に紐付いています。"
-                                        "付け替えるときは move を指定してください")
-                other_keys.remove(card_key)
-                conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
-                             (json.dumps(other_keys, ensure_ascii=False), ts, other["key"]))
-            card_keys = json.loads(row["card_keys_json"])
-            if card_key not in card_keys:
-                card_keys.append(card_key)
-                conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
-                             (json.dumps(card_keys, ensure_ascii=False), ts, key))
+            self._link_card(conn, key, card_key.strip(), move)
             return self._to_dict(self._row(conn, key))
+
+    def _link_card(self, conn: sqlite3.Connection, key: str, card_key: str, move: bool) -> None:
+        row = self._row(conn, key)
+        if row["status"] != "active":
+            raise ConflictError(f"ゴール {key} は {row['status']} のため、カードを紐付けられません")
+        if conn.execute("SELECT 1 FROM cards WHERE key = ?", (card_key,)).fetchone() is None:
+            raise NotFoundError(f"card not found: {card_key}")
+        ts = now_iso()
+        for other in conn.execute("SELECT key, card_keys_json FROM goals WHERE key != ?", (key,)).fetchall():
+            other_keys = json.loads(other["card_keys_json"])
+            if card_key not in other_keys:
+                continue
+            if not move:
+                raise ConflictError(f"カード {card_key} は既にゴール {other['key']} に紐付いています。"
+                                    "付け替えるときは move を指定してください")
+            other_keys.remove(card_key)
+            conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
+                         (json.dumps(other_keys, ensure_ascii=False), ts, other["key"]))
+        card_keys = json.loads(row["card_keys_json"])
+        if card_key not in card_keys:
+            card_keys.append(card_key)
+            conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
+                         (json.dumps(card_keys, ensure_ascii=False), ts, key))
+
+    # ---------- 工程 ----------
+
+    def add_step(self, key: str, payload: Any, schedule_at: str | None = None) -> dict[str, Any]:
+        return self._write_step(key, parse_step(payload), schedule_at,
+                                lambda conn, fields: insert_step(conn, key, fields))
+
+    def update_step(self, key: str, step_id: int, payload: Any, schedule_at: str | None = None) -> dict[str, Any]:
+        return self._write_step(key, parse_step(payload), schedule_at,
+                                lambda conn, fields: change_step(conn, key, step_id, fields))
+
+    def remove_step(self, key: str, step_id: int) -> dict[str, Any]:
+        return self._write_step(key, {}, None, lambda conn, _fields: delete_step(conn, key, step_id))
+
+    def _write_step(self, key: str, fields: dict[str, Any], schedule_at: str | None,
+                    write: Callable[[sqlite3.Connection, dict[str, Any]], None]) -> dict[str, Any]:
+        if "schedule_id" in fields:
+            fields["schedule_at"] = schedule_at
+        with self._lock, self._connect() as conn:
+            status = self._row(conn, key)["status"]
+            if status != "active":
+                raise ConflictError(f"ゴール {key} は {status} のため、工程を変えられません")
+            if fields.get("card_key"):
+                self._link_card(conn, key, fields["card_key"], move=False)
+            write(conn, fields)
+            return self._to_dict(self._row(conn, key))
+
+    def steps_of(self, keys: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+        with self._lock, self._connect() as conn:
+            return steps_by_goal(conn, list(keys))
+
+    def remember_schedule_times(self, times: dict[int, str]) -> None:
+        """T3 は動き終えた予約を消すので、最後に見た日時を工程に残す。"""
+        with self._lock, self._connect() as conn:
+            conn.executemany("UPDATE goal_steps SET schedule_at = ? WHERE id = ?",
+                             [(at, step_id) for step_id, at in times.items()])
 
     def complete(self, key: str, reason: Any) -> dict[str, Any]:
         """completed にする。理由（利用者の明言か、確認した結果）を進捗の最後に残す。"""
@@ -333,6 +373,11 @@ class GoalStore:
             row = self._row(conn, key)
             if row["status"] != "active":
                 raise ConflictError(f"ゴール {key} は既に {row['status']} です")
+            pending = pending_steps(conn, key) if status == "completed" else []
+            if pending:
+                names = "、".join(f"{step['id']}「{step['title']}」" for step in pending)
+                raise ConflictError(f"終わっていない工程があるため完了にできません: {names}。"
+                                    "結果を書いて完了にするか、要らない工程を消してください")
             progress = self._append_progress(row, f"{word}: {line}", ts)
             # 送っていない閉じる依頼は、閉じた後に届いても意味が無いので取り消す
             conn.execute(

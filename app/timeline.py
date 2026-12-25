@@ -1,0 +1,197 @@
+"""ゴールの工程・カード・予約から、「これから」と「これまで」の一覧と、担当に知らせることを計算する。
+
+画面の表示と担当への知らせが食い違わないよう、判定はここだけに置く。日時はこの Mac の時刻で比べる。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from app.goals import GoalStore
+from app.schedules import Schedule, local_minute, read_schedules
+from app.store import CardStore
+
+# 予約の時刻に動き出した作業が終わるまでの間は、遅れとして扱わない
+OVERDUE_GRACE = dt.timedelta(hours=1)
+STATE_LABELS = {"done": "完了", "doing": "進行中", "scheduled": "予約済み", "stopped": "止まり", "planned": "予定"}
+CARD_NOTES = {"open": "判断待ち", "decided": "判断済み。結果の報告待ち", "delivered": "判断済み。結果の報告待ち",
+              "failed": "判断の返送に失敗"}
+SCHEDULE_PROBLEMS = {"failed": "予約の実行に失敗した", "off": "予約が止められている", "missed": "予約が動かなかった",
+                     "missing": "予約が消えている"}
+
+
+def _is_past(at: str, now: dt.datetime) -> bool:
+    if len(at) == 10:
+        return at < now.date().isoformat()
+    return dt.datetime.fromisoformat(at) + OVERDUE_GRACE <= now
+
+
+def _link(url: str) -> dict[str, str]:
+    parts = urlsplit(url)
+    host, path = parts.hostname or "", parts.path.strip("/").split("/")
+    if host == "github.com" and len(path) >= 4 and path[2] == "pull":
+        return {"label": f"PR #{path[3]}", "url": url}
+    if host.endswith(".slack.com"):
+        return {"label": "Slack", "url": url}
+    return {"label": host, "url": url}
+
+
+def _schedule_of(step: dict[str, Any], schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> Schedule | None:
+    """工程に付いた予約。消えた予約は、動くはずだった日時の前か後かで、異常か実行済みかを分ける。"""
+    if not step["schedule_id"]:
+        return None
+    if schedules is None:
+        return Schedule("unreadable", step["schedule_at"])
+    found = schedules.get(step["schedule_id"])
+    if found:
+        return found
+    is_before_run = step["schedule_at"] > now.strftime("%Y-%m-%dT%H:%M")
+    return Schedule("missing" if is_before_run else "ran", step["schedule_at"])
+
+
+def _problem(step: dict[str, Any], at: str | None, schedule: Schedule | None, has_card: bool,
+             now: dt.datetime) -> dict[str, Any] | None:
+    today = now.date().isoformat()
+    is_check_set = step["next_check"] is not None
+    # 担当が先の日を「次に確かめる日」にした工程は、その日まで遅れを知らせ直さない
+    waits_for_check = is_check_set and step["next_check"] > today
+    if schedule and schedule.state in SCHEDULE_PROBLEMS:
+        text = SCHEDULE_PROBLEMS[schedule.state] + (f"（{schedule.error}）" if schedule.error else "")
+        return {"kind": f"schedule_{schedule.state}", "text": text, "notify": True}
+    if at and _is_past(at, now):
+        has_run = schedule and schedule.state == "ran"
+        return {"kind": "overdue", "notify": not waits_for_check,
+                "text": "予約は動いたが、結果の報告が無い" if has_run else "日時を過ぎたが、完了の報告が無い"}
+    if is_check_set and not waits_for_check:
+        return {"kind": "check_due", "text": "確かめる日が来た", "notify": True}
+    if at and not (schedule or has_card or is_check_set):
+        return {"kind": "uncovered", "text": "予約もカードも付いていない", "notify": True}
+    return None
+
+
+def _state(step: dict[str, Any], schedule: Schedule | None, has_card: bool, problem: dict[str, Any] | None) -> str:
+    if step["status"] == "stopped" or problem and (problem["kind"] == "overdue" or problem["kind"].startswith("schedule_")):
+        return "stopped"
+    if schedule and schedule.state in ("waiting", "unreadable"):
+        return "scheduled"
+    if schedule or has_card:
+        return "doing"
+    return step["status"]
+
+
+def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any] | None) -> list[str]:
+    notes = [step["note"]]
+    if step["waiting_on"]:
+        notes.append(f"{step['waiting_on']}の作業を待っている")
+    if schedule and schedule.state == "ran":
+        notes.append("予約は動いた。結果の報告待ち")
+    if schedule and schedule.state == "running":
+        notes.append("予約した作業が動いている")
+    if schedule and schedule.state == "unreadable":
+        notes.append("予約の今の状態を読めない")
+    if card:
+        notes.append(CARD_NOTES.get(card["state"], "カードは閉じた"))
+    return [note for note in notes if note]
+
+
+def _row(**fields: Any) -> dict[str, Any]:
+    return {"step_id": None, "at": None, "next_check": None, "schedule_at": None, "notes": [], "problem": None,
+            "links": [], "card": None, **fields, "state_label": STATE_LABELS[fields["state"]]}
+
+
+def _card_ref(card: dict[str, Any]) -> dict[str, Any]:
+    return {"key": card["key"], "number": card["number"]}
+
+
+def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict[str, Schedule | None] | None,
+              now: dt.datetime) -> dict[str, Any]:
+    common = {"step_id": step["id"], "title": step["title"], "links": [_link(url) for url in step["links"]],
+              "card": _card_ref(card) if card else None}
+    if step["status"] == "done":
+        return _row(**common, state="done", at=step["done_at"], notes=[step["result"]])
+    schedule = _schedule_of(step, schedules, now)
+    at = step["at"] or (schedule.run_at if schedule else None)
+    has_card = card is not None and card["state"] != "withdrawn"
+    problem = _problem(step, at, schedule, has_card, now)
+    return _row(**common, state=_state(step, schedule, has_card, problem), at=at, next_check=step["next_check"],
+                schedule_at=schedule.run_at if schedule else None, notes=_notes(step, schedule, card), problem=problem)
+
+
+def _card_row(card: dict[str, Any]) -> dict[str, Any] | None:
+    """工程に付いていないカードの行。取り下げた判断カードは、決めたことが残らないので出さない。"""
+    common = {"title": card["title"], "card": _card_ref(card)}
+    is_decision = card["owner"] == "human"
+    if card["state"] == "open":
+        note = "判断待ち" if is_decision else f"{card['waiting_on']}の返事待ち" if card["waiting_on"] else card["next_action"]
+        return _row(**common, state="doing", at=card["deadline"], notes=[note])
+    if card["state"] == "failed":
+        return _row(**common, state="stopped", at=card["deadline"], notes=[CARD_NOTES["failed"]])
+    if card["state"] == "withdrawn":
+        return None if is_decision else _row(**common, state="done", at=local_minute(card["updated_at"]))
+    return _row(**common, state="done", at=local_minute(card["decided_at"]), notes=[f"判断: {card['decision_label']}"])
+
+
+def _due(row: dict[str, Any]) -> str | None:
+    return row["at"] or row["next_check"]
+
+
+def _next_step(upcoming: list[dict[str, Any]], today: dt.date) -> dict[str, Any] | None:
+    row = next((row for row in upcoming if row["step_id"] and _due(row)), None)
+    if row is None:
+        return None
+    due = _due(row)
+    return {"at": due, "title": row["title"], "is_check": row["at"] is None,
+            "is_late": bool(row["problem"] and row["problem"]["kind"] == "overdue"),
+            "days_left": (dt.date.fromisoformat(due[:10]) - today).days}
+
+
+def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
+                   schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> dict[str, Any]:
+    by_key = {card["key"]: card for card in cards}
+    in_steps = {step["card_key"] for step in steps}
+    rows = [_step_row(step, by_key.get(step["card_key"]), schedules, now) for step in steps]
+    rows += [row for card in cards if card["key"] not in in_steps and (row := _card_row(card))]
+    upcoming = sorted((row for row in rows if row["state"] != "done"), key=lambda row: _due(row) or "9999")
+    past = sorted((row for row in rows if row["state"] == "done"), key=lambda row: row["at"], reverse=True)
+    return {"upcoming": upcoming, "past": past, "next": _next_step(upcoming, now.date())}
+
+
+def _without_alerts(timeline: dict[str, Any]) -> dict[str, Any]:
+    """閉じたゴールは、残った工程を見せるだけにする。"""
+    return {**timeline, "upcoming": [{**row, "problem": None} for row in timeline["upcoming"]], "next": None}
+
+
+def attach_timelines(goals: list[dict[str, Any]], goal_store: GoalStore, cards: CardStore,
+                     t3_state_db: Path) -> list[dict[str, Any]]:
+    """工程のあるゴールに timeline を添える。一覧用（partial）のゴールには、次の節目と変化の検知に要る分だけを添える。"""
+    steps = goal_store.steps_of([goal["key"] for goal in goals])
+    if not steps:
+        return goals
+    pending = [step for of_goal in steps.values() for step in of_goal if step["schedule_id"] and step["status"] != "done"]
+    schedules = read_schedules(t3_state_db, {step["schedule_id"] for step in pending})
+    moved = {step["id"]: found.run_at for step in pending
+             if schedules and (found := schedules.get(step["schedule_id"])) and found.run_at != step["schedule_at"]}
+    if moved:
+        goal_store.remember_schedule_times(moved)
+    found_cards = cards.get_cards({key for goal in goals if goal["key"] in steps for key in goal["card_keys"]})
+    now = dt.datetime.now()
+    result = []
+    for goal in goals:
+        if goal["key"] not in steps:
+            result.append(goal)
+            continue
+        linked = [found_cards[key] for key in goal["card_keys"] if key in found_cards]
+        timeline = build_timeline(steps[goal["key"]], linked, schedules, now)
+        if goal["status"] != "active":
+            timeline = _without_alerts(timeline)
+        if goal.get("partial"):
+            digest = hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest()
+            timeline = {"next": timeline["next"], "digest": digest,
+                        "problem_count": sum(row["problem"] is not None for row in timeline["upcoming"])}
+        result.append({**goal, "timeline": timeline})
+    return result

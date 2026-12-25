@@ -42,6 +42,7 @@
   const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
   const outbound = window.DecisionInboxOutbound.create({ api, showToast, escapeHtml, onCardChanged: refreshCardKeepingSelection });
+  const { renderNext, renderTimeline } = window.DecisionInboxTimeline.create({ escapeHtml, linkify, formatItemId });
 
   const OTHER_OPTION_ID = "__other__";
 
@@ -461,7 +462,7 @@
     const cardsUpdatedAt = item.cards
       ? item.cards.reduce((max, c) => (max === null || c.updated_at > max ? c.updated_at : max), null)
       : item.cards_updated_at;
-    return JSON.stringify([item.updated_at, item.next_check, item.close_request, cardsUpdatedAt]);
+    return JSON.stringify([item.updated_at, item.next_check, item.close_request, cardsUpdatedAt, item.timeline?.digest]);
   }
 
   async function loadFullItem() {
@@ -637,6 +638,7 @@
             : goalStatusBadge(goal)}</span>
         </div>
         <div class="card-item-title">${escapeHtml(goal.title)}</div>
+        ${renderNext(goal.timeline)}
         <div class="card-item-rec">${latest ? `${escapeHtml(formatProgressDate(latest.at))} ${escapeHtml(latest.text)}` : ""}</div>
       </button>
     `;
@@ -673,6 +675,7 @@
         </div>
         <h2 class="detail-title">${escapeHtml(goal.title)}</h2>
       </header>
+      ${renderTimeline(goal.timeline)}
       <section class="surface-section">
         <h3 class="section-label">${goal.done_when ? "説明" : "説明と達成の条件"}</h3>
         <p class="section-body">${linkify(goal.description || "")}</p>
@@ -692,6 +695,9 @@
     bindRefCopyEvents();
     for (const btn of els.detailContent.querySelectorAll(".goal-card-list .card-item")) {
       btn.addEventListener("click", () => openLinkedCard(btn.dataset.key, btn.dataset.number));
+    }
+    for (const btn of els.detailContent.querySelectorAll("[data-timeline-card]")) {
+      btn.addEventListener("click", () => openLinkedCard(btn.dataset.timelineCard, btn.dataset.number));
     }
     for (const btn of els.detailContent.querySelectorAll("[data-close-option]")) {
       btn.addEventListener("click", () => requestGoalClose(goal, btn.dataset.closeOption));

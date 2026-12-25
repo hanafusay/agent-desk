@@ -93,6 +93,7 @@ tailscale serve --bg --https=18780 http://127.0.0.1:18780
 | `DECISION_INBOX_ISSUE_HOOK` | 未設定 | `issue_id` を持つカードについて、返信の後に実行するコマンド |
 | `DECISION_INBOX_ISSUE_LABEL` | `Issue` | 紐づくチケットを UI で表示するときの名前 |
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | プロジェクトを決めるために読む desk の SQLite ファイル。読むだけで書き込まない |
+| `AGENT_DESK_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | ゴールの工程に付けた予約の状態を読む、T3 Code の SQLite ファイル。読むだけで書き込まない |
 | `T3_BIN` | `t3` | `reply_to.kind = "t3"` で使う `t3` CLI |
 | `DECISION_INBOX_QUIET` | 未設定 | `1` にするとリクエストログを出さない |
 
@@ -367,6 +368,9 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | ゴールの作成・書き換え | `PUT /api/goals/{key}` | `agent-desk goal put` |
 | ゴールの進捗の追記 | `POST /api/goals/{key}/progress` | `agent-desk goal progress` |
 | ゴールの次に確かめる日の設定（`{"next_check": "2026-12-21"}`。`null` で消す） | `POST /api/goals/{key}/next-check` | `agent-desk goal next-check` |
+| ゴールの工程を足す（項目は「ゴールの工程」の節） | `POST /api/goals/{key}/steps` | `agent-desk goal step add` |
+| ゴールの工程を書き換える・完了にする（完了は `{"status": "done", "result": "<確かめた結果>"}`） | `POST /api/goals/{key}/steps/{id}` | `agent-desk goal step set`・`goal step done` |
+| ゴールの工程を消す | `DELETE /api/goals/{key}/steps/{id}` | `agent-desk goal step remove` |
 | ゴールにカードを紐付ける（`"move": true` で別のゴールから付け替える） | `POST /api/goals/{key}/cards` | `agent-desk goal link [--move]` |
 | ゴールを completed にする | `POST /api/goals/{key}/complete` | `agent-desk goal complete` |
 | ゴールを cancelled（取りやめ）にする | `POST /api/goals/{key}/cancel` | `agent-desk goal cancel` |
@@ -516,6 +520,52 @@ echo 'https://my-mac.example.ts.net:18780' > ~/.config/agent-desk/board-public-u
 - プロジェクト別オーケストレーターが書けるのは、自分で作ったゴールと、`agent-desk goal assign <key> <プロジェクト名>` で渡されたゴールだけ。orchestrator はすべてのゴールに書ける。orchestrator が `goal put` しても担当は変わらない。
 - プロジェクト別オーケストレーターのスレッドを替えると、担当の active のゴールの返送先も新しいスレッドへ移る。登録を外すと担当は orchestrator に戻る。判断ボードに届かず返送先を変えられなかったときは、対象のゴールと直し方を警告に出す。担当の記録は残る。
 - 作り方と閉じ方は `roles/orchestrator.md` と `roles/project.md` にある。
+
+#### ゴールの工程（これまで・これから）
+
+期限を動かせない仕事や、人との約束がある仕事では、ゴールに工程を登録する。
+工程が1つでもあるゴールは、詳細に「これから」と「これまで」が出て、一覧に次の工程の日時と残り日数が出る。
+
+```sh
+# 予約した作業。日時は予約の時刻になり、予約を動かすと工程の日時も動く
+agent-desk goal step add <goal> "架空商事へ完了を連絡する" --schedule <scheduledTaskId>
+# 判断カードの答えを待つ作業。カードがゴールに付いていなければ、一緒に付ける
+agent-desk goal step add <goal> "控えを消す" --at 2027-01-25 --card <card>
+# 外の人の作業。次に確かめる日が必須
+agent-desk goal step add <goal> "データの写しを消してもらう" --waiting-on 架空商事 --next-check 2027-01-05
+# もう終わった作業。--at が終わった日時になる
+agent-desk goal step add <goal> "本番に出した" --at 2026-12-23T14:06 --done "本番の画面で確かめた" --link <PR の URL>
+
+agent-desk goal step list <goal>
+agent-desk goal step done <goal> <工程の番号> "<確かめた結果>" --link <URL>
+agent-desk goal step set <goal> <工程の番号> --at 2027-01-08T10:00
+agent-desk goal step remove <goal> <工程の番号>
+```
+
+`set` は、省いた項目を残し、`none` で消す。`--link` は前からあるリンクに足す。
+
+| 状態 | 当てはまる工程 |
+|---|---|
+| 完了 | 担当が結果を書いた |
+| 進行中 | 担当が `--status doing` にした、カードが付いている、または予約が動いて結果の報告を待っている |
+| 予約済み | T3 の予約が、これから動く |
+| 止まり | 日時を過ぎた、予約が動かなかった・失敗した・止められた・消えた、または担当が `--status stopped --note "<理由>"` にした |
+| 予定 | どれでもない |
+
+- 予約が動いても、カードの答えが出ても、工程は完了にしない。完了にするのは、担当が結果を書いたときだけ。
+- 工程に付いていないカードは、ゴールに付いていれば自動で並ぶ。取り下げた判断カードは出さない。
+- 付けられる予約は、T3 Code の1回だけの予約（`schedule_task` の `runAt`）。T3 Code は無事に終わった予約を消すため、消えた時点で予約の時刻を過ぎていれば「動いた」、過ぎていなければ「消えた」として扱う。
+- 終わっていない工程が残るゴールは、completed にできない。cancelled にはできる。
+
+次の工程は画面に「要確認」と出し、`agent-desk tick` が10分ごとに見て、ゴールの担当へ知らせる。同じ工程の同じ理由は6時間ごとに知らせ直す。
+
+- 日時を過ぎたのに完了になっていない。日付だけの工程は翌日から、時刻のある工程は1時間後から。
+- 日時があるのに、予約・カード・次に確かめる日のどれも無い。
+- 次に確かめる日が来た。
+- 予約が動かなかった、失敗した、止められた、消えた。
+
+遅れた工程に先の「次に確かめる日」を付けると、その日まで遅れを知らせ直さない。画面には遅れとして残る。
+週1回の棚卸しは、残りの工程すべてに日付があるゴールを「動きが無い」「カードがすべて判断済み」では選ばない。工程の知らせと重なるため。
 
 #### ゴールの棚卸し
 

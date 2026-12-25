@@ -19,8 +19,10 @@ from app.blobs import attachment_size_errors, parse_attachment_ids
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
 from app.projects import Projects, read_project_names, read_projects
+from app.schedules import DEFAULT_T3_STATE_DB, require_schedule
 from app.search import search_board
 from app.store import ACTIVE_STATES, ANSWERED_STATES, CardStore, ConflictError, NotFoundError, ValidationError
+from app.timeline import attach_timelines
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -64,7 +66,8 @@ def _extract_card_key(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-GOAL_ACTIONS = ("progress", "cards", "complete", "cancel", "close", "close-undo", "close-retry", "next-check")
+GOAL_ACTIONS = ("progress", "cards", "complete", "cancel", "close", "close-undo", "close-retry", "next-check", "steps")
+_STEP_PATH = re.compile(r"^/api/goals/([^/]+)/steps/([1-9]\d*)$")
 
 
 def _extract_goal_key(path: str) -> tuple[str | None, str | None]:
@@ -113,6 +116,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
         delivery: DeliveryService,
         allowed_hosts: tuple[str, ...] = (),
         desk_db: Path | None = None,
+        t3_state_db: Path = Path(DEFAULT_T3_STATE_DB).expanduser(),
     ) -> None:
         host, _ = server_address
         if host not in ALLOWED_LOOPBACK_HOSTS:
@@ -121,6 +125,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
         self.goals = delivery.goals
         self.delivery = delivery
         self.desk_db = desk_db
+        self.t3_state_db = t3_state_db
         self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
         super().__init__(server_address, RequestHandler)
 
@@ -292,7 +297,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(400, {"error": "validation_error", "details": ["tab は active か history で指定してください"]})
                 return
-            self._send_json(200, {"cards": cards, "goals": self.server.goals.list_summaries(goal_statuses, card_states),
+            goals = self._with_timelines(self.server.goals.list_summaries(goal_statuses, card_states))
+            self._send_json(200, {"cards": cards, "goals": goals,
                                   "projects": read_project_names(self.server.desk_db)})
             return
 
@@ -306,7 +312,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             projects = read_projects(self.server.desk_db) if project else Projects()
             found = search_board(self.server.store, self.server.goals, query, project, projects)
-            self._send_json(200, {**found, "projects": names})
+            self._send_json(200, {**found, "goals": self._with_timelines(found["goals"]), "projects": names})
             return
 
         if path == "/api/goals":
@@ -363,7 +369,11 @@ class RequestHandler(BaseHTTPRequestHandler):
     def _goals_with_cards(self, goals: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """ゴールに紐付くカードの中身を添える。消えたカードは飛ばす。"""
         cards = self.server.store.get_cards({key for goal in goals for key in goal["card_keys"]})
-        return [{**goal, "cards": [cards[key] for key in goal["card_keys"] if key in cards]} for goal in goals]
+        return self._with_timelines(
+            [{**goal, "cards": [cards[key] for key in goal["card_keys"] if key in cards]} for goal in goals])
+
+    def _with_timelines(self, goals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return attach_timelines(goals, self.server.goals, self.server.store, self.server.t3_state_db)
 
     def _handle_goal(self, action: Any, status: int = 200) -> None:
         try:
@@ -374,6 +384,16 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not_found", "message": str(exc)})
         except ConflictError as exc:
             self._send_json(409, {"error": "conflict", "message": str(exc)})
+
+    def _schedule_at(self, body: Any) -> str | None:
+        schedule_id = body.get("schedule_id") if isinstance(body, dict) else None
+        return require_schedule(self.server.t3_state_db, schedule_id) if isinstance(schedule_id, str) and schedule_id else None
+
+    def _update_step(self, key: str, step_id: int) -> None:
+        def _update() -> dict[str, Any]:
+            body = self._read_json_body()
+            return self._with_cards(self.server.goals.update_step(key, step_id, body, self._schedule_at(body)))
+        self._handle_goal(_update)
 
     def _goal_write(self, method: str, path: str) -> None:
         key, action = _extract_goal_key(path)
@@ -422,6 +442,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._handle_goal(_undo)
         elif action == "next-check":
             self._handle_goal(lambda: self._with_cards(goals.set_next_check(key, body)))
+        elif action == "steps":
+            self._handle_goal(lambda: self._with_cards(goals.add_step(key, body, self._schedule_at(body))), status=201)
         else:
             def _retry() -> dict[str, Any]:
                 goal = goals.retry_close(key)
@@ -476,6 +498,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/attachments":
             self._upload_attachment()
+            return
+        step = _STEP_PATH.match(parsed.path)
+        if step:
+            self._update_step(urllib.parse.unquote(step[1]), int(step[2]))
             return
         if parsed.path.startswith("/api/goals/"):
             self._goal_write("POST", parsed.path)
@@ -550,6 +576,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         if self._reject_untrusted(check_origin=True):
             return
         parsed = urllib.parse.urlsplit(self.path)
+        step = _STEP_PATH.match(parsed.path)
+        if step:
+            goal_key, step_id = urllib.parse.unquote(step[1]), int(step[2])
+            self._handle_goal(lambda: self._with_cards(self.server.goals.remove_step(goal_key, step_id)))
+            return
         key, action = _extract_card_key(parsed.path)
         if not key or action is not None:
             self._send_json(404, {"error": "not_found"})
@@ -574,7 +605,9 @@ def create_server(
     delivery.recover_pending()
     allowed_hosts = tuple(os.environ.get("DECISION_INBOX_ALLOWED_HOSTS", "").split(","))
     desk_db = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
-    return DecisionInboxServer((host, port), store, delivery, allowed_hosts=allowed_hosts, desk_db=desk_db)
+    t3_state_db = Path(os.environ.get("AGENT_DESK_T3_STATE_DB", DEFAULT_T3_STATE_DB)).expanduser()
+    return DecisionInboxServer((host, port), store, delivery, allowed_hosts=allowed_hosts, desk_db=desk_db,
+                               t3_state_db=t3_state_db)
 
 
 def main() -> int:
