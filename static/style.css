@@ -763,10 +763,6 @@ textarea {
   overflow-wrap: anywhere;
 }
 
-.outbound-head .ref-copy-btn {
-  flex-shrink: 0;
-}
-
 .outbound-meta {
   font-size: 13px;
   font-weight: 500;
@@ -784,6 +780,48 @@ textarea {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 10px 12px;
+}
+
+.outbound-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.outbound-conflict {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--error-bg);
+}
+
+.outbound-conflict-text {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--error-text);
+}
+
+.outbound-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.outbound-original {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.outbound-original summary {
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.outbound-original .outbound-body {
+  margin: 6px 0;
 }
 
 .source-list {
@@ -1263,6 +1301,43 @@ textarea {
   display: none;
 }
 
+.edit-modal {
+  bottom: auto;
+  height: var(--app-height, 100dvh);
+}
+
+.edit-modal .modal-panel {
+  width: min(780px, 100%);
+  height: 100%;
+  max-height: 100%;
+}
+
+.edit-modal .modal-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.edit-body {
+  flex: 1 0 min(240px, 100%);
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  font-size: 16px;
+  line-height: 1.65;
+  resize: none;
+}
+
+.edit-body:focus {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: -1px;
+}
+
+.edit-modal .outbound-conflict-text {
+  margin: 0;
+}
+
 .modal-panel {
   width: min(600px, 100%);
   max-height: 85dvh;
@@ -1451,6 +1526,20 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 
   .modal-footer .btn {
     width: 100%;
+  }
+
+  .edit-modal {
+    padding: 0;
+  }
+
+  .edit-modal .modal-panel {
+    border: none;
+    border-radius: 0;
+  }
+
+  .edit-modal .modal-footer {
+    flex-direction: row;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
   }
 }
 

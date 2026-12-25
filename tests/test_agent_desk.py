@@ -428,6 +428,20 @@ class AgentDeskTest(DeskCase):
         self.run_cli("front", "decide", "c1", "internal")
         self.assertEqual(self.wait_state("c1", "delivered")["outbound_hash"], compute_outbound_hash(changed))
 
+    def test_outbound_edited_by_the_user_is_approved_after_one_more_reply(self):
+        outbound = [{"channel": "Slack", "to": "#架空チャンネル", "body": "最初の本文。"}]
+        self.decision_open(outbound=outbound)
+        edited = [{**outbound[0], "body": "利用者が直した本文。"}]
+        status, _ = self.board_call("POST", "c1", "outbound", {"index": 0, "expected": outbound[0], "body": edited[0]["body"]})
+        self.assertEqual(status, 200)
+        self.hook("front", "user-prompt", {"prompt": "それで送って"})
+        p = self.run_cli("front", "decide", "c1", "internal", check=False)
+        self.assertIn("利用者が判断ボードで送る本文を編集した場合を含む", p.stderr)
+        self.hook("front", "user-prompt", {"prompt": "直した本文で送って"})
+        self.run_cli("front", "decide", "c1", "internal")
+        self.assertEqual(self.wait_state("c1", "delivered")["outbound_hash"], compute_outbound_hash(edited))
+        self.assertIn("利用者が直した本文。", self.replies("c1")[0])
+
     def test_changed_context_without_outbound_is_refused(self):
         self.decision_open()
         self.put_card("c1", context="公開範囲の前提が変わった。")

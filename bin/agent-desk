@@ -2364,7 +2364,7 @@ def cmd_decide(args) -> None:
             conn.execute("UPDATE decision_cards SET snapshot=?, fingerprint=?, outbound_hash=?, presented_at=?, number=? "
                          "WHERE desk_id=? AND card_key=?",
                          (snap, fp, card.get("outbound_hash"), time.time(), card.get("number"), desk_id, args.key))
-            raise SystemExit("カードの中身が書き換えられたので、決定していない。書き換えられたことと次の行を利用者に出し、"
+            raise SystemExit("カードの中身が書き換えられた（利用者が判断ボードで送る本文を編集した場合を含む）ので、決定していない。書き換えられたことと次の行を利用者に出し、"
                              "判断ボードで新しい内容を読んでから、もう一度答えてもらう。\n\n"
                              + render_card(args.key, snap, card.get("number")))
         payload = {"option": args.option, "note": args.note or ""}

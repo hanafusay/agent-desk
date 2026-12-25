@@ -41,6 +41,8 @@
   const { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber } = window.DecisionInboxApi;
   const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
+  const outbound = window.DecisionInboxOutbound.create({ api, showToast, escapeHtml, onCardChanged: showChangedCard });
+
   const OTHER_OPTION_ID = "__other__";
 
   const els = {
@@ -141,7 +143,7 @@
   }
 
   function bindRefCopyEvents() {
-    els.detailContent.querySelectorAll(".ref-copy-btn").forEach((btn) => {
+    els.detailContent.querySelectorAll("[data-copy-text]").forEach((btn) => {
       btn.addEventListener("click", () => {
         copyText(btn.dataset.copyText || "", btn.dataset.copyLabel || "コピーしました");
       });
@@ -888,28 +890,6 @@
       })
       .join("");
 
-    const outboundHtml =
-      card.outbound && card.outbound.length > 0
-        ? `
-          <section class="surface-section">
-            <h3 class="section-label">外部送信案（下書き・全文）</h3>
-            ${card.outbound
-              .map(
-                (item) => `
-              <div class="outbound-card">
-                <div class="outbound-head">
-                  <div class="outbound-meta">${escapeHtml(item.channel)} / 宛先: ${escapeHtml(item.to)}</div>
-                  <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(item.body)}" data-copy-label="本文をコピーしました" title="本文をコピー">本文コピー</button>
-                </div>
-                <pre class="outbound-body">${escapeHtml(item.body)}</pre>
-              </div>
-            `
-              )
-              .join("")}
-          </section>
-        `
-        : "";
-
     const sourcesHtml =
       card.sources && card.sources.length > 0
         ? `
@@ -1061,7 +1041,7 @@
           : ""
       }
 
-      ${outboundHtml}
+      ${outbound.sectionHtml(card)}
       ${sourcesHtml}
       ${card.state !== "failed" ? stateSectionHtml : ""}
     `;
@@ -1179,7 +1159,24 @@
     noteEl.setAttribute("aria-label", `補足${noteRequirementLabel(selected)}`);
   }
 
+  // 編集した本文が検索に当たらなくなっても、同じカードを開いたままにする
+  async function showChangedCard(key, changed) {
+    try {
+      const card = changed || (await api("GET", `/api/cards/${encodeURIComponent(key)}`)).card;
+      state.cards = state.cards.map((c) => (c.key === key ? card : c));
+      if (state.selectedKey === key) {
+        state.directItem = card;
+        state.fullItem = { version: itemVersion(card), item: card };
+        renderDetailKeepingNoteFocus();
+      }
+    } catch (err) {
+      showToast(`カードを読み直せませんでした: ${err.message}`);
+    }
+    await loadCards(state.selectedKey === key ? { preserveSelectedKey: key } : {});
+  }
+
   function bindDetailEvents(card) {
+    outbound.bind(els.detailContent, card);
     const optionButtons = els.detailContent.querySelectorAll(".option-btn");
     optionButtons.forEach((btn) => btn.addEventListener("click", () => chooseOption(card, btn.dataset.optionId)));
     if (optionButtons.length > 0) syncSelectedOption(card);
@@ -1217,6 +1214,7 @@
       return;
     }
 
+    if (outbound.blocksDecision(els.detailContent, card)) return;
     if (card.outbound && card.outbound.length > 0 && card.outbound_hash) {
       openConfirmModal(card, optionId, note);
       return;
@@ -1229,16 +1227,7 @@
     const opt = card.options.find((o) => o.id === optionId);
     const bodyHtml = `
       <div class="outbound-meta">選択した判断: ${escapeHtml(opt ? opt.label : optionId)}</div>
-      ${card.outbound
-        .map(
-          (item) => `
-        <div class="outbound-card">
-          <div class="outbound-meta">${escapeHtml(item.channel)} / 宛先: ${escapeHtml(item.to)}</div>
-          <pre class="outbound-body">${escapeHtml(item.body)}</pre>
-        </div>
-      `
-        )
-        .join("")}
+      ${outbound.confirmHtml(card)}
     `;
     els.confirmModalBody.innerHTML = bodyHtml;
     els.confirmModal.hidden = false;
@@ -1269,6 +1258,7 @@
       await loadCards({ advanceAfterKey: card.key });
     } catch (err) {
       showToast(`判断の確定に失敗しました: ${err.message}`);
+      await showChangedCard(card.key);
     }
   }
 
@@ -1740,7 +1730,7 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.target === els.searchInput || e.target === els.projectSelect) return;
+    if (e.target === els.searchInput || e.target === els.projectSelect || outbound.isOpen()) return;
     if (!els.confirmModal.hidden) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -1788,7 +1778,7 @@
           document.getElementById("note-error").hidden = true;
         }
       }
-    } else if (e.key === "Enter" && document.activeElement?.id !== "skip-btn") {
+    } else if (e.key === "Enter" && !document.activeElement?.closest("#skip-btn, .outbound-card")) {
       const card = getSelectedCard();
       if (card && card.state === "open" && isDecision(card)) {
         e.preventDefault();

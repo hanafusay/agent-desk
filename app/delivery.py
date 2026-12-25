@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.goals import GoalStore
+from app.outbound import rewritten
 from app.store import CardStore, local_now, parse_iso
 
 DEFAULT_T3_BIN = "t3"
@@ -24,7 +25,27 @@ def format_reply_message(card: dict[str, Any]) -> str:
     lines.extend(f"添付画像: {a['path']}" for a in card["decision_attachments"])
     if card.get("outbound_hash"):
         lines.append(f"承認文案ハッシュ: {card['outbound_hash']}")
+    lines.extend(_rewritten_outbound_lines(card))
     return "\n".join(lines) + "\n"
+
+
+def _rewritten_outbound_lines(card: dict[str, Any]) -> list[str]:
+    edits = rewritten(card["outbound_edits"])
+    if not edits:
+        return []
+    total = len(card["outbound"])
+    lines = [
+        f"外部送信案の編集: 判断した人が、{total}件中{len(edits)}件の本文を書き直した。"
+        "登録したときの本文は使わない。送るときは、次の全文を1文字も変えずに使う。"
+    ]
+    for edit in edits:
+        name = f"{edit['index'] + 1}件目"
+        lines += [
+            f"--- {name}の編集後の全文（{edit['channel']} / 宛先: {edit['to']}）ここから ---",
+            edit["body"],
+            f"--- {name}の編集後の全文 ここまで ---",
+        ]
+    return lines
 
 
 def format_goal_close_message(goal: dict[str, Any]) -> str:
@@ -185,6 +206,8 @@ class DeliveryService:
             "note": card.get("decision_note", ""),
             "attachments": [a["path"] for a in card["decision_attachments"]],
             "outbound_hash": card.get("outbound_hash"),
+            "outbound": card["outbound"],
+            "outbound_edited": bool(rewritten(card["outbound_edits"])),
             "message": message,
         })
 

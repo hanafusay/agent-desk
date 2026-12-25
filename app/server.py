@@ -59,7 +59,7 @@ def _extract_card_key(path: str) -> tuple[str | None, str | None]:
     parts = rest.split("/")
     if len(parts) == 1:
         return urllib.parse.unquote(parts[0]), None
-    if len(parts) == 2 and parts[1] in ("decide", "undo", "retry", "withdraw"):
+    if len(parts) == 2 and parts[1] in ("decide", "undo", "retry", "withdraw", "outbound"):
         return urllib.parse.unquote(parts[0]), parts[1]
     return None, None
 
@@ -509,6 +509,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                     attachments=attachment_ids,
                 )
                 self.server.delivery.schedule_delivery(key)
+                self._send_json(200, {"card": card})
+                return
+
+            if action == "outbound":
+                store = self.server.store
+                if "discard" in body:
+                    card = store.discard_removed_edit(key, body["discard"])
+                else:
+                    card = store.edit_outbound(key, body.get("index"), body.get("expected"), body.get("body"))
                 self._send_json(200, {"card": card})
                 return
 

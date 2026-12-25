@@ -15,6 +15,7 @@ from typing import Any, Iterable, Iterator, Sequence
 
 from app.blobs import attachment_size_errors, sniff_media, write_blob
 from app.numbers import allocate_item_number, init_item_numbers
+from app.outbound import STATUS_REMOVED, apply_edit, carry_edits, has_unresolved
 
 VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn")
 ACTIVE_STATES = ("open", "decided", "failed")
@@ -407,7 +408,6 @@ def validate_card_payload(key: str, payload: Any) -> dict[str, Any]:
         "sources": sources,
         "reply_to": reply_to,
         "outbound": outbound,
-        "outbound_hash": compute_outbound_hash(outbound),
         "created_by": created_by,
         "issue_id": issue_id,
         "issue_url": issue_url,
@@ -456,7 +456,8 @@ CREATE TABLE IF NOT EXISTS cards (
     last_activity_at TEXT,
     media_json TEXT NOT NULL DEFAULT '[]',
     number INTEGER,
-    decision_attachments_json TEXT NOT NULL DEFAULT '[]'
+    decision_attachments_json TEXT NOT NULL DEFAULT '[]',
+    outbound_edits_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
@@ -470,6 +471,7 @@ ADDED_COLUMNS = (
     ("media_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("number", "INTEGER"),
     ("decision_attachments_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("outbound_edits_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -529,6 +531,7 @@ class CardStore:
             "reply_to": json.loads(row["reply_to_json"]),
             "outbound": json.loads(row["outbound_json"]),
             "outbound_hash": row["outbound_hash"],
+            "outbound_edits": json.loads(row["outbound_edits_json"]),
             "created_by": row["created_by"],
             "issue_id": row["issue_id"],
             "issue_url": row["issue_url"],
@@ -655,7 +658,7 @@ class CardStore:
         ts = now_iso()
         with self._lock, self._connect() as conn:
             existing = conn.execute(
-                "SELECT state, created_at, owner, waiting_on, next_action, last_activity_at, number FROM cards WHERE key = ?",
+                "SELECT state, created_at, owner, waiting_on, next_action, last_activity_at, number, outbound_json, outbound_edits_json FROM cards WHERE key = ?",
                 (data["key"],),
             ).fetchone()
             if existing and existing["state"] == "decided":
@@ -672,6 +675,11 @@ class CardStore:
             )
             last_activity_at = existing["last_activity_at"] if unchanged else ts
             media = self._ingest_media(conn, data["media"])
+            outbound, outbound_edits = data["outbound"], []
+            if existing:
+                outbound, outbound_edits = carry_edits(
+                    outbound, json.loads(existing["outbound_edits_json"]), json.loads(existing["outbound_json"])
+                )
             conn.execute(
                 """
                 INSERT INTO cards (
@@ -683,7 +691,8 @@ class CardStore:
                     decided_at, grace_until, delivering, t3_delivered,
                     delivered_at, notion_sync_status, last_error, retry_count,
                     created_at, updated_at,
-                    owner, waiting_on, next_action, last_activity_at, media_json, number
+                    owner, waiting_on, next_action, last_activity_at, media_json, number,
+                    outbound_edits_json
                 ) VALUES (
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
@@ -693,7 +702,8 @@ class CardStore:
                     NULL, NULL, 0, 0,
                     NULL, NULL, NULL, 0,
                     ?, ?,
-                    ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?,
+                    ?
                 )
                 ON CONFLICT(key) DO UPDATE SET
                     project = excluded.project,
@@ -708,6 +718,7 @@ class CardStore:
                     reply_to_json = excluded.reply_to_json,
                     outbound_json = excluded.outbound_json,
                     outbound_hash = excluded.outbound_hash,
+                    outbound_edits_json = excluded.outbound_edits_json,
                     created_by = excluded.created_by,
                     issue_id = excluded.issue_id,
                     issue_url = excluded.issue_url,
@@ -744,8 +755,8 @@ class CardStore:
                     data["priority"],
                     json.dumps(data["sources"], ensure_ascii=False),
                     json.dumps(data["reply_to"], ensure_ascii=False),
-                    json.dumps(data["outbound"], ensure_ascii=False),
-                    data["outbound_hash"],
+                    json.dumps(outbound, ensure_ascii=False),
+                    compute_outbound_hash(outbound),
                     data["created_by"],
                     data["issue_id"],
                     data["issue_url"],
@@ -757,6 +768,7 @@ class CardStore:
                     last_activity_at,
                     json.dumps(media, ensure_ascii=False),
                     number,
+                    json.dumps(outbound_edits, ensure_ascii=False),
                 ),
             )
             self._remove_unused_media(conn)
@@ -854,6 +866,11 @@ class CardStore:
             if option_id == OTHER_OPTION_ID and not clean_note:
                 raise ValidationError(["「その他」を選んだときは補足を書いてください"])
 
+            if has_unresolved(card["outbound_edits"]):
+                raise ValidationError([
+                    "外部送信案を判断する人が書き直した後に、担当が登録し直しています。判断ボードの外部送信案で、食い違いを片付けてから確定してください"
+                ])
+
             if card["outbound_hash"] and confirmed_outbound_hash != card["outbound_hash"]:
                 raise ValidationError(["外部送信案（outbound）の確認ハッシュが一致しません。全文を確認してから確定してください"])
 
@@ -885,6 +902,60 @@ class CardStore:
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
+
+    def edit_outbound(self, key: str, index: Any, expected: Any, body: Any) -> dict[str, Any]:
+        """外部送信案1件の本文を、判断する人が書いた body にする。expected は、書き直す前に画面で見ていた送信案。"""
+        new_body = _non_empty_str(body)
+        errors = []
+        if new_body is None:
+            errors.append("body は空にできません")
+        if type(index) is not int:
+            errors.append("index は整数で指定してください")
+        if not isinstance(expected, dict):
+            errors.append("expected はオブジェクトで指定してください")
+        if errors:
+            raise ValidationError(errors)
+        with self._lock, self._connect() as conn:
+            card = self._card_for_outbound_edit(conn, key)
+            same = [i for i, item in enumerate(card["outbound"]) if item == expected]
+            if not same:
+                raise ConflictError("編集している間に、担当が外部送信案を登録し直しました")
+            target = index if index in same else same[0]
+            outbound, edits = apply_edit(card["outbound"], card["outbound_edits"], target, new_body, now_iso())
+            return self._save_outbound(conn, key, outbound, edits)
+
+    def discard_removed_edit(self, key: str, edit: Any) -> dict[str, Any]:
+        """担当が外した送信案に残っている書き直しを消す。edit は、画面で見ていた書き直しの記録。"""
+        with self._lock, self._connect() as conn:
+            card = self._card_for_outbound_edit(conn, key)
+            edits = card["outbound_edits"]
+            if edit not in edits or edit["status"] != STATUS_REMOVED:
+                raise ConflictError("破棄しようとした編集は、もう残っていません")
+            return self._save_outbound(conn, key, card["outbound"], [e for e in edits if e != edit])
+
+    def _card_for_outbound_edit(self, conn: sqlite3.Connection, key: str) -> dict[str, Any]:
+        row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"card not found: {key}")
+        card = self._row_to_dict(row)
+        if card["owner"] != DECISION_OWNER or card["state"] != "open":
+            raise ConflictError("外部送信案を書き直せるのは、判断待ちのカードだけです")
+        return card
+
+    def _save_outbound(
+        self, conn: sqlite3.Connection, key: str, outbound: list[dict[str, str]], edits: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        conn.execute(
+            "UPDATE cards SET outbound_json = ?, outbound_hash = ?, outbound_edits_json = ?, updated_at = ? WHERE key = ?",
+            (
+                json.dumps(outbound, ensure_ascii=False),
+                compute_outbound_hash(outbound),
+                json.dumps(edits, ensure_ascii=False),
+                now_iso(),
+                key,
+            ),
+        )
+        return self._row_to_dict(conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone())
 
     def undo_card(self, key: str) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
