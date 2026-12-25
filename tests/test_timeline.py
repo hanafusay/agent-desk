@@ -233,10 +233,11 @@ class TimelineViewTest(StepCase):
         self.step("set", "g1", "1", "--next-check", day(0))
         self.assertEqual(self.assert_row("planned", "check_due")["problem"],
                          {"kind": "check_due", "text": "今日確かめる", "notify": True, "is_alert": False})
-        self.assertEqual(self.summary()["problem_count"], 0)
+        self.assertEqual((self.summary()["problem_count"], self.summary()["check_today_count"]), (0, 1))
         self.set_step(1, next_check=day(-1))
         self.assertTrue(self.assert_row("planned", "check_overdue")["problem"]["is_alert"])
-        self.assertEqual(self.summary()["problem_count"], 1)
+        self.assertEqual((self.summary()["problem_count"], self.summary()["check_today_count"]), (1, 0))
+        self.assertTrue(self.summary()["next"]["is_late"])
 
     def test_order_and_next_step_in_the_list(self) -> None:
         self.add("日時の決まらない作業")
@@ -385,6 +386,23 @@ class StepReminderTest(StepCase):
 
 @unittest.skipUnless(shutil.which("node"), "node が必要")
 class TimelineScriptTest(unittest.TestCase):
+    def test_only_alerts_are_shown_as_needing_attention(self) -> None:
+        script = ("const t = require(process.argv[1]).create({escapeHtml: String, linkify: String, formatItemId: String});"
+                  "const row = (problem) => ({at: null, next_check: '2026-12-26', state: 'planned', state_label: '予定',"
+                  " title: '架空の作業', notes: [], links: [], card: null, problem});"
+                  "console.log(JSON.stringify([{kind: 'check_due', text: '今日確かめる', is_alert: false},"
+                  " {kind: 'check_overdue', text: '確かめる日を過ぎた', is_alert: true}]"
+                  ".map((problem) => t.renderTimeline({upcoming: [row(problem)], past: []}))));")
+        out = subprocess.run(["node", "-e", script, str(ROOT / "static" / "timeline.js")], check=True, text=True,
+                             capture_output=True).stdout
+        today, late = json.loads(out)
+        self.assertIn("今日確かめる", today)
+        self.assertNotIn("要確認", today)
+        self.assertNotIn("has-problem", today)
+        self.assertNotIn("次に確かめる日", today)
+        self.assertIn("要確認: 確かめる日を過ぎた", late)
+        self.assertIn("has-problem", late)
+
     def test_times_are_shown_as_written_in_any_time_zone(self) -> None:
         script = ("const t = require(process.argv[1]);"
                   "console.log(JSON.stringify([t.formatWhen('2026-12-28T10:00'), t.formatWhen('2027-01-25'),"

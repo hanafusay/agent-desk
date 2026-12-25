@@ -29,8 +29,9 @@
   function create({ escapeHtml, linkify, formatItemId }) {
     function renderNext(timeline) {
       if (!timeline) return "";
-      const { next, problem_count: problemCount } = timeline;
-      const badge = problemCount ? `<span class="badge badge-danger">要確認 ${problemCount}</span>` : "";
+      const { next, problem_count: problemCount, check_today_count: checkTodayCount } = timeline;
+      const badge = (problemCount ? `<span class="badge badge-danger">要確認 ${problemCount}</span>` : "")
+        + (checkTodayCount ? `<span class="badge badge-neutral">今日確かめる ${checkTodayCount}</span>` : "");
       if (!next) return badge ? `<div class="card-item-next">${badge}</div>` : "";
       const label = next.is_check ? "次に確かめる" : "次";
       return `<div class="card-item-next${next.is_late ? " is-late" : ""}">
@@ -63,7 +64,7 @@
       const notes = [...row.notes];
       if (row.problem && !alert) notes.unshift(row.problem.text);
       if (row.schedule_at && row.schedule_at !== row.at) notes.push(`予約は ${formatWhen(row.schedule_at)}`);
-      if (row.next_check) notes.push(`次に確かめる日は ${formatWhen(row.next_check)}`);
+      if (row.next_check && row.problem?.kind !== "check_due") notes.push(`次に確かめる日は ${formatWhen(row.next_check)}`);
       return `<li class="timeline-row${alert ? " has-problem" : ""}">
         ${renderWhen(row)}
         <div class="timeline-body">

@@ -63,8 +63,8 @@ def _schedule_of(step: dict[str, Any], schedules: dict[str, Schedule | None] | N
     return Schedule("missing" if is_before_run else "ran", step["schedule_at"])
 
 
-def _alert(kind: str, text: str, notify: bool = True) -> dict[str, Any]:
-    return {"kind": kind, "text": text, "notify": notify, "is_alert": True}
+def _finding(kind: str, text: str, *, notify: bool = True, is_alert: bool = True) -> dict[str, Any]:
+    return {"kind": kind, "text": text, "notify": notify, "is_alert": is_alert}
 
 
 def _problem(step: dict[str, Any], at: str | None, schedule: Schedule | None, has_card: bool,
@@ -74,17 +74,17 @@ def _problem(step: dict[str, Any], at: str | None, schedule: Schedule | None, ha
     waits_for_check = is_check_set and step["next_check"] > today
     if schedule and (text := SCHEDULE_VIEWS[schedule.state].problem):
         text += f"（{schedule.error}）" if schedule.error else ""
-        return _alert(f"schedule_{schedule.state}", text)
+        return _finding(f"schedule_{schedule.state}", text)
     if at and _is_past(at, now):
         has_run = schedule and schedule.state == "ran"
-        return _alert("overdue", "予約は動いたが、結果の報告が無い" if has_run else "日時を過ぎたが、完了の報告が無い",
-                      notify=not waits_for_check)
-    if is_check_set and step["next_check"] < today:
-        return _alert("check_overdue", "確かめる日を過ぎた")
-    if step["next_check"] == today:
-        return {**_alert("check_due", "今日確かめる"), "is_alert": False}
+        return _finding("overdue", "予約は動いたが、結果の報告が無い" if has_run else "日時を過ぎたが、完了の報告が無い",
+                        notify=not waits_for_check)
+    if is_check_set and not waits_for_check:
+        if step["next_check"] == today:
+            return _finding("check_due", "今日確かめる", is_alert=False)
+        return _finding("check_overdue", "確かめる日を過ぎた")
     if at and not (schedule or has_card or is_check_set):
-        return _alert("uncovered", "予約もカードも付いていない")
+        return _finding("uncovered", "予約もカードも付いていない")
     return None
 
 
@@ -153,7 +153,7 @@ def _next_step(upcoming: list[dict[str, Any]], today: dt.date) -> dict[str, Any]
         return None
     due = _due(row)
     return {"at": due, "title": row["title"], "is_check": row["at"] is None,
-            "is_late": bool(row["problem"] and row["problem"]["kind"] == "overdue"),
+            "is_late": bool(row["problem"] and row["problem"]["kind"] in ("overdue", "check_overdue")),
             "days_left": (dt.date.fromisoformat(due[:10]) - today).days}
 
 
@@ -199,7 +199,9 @@ def attach_timelines(goals: list[dict[str, Any]], goal_store: GoalStore, cards: 
             timeline = _without_alerts(timeline)
         if goal.get("partial"):
             digest = hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest()
-            timeline = {"next": timeline["next"], "digest": digest,
-                        "problem_count": sum(bool(row["problem"] and row["problem"]["is_alert"]) for row in timeline["upcoming"])}
+            problems = [row["problem"] for row in timeline["upcoming"] if row["problem"]]
+            alert_count = sum(problem["is_alert"] for problem in problems)
+            timeline = {"next": timeline["next"], "digest": digest, "problem_count": alert_count,
+                        "check_today_count": len(problems) - alert_count}
         result.append({**goal, "timeline": timeline})
     return result
