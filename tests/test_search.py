@@ -1,0 +1,54 @@
+"""判断ボードの検索の API テスト。架空のプロジェクトとキーだけを使う。"""
+from __future__ import annotations
+
+import unittest
+import urllib.parse
+
+from tests.test_goals import CARD, GOAL, GoalApiTest
+
+
+class SearchApiTest(unittest.TestCase):
+    setUp = GoalApiTest.setUp
+    _stop = GoalApiTest._stop
+    call = GoalApiTest.call
+
+    def search(self, query):
+        status, res = self.call("GET", f"/api/search?q={urllib.parse.quote(query)}")
+        self.assertEqual(status, 200, res)
+        cards = {c["key"]: c for c in res["cards"]}
+        return cards, res["matched_goal_keys"], [g["key"] for g in res["goals"]]
+
+    def test_finds_active_and_closed_cards_by_body_words(self) -> None:
+        store = self.server.store
+        store.upsert_card("open", {**CARD, "context": "架空の AI 出張手配を試す。"})
+        store.upsert_card("closed", {**CARD, "recommendation": "ＡＩ出張手配は見送る。"})
+        store.withdraw_card("closed")
+
+        cards, _, _ = self.search("ai出張手配")
+
+        self.assertEqual(list(cards), ["open", "closed"])
+        self.assertTrue(cards["closed"]["partial"])
+        self.assertNotIn("partial", cards["open"])
+
+    def test_every_word_must_match_and_numbers_match_exactly(self) -> None:
+        number = self.server.store.get_card("c1")["number"]
+        self.assertEqual(list(self.search("公開範囲 社内")[0]), ["c1"])
+        self.assertEqual(list(self.search("公開範囲 出張")[0]), [])
+        self.assertEqual(list(self.search(f"#{number}")[0]), ["c1"])
+        self.assertEqual(list(self.search(f"#{number}0")[0]), [])
+        self.assertEqual(self.search("  "), ({}, [], []))
+
+    def test_finds_goals_by_description_and_returns_the_goal_of_a_found_card(self) -> None:
+        self.call("PUT", "/api/goals/by-text", {**GOAL, "description": "架空の出張手配を任せられる。"})
+        self.call("PUT", "/api/goals/of-card", GOAL)
+        self.call("POST", "/api/goals/of-card/cards", {"card_key": "c1"})
+
+        _, matched, goals = self.search("出張手配")
+        self.assertEqual((matched, goals), (["by-text"], ["by-text"]))
+
+        _, matched, goals = self.search("公開範囲を選ぶ")
+        self.assertEqual((matched, goals), ([], ["of-card"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

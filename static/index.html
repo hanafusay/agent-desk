@@ -42,6 +42,10 @@
 
     <div class="workspace">
       <aside class="list-pane" aria-label="カード一覧">
+        <div class="search-bar" role="search">
+          <input type="search" id="search-input" class="search-input" placeholder="カードとゴールを検索" aria-label="カードとゴールを検索" autocomplete="off" enterkeyhint="search">
+        </div>
+        <p id="search-summary" class="search-summary" role="status" hidden></p>
         <div id="lane-tabs" class="lane-tabs" role="tablist" aria-label="ボールの種類">
           <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="goal">
             ゴール<span class="lane-count" data-lane-count="goal">–</span>

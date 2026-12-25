@@ -1,0 +1,53 @@
+"""判断ボードのキーワード検索。対応中と閉じたものをまとめて探す。"""
+
+from __future__ import annotations
+
+import unicodedata
+from typing import Any
+
+from app.goals import GOAL_STATUSES, GoalStore
+from app.store import ACTIVE_STATES, CardStore
+
+CARD_TEXT_FIELDS = ("title", "project", "context", "recommendation", "next_action", "decision_note")
+
+
+def _normalize(text: str) -> str:
+    # 全角と半角、大文字と小文字、語の間の空白の違いでは外さない
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _matches(terms: list[str], number: int | None, texts: list[str | None]) -> bool:
+    haystack = "\n".join(_normalize(t) for t in texts if t)
+    return all(term in haystack or term.lstrip("#") == str(number) for term in terms)
+
+
+def _card_texts(card: dict[str, Any]) -> list[str | None]:
+    texts = [card[name] for name in CARD_TEXT_FIELDS]
+    for issue in card["issues"]:
+        texts += [issue.get("question"), issue.get("recommendation")]
+        texts += [s if isinstance(s, str) else " ".join(str(v) for v in s.values())
+                  for s in issue.get("sub_issues") or []]
+    texts += [option.get(name) for option in card["options"] for name in ("label", "effect")]
+    texts += [item.get("body") for item in card["outbound"] or []]
+    return texts
+
+
+def search_board(store: CardStore, goals: GoalStore, query: str) -> dict[str, Any]:
+    """空白で区切った語をすべて含むカードとゴールを返す。
+
+    cards は対応中のものを全文で先に、閉じたものを一覧に出す分だけで後に並べる。
+    goals には、当たったカードが属するゴールも入れる。当たったゴールの key は matched_goal_keys。
+    """
+    terms = [t for t in map(_normalize, query.split()) if t]
+    if not terms:
+        return {"cards": [], "goals": [], "matched_goal_keys": []}
+    matched = [c for c in store.list_cards() if _matches(terms, c["number"], _card_texts(c))]
+    card_keys = {c["key"] for c in matched}
+    cards = [c for c in matched if c["state"] in ACTIVE_STATES]
+    cards += [c for c in store.list_closed_summaries() if c["key"] in card_keys]
+    goal_keys = {g["key"] for g in goals.list() if _matches(terms, g["number"], [g["title"], g["description"]])}
+    summaries = [g for g in goals.list_summaries(GOAL_STATUSES, ())
+                 if g["key"] in goal_keys or card_keys.intersection(g["card_keys"])]
+    summaries.sort(key=lambda g: g["status"] != "active")
+    return {"cards": cards, "goals": summaries,
+            "matched_goal_keys": [g["key"] for g in summaries if g["key"] in goal_keys]}

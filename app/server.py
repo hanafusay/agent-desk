@@ -18,6 +18,7 @@ from typing import Any
 from app.blobs import attachment_size_errors, parse_attachment_ids
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
+from app.search import search_board
 from app.store import ACTIVE_STATES, ANSWERED_STATES, CardStore, ConflictError, NotFoundError, ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -289,6 +290,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "validation_error", "details": ["tab は active か history で指定してください"]})
                 return
             self._send_json(200, {"cards": cards, "goals": self.server.goals.list_summaries(goal_statuses, card_states)})
+            return
+
+        if path == "/api/search":
+            query = (urllib.parse.parse_qs(parsed.query).get("q") or [""])[0]
+            self._send_json(200, search_board(self.server.store, self.server.goals, query))
             return
 
         if path == "/api/goals":

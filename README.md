@@ -19,6 +19,10 @@ Python の標準ライブラリだけで動き、カードは SQLite に保存�
 待ち受けるのはループバックアドレスだけです。
 UI は日本語です。
 
+一覧の上の「カードとゴールを検索」で、対応中と閉じたものをまとめて探せます。
+カードは題・案件名・番号・本文、ゴールはタイトル・説明・番号で当たります。
+空白で区切った語は、すべて含むものだけを出します。
+
 ### 作った理由
 
 複数のエージェントを並行で動かすと、各エージェントがそれぞれのチャットで止まって質問してきます。
@@ -305,6 +309,7 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
 | 削除 | `DELETE /api/cards/{key}` | |
 | 判断ボードの一覧（`tab` は `active` か `history`。`partial` が `true` の項目は一覧に出す分だけで、全文は詳細の API で読む） | `GET /api/board?tab=active` | 判断ボード・`agent-desk` の hook |
+| 検索（`q` の語をすべて含むカードとゴール。当たったゴールの key は `matched_goal_keys`。`goals` には当たったカードが属するゴールも入る） | `GET /api/search?q=` | 判断ボード |
 | ゴールの一覧（紐付くカードの中身つき。`status` はカンマ区切りで複数指定できる） | `GET /api/goals?status=active` | `agent-desk goal list` |
 | ゴールの作成・書き換え | `PUT /api/goals/{key}` | `agent-desk goal put` |
 | ゴールの進捗の追記 | `POST /api/goals/{key}/progress` | `agent-desk goal progress` |
