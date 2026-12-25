@@ -151,9 +151,10 @@ def _next_step(upcoming: list[dict[str, Any]], today: dt.date) -> dict[str, Any]
     row = next((row for row in upcoming if row["step_id"] and _due(row)), None)
     if row is None:
         return None
-    due = _due(row)
-    return {"at": due, "title": row["title"], "is_check": row["at"] is None,
-            "is_late": bool(row["problem"] and row["problem"]["kind"] in ("overdue", "check_overdue")),
+    due, is_check = _due(row), row["at"] is None
+    late_kind = "check_overdue" if is_check else "overdue"
+    return {"at": due, "title": row["title"], "is_check": is_check,
+            "is_late": bool(row["problem"] and row["problem"]["kind"] == late_kind),
             "days_left": (dt.date.fromisoformat(due[:10]) - today).days}
 
 

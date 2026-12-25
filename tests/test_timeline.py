@@ -238,6 +238,8 @@ class TimelineViewTest(StepCase):
         self.assertTrue(self.assert_row("planned", "check_overdue")["problem"]["is_alert"])
         self.assertEqual((self.summary()["problem_count"], self.summary()["check_today_count"]), (1, 0))
         self.assertTrue(self.summary()["next"]["is_late"])
+        self.set_step(1, at=day(9))
+        self.assertEqual((self.summary()["next"]["is_late"], self.summary()["next"]["days_left"]), (False, 9))
 
     def test_order_and_next_step_in_the_list(self) -> None:
         self.add("日時の決まらない作業")
