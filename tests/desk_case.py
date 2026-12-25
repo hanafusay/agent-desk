@@ -28,7 +28,7 @@ FAKE_T3 = """#!/bin/sh
 log="$FAKE_T3_LOG"
 if [ "$2" = "show" ]; then
   for id; do :; done
-  if [ -e "$log.down" ]; then exit 1
+  if [ -e "$log.down" ] || grep -qsx "$id" "$log.unreadable"; then exit 1
   elif grep -qsx "$id" "$log.waiting"; then echo '{"thread": {"activeRunId": "r1", "pendingRequestCount": 1}}'
   elif grep -qsx "$id" "$log.background"; then echo '{"thread": {"activeRunId": null, "pendingBackgroundTasks": [{}]}}'
   elif grep -qsx "$id" "$log.running"; then echo '{"thread": {"activeRunId": "r1"}}'
@@ -39,6 +39,7 @@ if [ "$2" = "show" ]; then
 fi
 body=$(cat)
 if [ "$2" = "start" ]; then
+  if [ -e "$log.slowstart" ]; then sleep 2; fi
   if [ -e "$log.nostart" ]; then echo "起こせない" >&2; exit 1; fi
   echo "$@" >> "$log.args"
   n=$(grep -c '^start' "$log")
@@ -46,6 +47,8 @@ if [ "$2" = "start" ]; then
   if [ -e "$log.running" ]; then echo "t-$((n+1))" >> "$log.running"; fi
   echo "{\\"threadId\\": \\"t-$((n+1))\\"}"
 else
+  if [ -e "$log.nosend" ]; then echo "送れない" >&2; exit 1; fi
+  if [ -e "$log.slowsend" ]; then sleep 2; fi
   printf 'send %s %s\\n' "$3" "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
 fi
 """

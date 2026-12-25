@@ -120,6 +120,70 @@ class WorkerLimitTest(DeskCase):
         self.tick()
         self.assertRegex(self.sends_to("t-3")[1], "止まった担当への続き.*もう1つ")
 
+    def stop_worker_and_queue_a_tell(self):
+        self.fill()
+        self.running("t-2", "t-9")
+        self.spawn("調査2", "調べる")
+        self.running("t-2", "t-4")
+        self.assertIn("待ち行列の1番目", self.run_cli("t-1", "tell", "調査1", "先に頼んだ件").stdout)
+
+    def test_failed_tell_returns_the_requests_that_were_waiting(self):
+        self.stop_worker_and_queue_a_tell()
+        self.running("t-2")
+        (self.tmp / "t3.log.nosend").touch()
+        p = self.run_cli("t-1", "tell", "調査1", "後の件", check=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertRegex(p.stderr.replace("\n", " "), "送れない.*先に頼んだ件.*後の件")
+        self.assertEqual(self.db("SELECT COUNT(*) FROM queue"), [(0,)])
+
+    def test_simultaneous_tells_to_one_worker_are_all_sent(self):
+        (self.tmp / "t3.log.slowsend").touch()
+        for limit in ("0", "2"):
+            self.env["AGENT_DESK_WORKER_LIMIT"] = limit
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(lambda n: self.run_cli("t-1", "tell", "エンジニア1", f"件{n}"), (1, 2)))
+        self.assertEqual(len(self.sends_to("t-2")), 4)
+
+    def test_worker_waiting_for_an_answer_is_told_at_once(self):
+        self.fill()
+        self.spawn("調査2", "調べる", check=False)
+        self.threads_file("waiting", ["t-2"])
+        self.run_cli("t-1", "tell", "エンジニア1", "答え")
+        self.assertEqual(len(self.sends_to("t-2")), 1)
+
+    def test_unreadable_worker_counts_as_running(self):
+        self.fill()
+        self.running("t-2")
+        self.threads_file("unreadable", ["t-3"])
+        self.assertIn("待ち行列の1番目", self.spawn("調査2", "調べる").stdout)
+
+    def test_only_plain_spawns_open_the_edit_tools_when_t3_cannot_be_read(self):
+        (self.tmp / "t3.log.down").touch()
+        self.spawn("調査1", "調べる", "--model", "opus")
+        self.assertEqual(self.db("SELECT spawn_failed_at FROM desks"), [(None,)])
+        self.spawn("調査2", "調べる")
+        self.assertNotEqual(self.db("SELECT spawn_failed_at FROM desks"), [(None,)])
+
+    def test_waiting_name_and_owner_follow_project_registration(self):
+        self.stop_worker_and_queue_a_tell()
+        self.spawn("app-b", "調べる")
+        repo = str(self.git_repo("app-a"))
+        p = self.run_cli("t-1", "project", "add", "app-b", "t-p", "--path", repo, check=False)
+        self.assertIn("使用済み", p.stderr)
+        self.run_cli("t-1", "project", "add", "app-a", "t-p", "--path", repo, "--adopt", "調査1")
+        self.assertIn("待ち行列から外した", self.run_cli("t-p", "close", "調査1").stdout)
+
+    def test_project_removed_while_its_worker_is_starting(self):
+        repo = self.git_repo("app-a")
+        self.run_cli("t-1", "project", "add", "app-a", "t-p", "--path", str(repo))
+        (self.tmp / "t3.log.slowstart").touch()
+        with ThreadPoolExecutor(1) as pool:
+            spawning = pool.submit(self.run_cli, "t-p", "spawn", "実装1", "直す")
+            time.sleep(1.5)
+            self.run_cli("t-1", "project", "remove", "app-a")
+            spawning.result()
+        self.assertEqual(self.db("SELECT project FROM sessions WHERE name='実装1'"), [(None,)])
+
     def test_waiting_worker_is_not_offered_for_cleanup(self):
         self.fill()
         self.run_cli("t-3", "report", "done", "調べた")
