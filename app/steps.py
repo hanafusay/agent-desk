@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.store import UNOPENABLE_HINT, ConflictError, NotFoundError, ValidationError, long_line_errors, now_iso
 
@@ -56,7 +57,7 @@ def _line(field: str, value: Any, errors: list[str]) -> str | None:
     return text or None
 
 
-def _date(field: str, value: Any, errors: list[str]) -> str | None:
+def iso_date(field: str, value: Any, errors: list[str]) -> str | None:
     if value in (None, ""):
         return None
     if isinstance(value, str) and _DATE.match(value):
@@ -70,7 +71,7 @@ def _date(field: str, value: Any, errors: list[str]) -> str | None:
 
 def _when(field: str, value: Any, errors: list[str]) -> str | None:
     if not (isinstance(value, str) and _MINUTE.match(value)):
-        return _date(field, value, errors)
+        return iso_date(field, value, errors)
     try:
         return dt.datetime.fromisoformat(value).strftime("%Y-%m-%dT%H:%M")
     except ValueError:
@@ -78,12 +79,19 @@ def _when(field: str, value: Any, errors: list[str]) -> str | None:
         return None
 
 
+def _opens_from_board(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ("https", "http") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
 def _links(value: Any, errors: list[str]) -> str:
     if not isinstance(value, list) or not all(isinstance(url, str) for url in value):
         errors.append("links は URL の配列で指定してください")
         return "[]"
-    errors.extend(f"links の {url} は、{UNOPENABLE_HINT}" for url in value
-                  if not url.startswith(("https://", "http://")))
+    errors.extend(f"links の {url} は、{UNOPENABLE_HINT}" for url in value if not _opens_from_board(url))
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -96,7 +104,7 @@ def parse_step(payload: Any) -> dict[str, Any]:
     if "at" in payload:
         fields["at"] = _when("at", payload["at"], errors)
     if "next_check" in payload:
-        fields["next_check"] = _date("next_check", payload["next_check"], errors)
+        fields["next_check"] = iso_date("next_check", payload["next_check"], errors)
     if "links" in payload:
         fields["links_json"] = _links(payload["links"], errors)
     if "status" in payload:
@@ -106,6 +114,12 @@ def parse_step(payload: Any) -> dict[str, Any]:
     if errors:
         raise ValidationError(errors)
     return fields
+
+
+def _is_check_after_deadline(step: dict[str, Any]) -> bool:
+    """これから来る期限より後に確かめる日を置くと、期限を過ぎた知らせが確かめる日まで止まる。"""
+    due, check = step.get("at") or step.get("schedule_at"), step.get("next_check")
+    return bool(due and check) and due >= now_iso()[:len(due)] and check > due[:10]
 
 
 def _check(step: dict[str, Any]) -> None:
@@ -119,6 +133,10 @@ def _check(step: dict[str, Any]) -> None:
         errors.append("result は status を done にするときだけ書けます")
     if not is_done and step.get("waiting_on") and not step.get("next_check"):
         errors.append("外の人の作業を待つ工程には next_check（次に確かめる日）が必要です")
+    if not is_done and step.get("at") and step.get("schedule_id"):
+        errors.append("予約の付いた工程の日時は、予約の時刻です。at を外すか、schedule_id を外してください")
+    if not is_done and _is_check_after_deadline(step):
+        errors.append("next_check（次に確かめる日）は、工程の日時と同じ日か、それより前にしてください")
     if step["status"] == "stopped" and not step.get("note"):
         errors.append("止まっている工程には note（理由）が必要です")
     if errors:
@@ -141,8 +159,8 @@ def insert_step(conn: sqlite3.Connection, goal_key: str, fields: dict[str, Any])
         step["done_at"] = at if at and at <= now else now
     _check(step)
     # 応答を受け取れずに同じ登録をやり直しても、工程を2つにしない
-    same = conn.execute("SELECT id FROM goal_steps WHERE goal_key = ? AND title = ? AND at IS ?",
-                        (goal_key, step["title"], step.get("at"))).fetchone()
+    same = conn.execute("SELECT id FROM goal_steps WHERE goal_key = ? AND title = ? AND at IS ? AND schedule_id IS ?",
+                        (goal_key, step["title"], step.get("at"), step.get("schedule_id"))).fetchone()
     if same:
         raise ConflictError(f"同じ日時と題の工程が既にあります（工程 {same['id']}）")
     conn.execute(f"INSERT INTO goal_steps({', '.join(step)}) VALUES ({', '.join('?' * len(step))})", tuple(step.values()))
@@ -152,6 +170,8 @@ def change_step(conn: sqlite3.Connection, goal_key: str, step_id: int, fields: d
     before = _row(conn, goal_key, step_id)
     ts = now_iso()
     changed = {**fields, "updated_at": ts}
+    if fields.get("schedule_id"):
+        changed.setdefault("at", None)
     added = json.loads(fields.get("links_json", "[]"))
     if added:
         # 結果のリンクを足しても、前からあるリンクを残す。空の配列を渡したときだけ全部消す
@@ -160,6 +180,8 @@ def change_step(conn: sqlite3.Connection, goal_key: str, step_id: int, fields: d
         changed |= {"done_at": None, "result": fields.get("result")}
     elif before["status"] != "done":
         changed["done_at"] = ts[:16]
+    elif fields.get("at"):
+        changed["done_at"] = fields["at"]
     _check({**before, **changed})
     conn.execute(f"UPDATE goal_steps SET {', '.join(f'{name} = ?' for name in changed)} WHERE id = ?",
                  (*changed.values(), step_id))
@@ -171,7 +193,7 @@ def delete_step(conn: sqlite3.Connection, goal_key: str, step_id: int) -> None:
 
 
 def pending_steps(conn: sqlite3.Connection, goal_key: str) -> list[sqlite3.Row]:
-    return conn.execute("SELECT id, title FROM goal_steps WHERE goal_key = ? AND status != 'done' ORDER BY id",
+    return conn.execute("SELECT id, title, card_key FROM goal_steps WHERE goal_key = ? AND status != 'done' ORDER BY id",
                         (goal_key,)).fetchall()
 
 

@@ -98,12 +98,11 @@ class TimelineViewTest(StepCase):
         self.assert_row("planned", None)
 
     def test_overdue_boundaries_for_day_and_minute(self) -> None:
-        self.add("架空の作業", "--at", day(0), "--next-check", day(5))
-        self.assert_row("planned", None)
-        for at, state, problem in ((day(-1), "stopped", "overdue"), (minute(minutes=-50), "planned", None),
+        self.add("架空の作業", "--at", day(-1), "--next-check", day(5))
+        for at, state, problem in ((day(0), "planned", None), (day(-1), "stopped", "overdue"), (minute(minutes=-50), "planned", None),
                                    (minute(minutes=-61), "stopped", "overdue")):
             with self.subTest(at=at):
-                self.step("set", "g1", "1", "--at", at)
+                self.set_step(1, at=at)
                 self.assert_row(state, problem)
 
     def test_schedule_gives_the_time_and_follows_changes(self) -> None:
@@ -114,6 +113,19 @@ class TimelineViewTest(StepCase):
         self.assertEqual(self.only()["at"], minute(days=4))
         self.delete_schedule()
         self.assertEqual(self.assert_row("stopped", "schedule_missing")["at"], minute(days=4))
+
+    def test_schedule_added_later_replaces_the_old_date(self) -> None:
+        self.add("架空の作業", "--at", day(-1))
+        self.schedule(minute(days=2))
+        self.step("set", "g1", "1", "--schedule", TASK)
+        self.assertEqual(self.assert_row("scheduled", None)["at"], minute(days=2))
+        self.assertIn("予約の時刻", self.refused("set", "g1", "1", "--at", day(5)))
+
+    def test_schedule_record_of_unknown_shape_does_not_break_the_board(self) -> None:
+        self.schedule(minute(days=1))
+        self.add("架空の作業", "--schedule", TASK)
+        self.schedule(minute(days=1), schedule_json='{"type": "once", "runAt": null}')
+        self.assertIn("予約の今の状態を読めない", self.assert_row("scheduled", None)["notes"])
 
     def test_finished_schedule_never_completes_the_step(self) -> None:
         at = minute(minutes=-10)
@@ -133,7 +145,7 @@ class TimelineViewTest(StepCase):
 
     def test_broken_schedules_stop_the_step(self) -> None:
         self.schedule(minute(days=1))
-        self.add("架空の連絡をする", "--schedule", TASK, "--next-check", day(9))
+        self.add("架空の連絡をする", "--schedule", TASK, "--next-check", day(1))
         past = minute(minutes=-5)
         cases = (({"next_run_at": None, "last_run_at": utc(past), "last_run_status": "failed", "last_run_error": "架空の失敗"},
                   "schedule_failed"),
@@ -177,6 +189,30 @@ class TimelineViewTest(StepCase):
         self.board_call("POST", "c1", "withdraw", {})
         self.assert_row("planned", "uncovered")
 
+    def test_open_card_stays_upcoming_after_its_step_is_done(self) -> None:
+        self.put_card("c1")
+        self.add("架空の承認をもらう", "--card", "c1")
+        self.step("done", "g1", "1", "確かめた")
+        self.assertEqual((self.only()["card"]["key"], self.only()["notes"]), ("c1", ["判断待ち"]))
+
+    def test_card_used_by_an_unfinished_step_cannot_move_to_another_goal(self) -> None:
+        self.put_card("c1")
+        self.add("架空の承認をもらう", "--at", day(2), "--card", "c1")
+        self.run_cli("t-1", "goal", "put", "g2", "別の目的")
+        p = self.run_cli("t-1", "goal", "link", "g2", "c1", "--move", check=False)
+        self.assertIn("先に工程からカードを外してください", p.stderr)
+        self.assert_row("doing", None)
+        self.step("set", "g1", "1", "--card", "none")
+        self.run_cli("t-1", "goal", "link", "g2", "c1", "--move")
+
+    def test_card_of_a_cancelled_goal_can_move(self) -> None:
+        self.put_card("c1")
+        self.add("架空の承認をもらう", "--card", "c1")
+        self.run_cli("t-1", "goal", "cancel", "g1", "--reason", "要らなくなった")
+        self.run_cli("t-1", "goal", "put", "g2", "別の目的")
+        self.run_cli("t-1", "goal", "link", "g2", "c1", "--move")
+        self.assertEqual(self.board_get("/api/goals/g2")[1]["goal"]["card_keys"], ["c1"])
+
     def test_other_cards_of_the_goal_appear_by_themselves(self) -> None:
         self.add("架空の作業", "--at", day(3), "--next-check", day(1))
         for key in ("open", "answered", "withdrawn"):
@@ -215,6 +251,8 @@ class TimelineViewTest(StepCase):
         self.step("done", "g1", "1", "本番の画面で確かめた", "--link", "https://example.slack.com/archives/C0/p1")
         self.assertEqual([link["label"] for link in self.timeline()["past"][0]["links"]], ["PR #12", "Slack"])
         self.assertIn("ボードから開けません", self.refused("add", "g1", "別の作業", "--link", "/Users/example/a.md"))
+        for broken in ("https://example.com：説明", "https://", "https://[example"):
+            self.assertIn("ボードから開けません", self.refused("add", "g1", "別の作業", "--link", broken))
 
 
 class StepWriteTest(StepCase):
@@ -232,6 +270,24 @@ class StepWriteTest(StepCase):
         self.assertIn("理由", self.refused("add", "g1", "架空の作業", "--status", "stopped"))
         self.add("架空の作業", "--at", day(1))
         self.assertIn("既にあります（工程 1）", self.refused("add", "g1", "架空の作業", "--at", day(1)))
+        self.schedule(minute(days=1))
+        self.schedule(minute(days=2), task="scheduled-task:test:2")
+        for task in (TASK, "scheduled-task:test:2"):
+            self.add("架空の作業", "--schedule", task)
+
+    def test_check_date_after_a_coming_deadline_is_refused(self) -> None:
+        self.assertIn("next_check", self.refused("add", "g1", "架空の作業", "--at", day(3), "--next-check", day(4)))
+        self.schedule(minute(days=3))
+        self.assertIn("next_check", self.refused("add", "g1", "架空の作業", "--schedule", TASK, "--next-check", day(4)))
+
+    def test_far_future_date_is_kept(self) -> None:
+        self.add("架空の作業", "--at", "9999-12-31T23:30")
+        self.assert_row("planned", "uncovered")
+
+    def test_date_of_a_finished_step_can_be_corrected(self) -> None:
+        self.add("架空の作業", "--done", "確かめた")
+        self.step("set", "g1", "1", "--at", day(-4))
+        self.assertEqual(self.timeline()["past"][0]["at"], day(-4))
 
     def test_goal_cannot_complete_with_unfinished_steps(self) -> None:
         self.add("架空の作業")

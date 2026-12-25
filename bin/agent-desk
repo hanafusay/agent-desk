@@ -1838,17 +1838,11 @@ def last_progress_or_created_day(g: dict) -> date:
     return max(iso_day(at) for at in [progress[-1]["at"] if progress else g["created_at"], *finished_steps])
 
 
-def is_watched_by_steps(g: dict) -> bool:
-    """残りの工程すべてに日付があれば、tick の remind_steps がその日に知らせる。"""
-    pending = pending_step_rows(g)
-    return bool(pending) and all(row["at"] or row["next_check"] for row in pending)
-
-
 def goal_review_reasons(g: dict, today: date) -> list[str]:
     reasons = []
     if g.get("deadline") and g["deadline"] < today.isoformat():
         reasons.append("期限切れ")
-    if is_watched_by_steps(g):
+    if (g.get("timeline") or {}).get("is_watched"):  # 残りの工程すべてに日付があり、remind_steps がその日に知らせる
         return reasons
     moved = last_progress_or_created_day(g)
     if (today - moved).days >= GOAL_STALE_DAYS:
@@ -2930,11 +2924,11 @@ def add_step_parsers(parser) -> None:
     add.add_argument("title", help="やることを1行で")
     change.add_argument("--title")
     for sp in (add, change):
-        sp.add_argument("--at", help="YYYY-MM-DD か YYYY-MM-DDTHH:MM。省くと予約の時刻を使う")
-        sp.add_argument("--schedule", help="T3 の1回だけの予約の scheduledTaskId")
+        sp.add_argument("--at", help="YYYY-MM-DD か YYYY-MM-DDTHH:MM。予約を付けた工程には書かない")
+        sp.add_argument("--schedule", help="T3 の1回だけの予約の scheduledTaskId。工程の日時は予約の時刻になる")
         sp.add_argument("--card", help="判断カードの key。ゴールに付いていなければ、一緒に付ける")
         sp.add_argument("--waiting-on", help="待っている外の人。--next-check も要る")
-        sp.add_argument("--next-check", help="次に確かめる日。YYYY-MM-DD")
+        sp.add_argument("--next-check", help="次に確かめる日。YYYY-MM-DD。まだ来ていない工程の日時より後にはできない")
         sp.add_argument("--note", help="補足を1行で。止まっている工程では理由")
         sp.add_argument("--status", choices=["planned", "doing", "stopped"])
     for sp in (add, change, done):

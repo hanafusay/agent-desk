@@ -9,22 +9,20 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
-import re
 import sqlite3
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from app.numbers import allocate_item_number, init_item_numbers
-from app.steps import (STEPS_SCHEMA_SQL, change_step, delete_step, insert_step, parse_step, pending_steps,
-                       steps_by_goal)
+from app.steps import (STEPS_SCHEMA_SQL, change_step, delete_step, insert_step, iso_date, parse_step,
+                       pending_steps, steps_by_goal)
 from app.store import (ConflictError, NotFoundError, ValidationError, local_now, long_line_errors, now_iso,
                        parse_reply_to)
 
 GOAL_STATUSES = ("active", "completed", "cancelled")
 # 判断ボードから orchestrator へ送る「閉じてほしい」の種類。ボードはゴールを直接閉じない
 CLOSE_OPTIONS = {"complete": "完了にする", "cancel": "やめる"}
-_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS goals (
@@ -73,19 +71,6 @@ def _one_line(field: str, value: Any, errors: list[str], required: bool) -> str 
         errors.append(f"{field} は1行で書いてください")
     errors.extend(long_line_errors(field, text))
     return text
-
-
-def _date(field: str, value: Any, errors: list[str]) -> str | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, str) and _ISO_DATE.match(value):
-        try:
-            dt.date.fromisoformat(value)
-            return value
-        except ValueError:
-            pass
-    errors.append(f"{field} は実在する日付を YYYY-MM-DD で指定してください")
-    return None
 
 
 def _optional_text(field: str, value: Any, errors: list[str]) -> str | None:
@@ -228,7 +213,7 @@ class GoalStore:
         if "description" in payload:
             fields["description"] = _optional_text("description", payload["description"], errors) or ""
         if "deadline" in payload:
-            fields["deadline"] = _date("deadline", payload["deadline"], errors)
+            fields["deadline"] = iso_date("deadline", payload["deadline"], errors)
         for name in ("done_when", "verify_at"):
             if name in payload:
                 fields[name] = _optional_text(name, payload[name], errors)
@@ -275,7 +260,7 @@ class GoalStore:
         if not isinstance(payload, dict) or "next_check" not in payload:
             raise ValidationError(["next_check は必須です（日付か null）"])
         errors: list[str] = []
-        value = _date("next_check", payload["next_check"], errors)
+        value = iso_date("next_check", payload["next_check"], errors)
         if errors:
             raise ValidationError(errors)
         with self._lock, self._connect() as conn:
@@ -303,13 +288,18 @@ class GoalStore:
         if conn.execute("SELECT 1 FROM cards WHERE key = ?", (card_key,)).fetchone() is None:
             raise NotFoundError(f"card not found: {card_key}")
         ts = now_iso()
-        for other in conn.execute("SELECT key, card_keys_json FROM goals WHERE key != ?", (key,)).fetchall():
+        for other in conn.execute("SELECT key, status, card_keys_json FROM goals WHERE key != ?", (key,)).fetchall():
             other_keys = json.loads(other["card_keys_json"])
             if card_key not in other_keys:
                 continue
             if not move:
                 raise ConflictError(f"カード {card_key} は既にゴール {other['key']} に紐付いています。"
-                                    "付け替えるときは move を指定してください")
+                                    "付け替えるときは move を指定してください（goal link --move）")
+            steps = pending_steps(conn, other["key"]) if other["status"] == "active" else []
+            in_use = next((step for step in steps if step["card_key"] == card_key), None)
+            if in_use:
+                raise ConflictError(f"カード {card_key} はゴール {other['key']} の工程 {in_use['id']}「{in_use['title']}」が"
+                                    "使っています。先に工程からカードを外してください")
             other_keys.remove(card_key)
             conn.execute("UPDATE goals SET card_keys_json = ?, updated_at = ? WHERE key = ?",
                          (json.dumps(other_keys, ensure_ascii=False), ts, other["key"]))
@@ -349,11 +339,11 @@ class GoalStore:
         with self._lock, self._connect() as conn:
             return steps_by_goal(conn, list(keys))
 
-    def remember_schedule_times(self, times: dict[int, str]) -> None:
+    def remember_schedule_times(self, times: dict[str, str]) -> None:
         """T3 は動き終えた予約を消すので、最後に見た日時を工程に残す。"""
         with self._lock, self._connect() as conn:
-            conn.executemany("UPDATE goal_steps SET schedule_at = ? WHERE id = ?",
-                             [(at, step_id) for step_id, at in times.items()])
+            conn.executemany("UPDATE goal_steps SET schedule_at = ? WHERE schedule_id = ? AND status != 'done'",
+                             [(at, schedule_id) for schedule_id, at in times.items()])
 
     def complete(self, key: str, reason: Any) -> dict[str, Any]:
         """completed にする。理由（利用者の明言か、確認した結果）を進捗の最後に残す。"""
