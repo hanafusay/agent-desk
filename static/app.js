@@ -41,7 +41,7 @@
   const { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber } = window.DecisionInboxApi;
   const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
-  const outbound = window.DecisionInboxOutbound.create({ api, showToast, escapeHtml, onCardChanged: showChangedCard });
+  const outbound = window.DecisionInboxOutbound.create({ api, showToast, escapeHtml, onCardChanged: refreshCardKeepingSelection });
 
   const OTHER_OPTION_ID = "__other__";
 
@@ -1159,8 +1159,7 @@
     noteEl.setAttribute("aria-label", `補足${noteRequirementLabel(selected)}`);
   }
 
-  // 編集した本文が検索に当たらなくなっても、同じカードを開いたままにする
-  async function showChangedCard(key, changed) {
+  async function refreshCardKeepingSelection(key, changed) {
     try {
       const card = changed || (await api("GET", `/api/cards/${encodeURIComponent(key)}`)).card;
       state.cards = state.cards.map((c) => (c.key === key ? card : c));
@@ -1258,7 +1257,7 @@
       await loadCards({ advanceAfterKey: card.key });
     } catch (err) {
       showToast(`判断の確定に失敗しました: ${err.message}`);
-      await showChangedCard(card.key);
+      await refreshCardKeepingSelection(card.key);
     }
   }
 

@@ -15,7 +15,7 @@ from typing import Any, Iterable, Iterator, Sequence
 
 from app.blobs import attachment_size_errors, sniff_media, write_blob
 from app.numbers import allocate_item_number, init_item_numbers
-from app.outbound import STATUS_REMOVED, apply_edit, carry_edits, has_unresolved
+from app.outbound import STATUS_REMOVED, Edit, Item, apply_edit, carry_edits, has_unresolved
 
 VALID_STATES = ("open", "decided", "delivered", "failed", "snoozed", "withdrawn")
 ACTIVE_STATES = ("open", "decided", "failed")
@@ -903,21 +903,20 @@ class CardStore:
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
 
-    def edit_outbound(self, key: str, index: Any, expected: Any, body: Any) -> dict[str, Any]:
-        """外部送信案1件の本文を、判断する人が書いた body にする。expected は、書き直す前に画面で見ていた送信案。"""
+    def edit_outbound(self, key: str, index: Any, expected_item: Any, body: Any) -> dict[str, Any]:
         new_body = _non_empty_str(body)
         errors = []
         if new_body is None:
             errors.append("body は空にできません")
         if type(index) is not int:
             errors.append("index は整数で指定してください")
-        if not isinstance(expected, dict):
+        if not isinstance(expected_item, dict):
             errors.append("expected はオブジェクトで指定してください")
         if errors:
             raise ValidationError(errors)
         with self._lock, self._connect() as conn:
             card = self._card_for_outbound_edit(conn, key)
-            same = [i for i, item in enumerate(card["outbound"]) if item == expected]
+            same = [i for i, item in enumerate(card["outbound"]) if item == expected_item]
             if not same:
                 raise ConflictError("編集している間に、担当が外部送信案を登録し直しました")
             target = index if index in same else same[0]
@@ -925,7 +924,6 @@ class CardStore:
             return self._save_outbound(conn, key, outbound, edits)
 
     def discard_removed_edit(self, key: str, edit: Any) -> dict[str, Any]:
-        """担当が外した送信案に残っている書き直しを消す。edit は、画面で見ていた書き直しの記録。"""
         with self._lock, self._connect() as conn:
             card = self._card_for_outbound_edit(conn, key)
             edits = card["outbound_edits"]
@@ -943,7 +941,7 @@ class CardStore:
         return card
 
     def _save_outbound(
-        self, conn: sqlite3.Connection, key: str, outbound: list[dict[str, str]], edits: list[dict[str, Any]]
+        self, conn: sqlite3.Connection, key: str, outbound: list[Item], edits: list[Edit]
     ) -> dict[str, Any]:
         conn.execute(
             "UPDATE cards SET outbound_json = ?, outbound_hash = ?, outbound_edits_json = ?, updated_at = ? WHERE key = ?",

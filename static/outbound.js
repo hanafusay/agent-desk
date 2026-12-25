@@ -6,8 +6,7 @@
   const editAt = (card, index) => card.outbound_edits.find((e) => e.index === index);
   const isRewritten = (edit) => edit?.status === "applied" && edit.body !== edit.draft_body;
 
-  // 編集中に担当が登録し直したカードから、同じ宛先の送信案を探す
-  function relocate(outbound, index, expected) {
+  function findSameDestination(outbound, index, expected) {
     const same = outbound
       .map((item, i) => ({ item, index: i }))
       .filter(({ item }) => item.channel === expected.channel && item.to === expected.to);
@@ -204,14 +203,13 @@
       close();
     }
 
-    // 編集中の内容を、担当が登録し直した送信案に付け替える。もう保存できなければ false
-    async function followNewDraft(target) {
+    async function rebaseOrReportUnsavable(target) {
       const { card } = await api("GET", cardPath(target.key));
       if (!isEditable(card)) {
         showNotice("このカードは判断待ちではなくなったため、保存できません。必要なら、本文をコピーしてから閉じてください。");
         return false;
       }
-      const found = relocate(card.outbound, target.index, target.expected);
+      const found = findSameDestination(card.outbound, target.index, target.expected);
       if (!found) {
         showNotice("編集している間に、担当がこの送信案を外したため、保存できません。必要なら、本文をコピーしてから閉じてください。");
         return false;
@@ -248,7 +246,7 @@
       } catch (err) {
         try {
           if (err.status !== 409) throw err;
-          canSave = await followNewDraft(target);
+          canSave = await rebaseOrReportUnsavable(target);
         } catch (failure) {
           showNotice(`保存できませんでした: ${failure.message}。編集した内容は残っています。`);
         }
@@ -265,7 +263,7 @@
     saveBtn.addEventListener("click", save);
     byId("edit-cancel-btn").addEventListener("click", cancel);
     modal.addEventListener("keydown", (e) => {
-      // Safari は変換を確定・取り消すキーを isComposing なしの 229 で送る
+      // Safari は変換中のキーを isComposing なしの 229 で送ることがある
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
@@ -279,7 +277,7 @@
     return { sectionHtml, confirmHtml, bind, blocksDecision, isOpen: () => editing !== null };
   }
 
-  const exported = { create, relocate };
+  const exported = { create, findSameDestination };
   root.DecisionInboxOutbound = exported;
   if (typeof module !== "undefined" && module.exports) {
     module.exports = exported;

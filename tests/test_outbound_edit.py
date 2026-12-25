@@ -190,18 +190,18 @@ class OutboundEditTest(unittest.TestCase):
 
 NODE_SCRIPT = r"""
 const assert = require("node:assert/strict");
-const { relocate } = require(process.argv[1]);
+const { findSameDestination } = require(process.argv[1]);
 const a = { channel: "Slack", to: "#a", body: "1" };
 const b = { channel: "Slack", to: "#b", body: "2" };
-assert.deepEqual(relocate([b, a], 0, a), { index: 1, item: a });
-assert.deepEqual(relocate([{ ...a, body: "9" }, b], 0, a), { index: 0, item: { ...a, body: "9" } });
-assert.deepEqual(relocate([{ ...a, body: "9" }, { ...a, body: "8" }], 1, a).index, 1);
-assert.equal(relocate([b], 0, a), null);
+assert.deepEqual(findSameDestination([b, a], 0, a), { index: 1, item: a });
+assert.deepEqual(findSameDestination([{ ...a, body: "9" }, b], 0, a), { index: 0, item: { ...a, body: "9" } });
+assert.deepEqual(findSameDestination([{ ...a, body: "9" }, { ...a, body: "8" }], 1, a).index, 1);
+assert.equal(findSameDestination([b], 0, a), null);
 """
 
 
 @unittest.skipUnless(shutil.which("node"), "node が無い")
-class RelocateTest(unittest.TestCase):
+class FindSameDestinationTest(unittest.TestCase):
     def test_editor_finds_the_same_destination_after_a_reput(self) -> None:
         proc = subprocess.run(
             ["node", "-e", NODE_SCRIPT, str(ROOT / "static" / "outbound.js")], capture_output=True, text=True, timeout=30
