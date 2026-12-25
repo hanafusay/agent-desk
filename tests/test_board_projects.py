@@ -1,4 +1,3 @@
-"""判断ボードをプロジェクトで絞るテスト。desk の記録は、本物の CLI で一時 DB に作る。"""
 from __future__ import annotations
 
 import unittest

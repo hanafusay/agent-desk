@@ -4,11 +4,9 @@
   const state = {
     tab: "active",
     lane: "decision",
-    // どちらかが空でなければ絞り込み中で、cards と goals には両方のタブの結果が入る
     query: "",
     project: "",
     projects: [],
-    // 絞り込み中だけ、当たったゴールの key。goals には当たったカードが属するゴールも入るため
     matchedGoalKeys: null,
     cards: [],
     goals: [],
@@ -340,7 +338,6 @@
     return itemsIn(state.tab, state.lane);
   }
 
-  // 絞り込みの結果に無いものを開くときは、一覧のタブを変えない
   function showPlaceOf(item) {
     if (isFiltering() && !listedItems().some((listed) => listed.key === item.key)) return;
     const { tab, lane } = placeOf(item);
@@ -365,7 +362,6 @@
     return listedItems().find((item) => numbers.some((term) => term.replace("#", "") === String(item.number)));
   }
 
-  // 今のタブが空なら結果のあるタブを全部出す。空でなくても、番号の一致したものが別のタブにあればそのタブを出す
   function otherTabButtons() {
     if (!isFiltering()) return [];
     const buttons = [];
@@ -1427,8 +1423,8 @@
         }
       }
 
-      // 補足を書いている間に条件から外れても、書いているカードを開いたままにする
-      if (filtering && prevSelected?.key === state.selectedKey && state.noteByKey[state.selectedKey] && !selectedListItem()) {
+      const isWritingNote = prevSelected?.key === state.selectedKey && Boolean(state.noteByKey[state.selectedKey]);
+      if (filtering && isWritingNote && !selectedListItem()) {
         state.directItem = prevSelected;
       }
       ensureSelection();
@@ -1705,7 +1701,6 @@
   function setTab(tab, lane = DEFAULT_LANE[tab]) {
     state.routeSeq += 1;
     setMobileView("list");
-    // 絞り込み中は、両方のタブの結果を読み込み済み
     if (isFiltering()) {
       showLane(tab, lane);
       return;
@@ -1878,7 +1873,6 @@
   state.pollTimer = setInterval(() => {
     const awaitingReply =
       state.cards.some((c) => c.state === "decided") || state.goals.some((g) => g.close_request?.state === "decided");
-    // 絞り込みは閉じたものまで読んで重いので、返送の結果を待つ間のほかは間隔を空ける
     const filteredDue = awaitingReply || Date.now() - state.lastLoadedAt >= FILTERED_POLL_MS;
     const needsPoll = !state.loaded || (isFiltering() ? filteredDue : state.tab === "active");
     if (needsPoll && state.loadsInFlight === 0 && document.visibilityState === "visible" && els.confirmModal.hidden) {

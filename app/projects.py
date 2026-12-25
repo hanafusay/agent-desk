@@ -1,9 +1,3 @@
-"""カードとゴールがどのプロジェクトのものかを、desk の記録から決める。
-
-文字の似かたでは推測しない。使うのは、プロジェクト別オーケストレーターの登録、ゴールの担当、
-orchestrator の引き継ぎの記録だけで、どれからも決まらないものは OTHER にする。
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -16,7 +10,6 @@ from typing import Any
 
 ORCHESTRATOR = "振り分け役"
 OTHER = "その他"
-# bin/agent-desk の _commit_handover が event の本文に書く行
 _OLD_ORCHESTRATOR = re.compile(r"^旧 orchestrator: (\S+)$", re.MULTILINE)
 
 
@@ -39,10 +32,9 @@ class Projects:
     def of_goal(self, goal: dict[str, Any]) -> str:
         return self._registered_of_goal(goal) or self._unregistered(_reply_thread(goal))
 
-    def of_card(self, thread: str | None, goal: dict[str, Any] | None) -> str:
-        """goal はカードを紐付けたゴール。"""
-        return (self.by_thread.get(thread) or self._registered_of_goal(goal)
-                or self._unregistered(thread, _reply_thread(goal)))
+    def of_card(self, thread: str | None, linked_goal: dict[str, Any] | None) -> str:
+        return (self.by_thread.get(thread) or self._registered_of_goal(linked_goal)
+                or self._unregistered(thread, _reply_thread(linked_goal)))
 
 
 def _connect(desk_db: Path) -> contextlib.closing[sqlite3.Connection]:

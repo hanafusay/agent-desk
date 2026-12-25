@@ -50,7 +50,6 @@ def search_board(store: CardStore, goals: GoalStore, query: str, project: str = 
     if not terms and not project:
         return {"cards": [], "goals": [], "matched_goal_keys": []}
 
-    # 言葉が無ければ、重い閉じたカードの本文は読まない
     full_cards = store.list_cards(None if terms else list(ACTIVE_STATES))
     active = [c for c in full_cards if c["state"] in ACTIVE_STATES]
     active_keys = {c["key"] for c in active}
