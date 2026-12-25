@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
@@ -45,6 +46,7 @@ CLEANUP_INTERVAL_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_INTERVAL_SECON
 CLEANUP_RESEND_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_RESEND_SECONDS", str(6 * 3600)))
 INTAKE_SCRIPT = os.path.expanduser(os.environ.get("AGENT_DESK_INTAKE_SCRIPT", "").strip())
 INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
+SWEEP_STUCK_SECONDS = int(os.environ.get("AGENT_DESK_SWEEP_STUCK_SECONDS", "3600"))
 # orchestrator を起こす最初の依頼の1行目に置くコマンド。利用者のオーケストレーターモードを始める Skill の呼び出し
 ORCHESTRATOR_MODE_COMMAND = "/dev:orchestrator-mode"
 ORCHESTRATOR_WRITABLE_DIRS_FILE = Path("~/.config/agent-desk/orchestrator-writable-dirs").expanduser()
@@ -89,6 +91,10 @@ CREATE TABLE IF NOT EXISTS desks (
   woken_event_id INTEGER NOT NULL DEFAULT 0,
   cleanup_at REAL NOT NULL DEFAULT 0,
   sweep_at REAL NOT NULL DEFAULT 0,
+  -- 見回りの担当のスレッド、担当へ最後に頼んだ時刻、次に頼む範囲の始まり
+  sweep_thread TEXT,
+  sweep_asked_at REAL NOT NULL DEFAULT 0,
+  sweep_since REAL NOT NULL DEFAULT 0,
   goal_full_month TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -123,6 +129,11 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS intake_items (
   key TEXT PRIMARY KEY,
   event_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sweep_notices (
+  card_key TEXT NOT NULL,
+  post_url TEXT NOT NULL,
+  PRIMARY KEY (card_key, post_url)
 );
 CREATE TABLE IF NOT EXISTS decision_cards (
   desk_id TEXT NOT NULL REFERENCES desks(id),
@@ -203,7 +214,8 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     add_columns(conn, "desks", {"woken_event_id": "INTEGER NOT NULL DEFAULT 0",
                                 "cleanup_at": "REAL NOT NULL DEFAULT 0", "sweep_at": "REAL NOT NULL DEFAULT 0",
-                                "goal_full_month": "TEXT", "spawn_failed_at": "REAL"})
+                                "goal_full_month": "TEXT", "spawn_failed_at": "REAL", "sweep_thread": "TEXT",
+                                "sweep_asked_at": "REAL NOT NULL DEFAULT 0", "sweep_since": "REAL NOT NULL DEFAULT 0"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL", "request_to": "TEXT",
                                  "request_id": "INTEGER", "workers": "TEXT"})
     add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
@@ -1166,7 +1178,8 @@ def remind_workers(conn, desk, now: float) -> None:
     for w in workers:
         last = conn.execute("SELECT * FROM events WHERE desk_id=? AND actor=? AND request_id IS NULL ORDER BY id DESC LIMIT 1",
                             (desk_id, actor_of(w))).fetchone()
-        cycling = w["cycle_at"] is not None and w["cycle_at"] + CYCLE_RESIDENT_SECONDS >= now
+        cycling = w["thread_id"] == desk["sweep_thread"] or (
+            w["cycle_at"] is not None and w["cycle_at"] + CYCLE_RESIDENT_SECONDS >= now)
         if cycling and not (last and last["kind"] in ("blocked", "failed")):
             continue
         if last and last["kind"] == "done":
@@ -1540,22 +1553,31 @@ def cmd_cycle(args) -> None:
         info = t3_thread_info(w["thread_id"])
         if info is None:
             raise SystemExit(f"T3 のスレッド {w['thread_id']} を読めない。")
-        if t3_is_busy(info):
-            if w["cycle_at"] is None:
-                conn.execute("UPDATE sessions SET cycle_at=? WHERE thread_id=?", (now, w["thread_id"]))
-            elif now - w["cycle_at"] >= args.max_busy:
-                alert_cycle(conn, w, f"巡回が{args.max_busy // 60}分を超えて終わらない")
-            return
-        failures = w["cycle_failures"] + 1 if info.get("status") in SILENT_FAILED_STATUSES else 0
-        conn.execute("UPDATE sessions SET cycle_at=?, cycle_failures=? WHERE thread_id=?",
-                     (now, failures, w["thread_id"]))
-        waits = start_or_describe_wait(conn, enqueue_or_append(conn, w["desk_id"], w["name"], prompt, w["project"]))
-        if failures >= 2:
-            alert_cycle(conn, w, f"巡回が{failures}回続けて途中で止まった（T3: {info['status']}）")
-        elif not failures and not waits and w["cycle_alert_event"] is not None:
-            conn.execute("UPDATE sessions SET cycle_alert_event=NULL WHERE thread_id=?", (w["thread_id"],))
-            add_event(conn, w["desk_id"], actor_of(w), "progress", "止まっていた巡回が再開した",
-                      request_id=w["cycle_alert_event"])
+        run_cycle(conn, w, info, prompt, args.max_busy, now)
+
+
+def run_cycle(conn, w, info: dict, prompt: str, max_busy: int, now: float, unfinished: bool = False) -> bool:
+    """巡回を1回分頼み、頼んだかを返す。前の回がまだ動いていれば頼まない。
+
+    unfinished は、T3 では終わっていても、前の回が終わりの記録まで進まなかったとき。
+    """
+    if t3_is_busy(info):
+        if w["cycle_at"] is None:
+            conn.execute("UPDATE sessions SET cycle_at=? WHERE thread_id=?", (now, w["thread_id"]))
+        elif now - w["cycle_at"] >= max_busy:
+            alert_cycle(conn, w, f"巡回が{max_busy // 60}分を超えて終わらない")
+        return False
+    failures = w["cycle_failures"] + 1 if unfinished or info.get("status") in SILENT_FAILED_STATUSES else 0
+    conn.execute("UPDATE sessions SET cycle_at=?, cycle_failures=? WHERE thread_id=?",
+                 (now, failures, w["thread_id"]))
+    waits = start_or_describe_wait(conn, enqueue_or_append(conn, w["desk_id"], w["name"], prompt, w["project"]))
+    if failures >= 2:
+        alert_cycle(conn, w, f"巡回が{failures}回続けて途中で止まった（T3: {info.get('status')}）")
+    elif not failures and not waits and w["cycle_alert_event"] is not None:
+        conn.execute("UPDATE sessions SET cycle_alert_event=NULL WHERE thread_id=?", (w["thread_id"],))
+        add_event(conn, w["desk_id"], actor_of(w), "progress", "止まっていた巡回が再開した",
+                  request_id=w["cycle_alert_event"])
+    return True
 
 
 def alert_cycle(conn, w, reason: str) -> None:
@@ -1675,7 +1697,8 @@ def cmd_role(args) -> None:
 def role_and_context(conn, sess) -> str:
     project = project_of_thread(conn, sess["thread_id"])
     if not project and sess["role"] != "orchestrator":
-        return role_text(sess["role"])
+        is_sweeper = desk_of(conn, sess["desk_id"])["sweep_thread"] == sess["thread_id"]
+        return "\n".join([role_text(sess["role"]), *([role_text("sweep")] if is_sweeper else [])])
     receiver = intake_project(conn, sess["desk_id"])
     name = project["name"] if project else None
     receives = name == (receiver["name"] if receiver else None)
@@ -1786,6 +1809,7 @@ def cmd_intake(args) -> None:
     intake.py poll が出どころを見て台帳へ入れ、期限と再確認の知らせを出す。
     依頼にするのは、台帳で new・routed のまま desk にまだ渡していない件（受付を受け持つ側が Slack などから add した件も含む）と、
     期限・再確認・出どころの失敗の知らせ。見極め（要るか、誰に任せるか）は受け取った側がする。
+    コネクタでしか読めない出どころは、30分ごとに見回りの担当へ直接頼む。
     """
     require_intake_script()
     with connect() as conn:
@@ -1815,13 +1839,224 @@ def cmd_intake(args) -> None:
         if ids:
             lines.append(f"[agent-desk] intake: 受付から {len(ids)} 件 (event {', '.join(map(str, ids))})。"
                          "`agent-desk show <event>` で読み、見極める。")
-        if now - desk["sweep_at"] >= INTAKE_SWEEP_SECONDS:
-            conn.execute("UPDATE desks SET sweep_at=? WHERE id=?", (now, desk["id"]))
-            lines.append("[agent-desk] intake sweep: コネクタでしか読めない出どころ（Slack など）の新着を確かめる。")
         if lines:
             lines.append(f"進め方は `agent-desk role` で読む。台帳のスクリプト: {INTAKE_SCRIPT}")
             receiver = deliver_intake(conn, desk, project, ids, lines)
             print(f"受付から {len(ids)} 件を desk {desk['id']} の {receiver} に渡した。")
+        sweep_if_due(conn, desk, project, now)
+
+
+# ---------- 見回り ----------
+
+def sweep_if_due(conn, desk, receiver, now: float) -> None:
+    if now - desk["sweep_at"] < INTAKE_SWEEP_SECONDS:
+        return
+    # intake は jobd とスタンプの受付の2か所から呼ばれる。同時に動いても1回だけ頼むよう、時刻を先に書き換えた側が頼む
+    if not conn.execute("UPDATE desks SET sweep_at=? WHERE id=? AND sweep_at=?",
+                        (now, desk["id"], desk["sweep_at"])).rowcount:
+        return
+    handled = False
+    try:
+        handled = ask_sweeper(conn, desk, now)
+    except (SystemExit, subprocess.SubprocessError, OSError) as e:
+        to = deliver_intake(conn, desk, receiver, [], [
+            f"[agent-desk] sweep を頼めない: {e}",
+            "このままでは Slack の見回りが止まる。直し方は `agent-desk role` の「見回り」で読む。"])
+        print(f"見回りを担当へ頼めないことを {to} に知らせた: {e}", file=sys.stderr)
+        handled = True
+    finally:
+        if not handled:
+            conn.execute("UPDATE desks SET sweep_at=? WHERE id=?", (desk["sweep_at"], desk["id"]))
+
+
+def ask_sweeper(conn, desk, now: float) -> bool:
+    w = session_of(conn, desk["sweep_thread"])
+    if not w:
+        raise SystemExit("見回りの担当が決まっていない")
+    if w["closed_at"]:
+        raise SystemExit(f"見回りの担当 {w['name']} は片付け済み")
+    if item := queued(conn, desk["id"], w["name"]):
+        if now - item["at"] >= SWEEP_STUCK_SECONDS:
+            raise SystemExit(f"見回りの担当 {w['name']} が、待ち行列で{SWEEP_STUCK_SECONDS // 60}分以上待っている")
+        return False
+    info = t3_thread_info(w["thread_id"])
+    if info is None or info.get("archived"):
+        raise SystemExit(f"見回りの担当 {w['name']} のスレッドが T3 で{'読めない' if info is None else 'アーカイブされている'}")
+    if not t3_is_busy(info):
+        reset_worker_model(w, info)
+    since = datetime.fromtimestamp(desk["sweep_since"]).strftime("%Y-%m-%d %H:%M")
+    asked = run_cycle(conn, w, info,
+                      f"[agent-desk] sweep: {since} から今までの Slack と、答え待ちのカードを見回る。"
+                      "進め方は `agent-desk role` の「見回り」のとおり（この会話で読んでいれば読み直さない）。"
+                      f"台帳のスクリプト: {INTAKE_SCRIPT}",
+                      SWEEP_STUCK_SECONDS, now, unfinished=desk["sweep_since"] < desk["sweep_asked_at"])
+    if asked:
+        conn.execute("UPDATE desks SET sweep_asked_at=? WHERE id=?", (now, desk["id"]))
+        print(f"見回りを {w['name']} に頼んだ。")
+    return asked
+
+
+def reset_worker_model(w, info: dict) -> None:
+    """定期の見回りが高いモデルで動き続けないよう、worker の既定のモデルと違えば戻す。"""
+    args = t3_start_args("worker")
+    if "--model" not in args or not info.get("model") or args[args.index("--model") + 1] in info["model"]:
+        return
+    proc = subprocess.run([T3_BIN, "thread", "configure", w["thread_id"], *args],
+                          text=True, capture_output=True, timeout=30)
+    if proc.returncode != 0:
+        raise SystemExit(f"見回りの担当 {w['name']} のモデルを {info['model']} から既定へ戻せない: "
+                         f"{(proc.stderr or proc.stdout).strip()}")
+
+
+class SlackPost(NamedTuple):
+    url: str
+    channel: str
+    thread_ts: str
+    at: float
+
+    @property
+    def thread(self) -> tuple[str, str]:
+        return self.channel, self.thread_ts
+
+
+SLACK_POST_RE = re.compile(r"https://[a-z0-9-]+\.slack\.com/archives/([A-Z0-9]+)/p(\d{10})(\d{6})"
+                           r"(?:\?[A-Za-z0-9_.=&%-]*)?")
+SLACK_CHANNEL_RE = re.compile(r"(?<![A-Z0-9])[CDG][A-Z0-9]{8,}(?![A-Z0-9])")
+SLACK_TS_RE = re.compile(r"(?<!\d)\d{10}\.\d{6}(?!\d)")
+
+
+def slack_posts(text: str) -> list[SlackPost]:
+    posts = []
+    for m in SLACK_POST_RE.finditer(text):
+        ts = f"{m[2]}.{m[3]}"
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(m[0]).query)
+        posts.append(SlackPost(m[0], m[1], query.get("thread_ts", [ts])[0], float(ts)))
+    return posts
+
+
+def slack_threads(card: dict) -> dict[tuple[str, str], str]:
+    """カードが指す Slack のスレッドと、カードに書かれた場所。送る本文の中のリンクは、別の話題のことがあるため見ない。"""
+    destinations = [f"{o.get('channel', '')} {o.get('to', '')}" for o in card.get("outbound") or []]
+    text = json.dumps([card.get("sources"), card.get("issue_url"), card.get("context"), card.get("recommendation"),
+                       card.get("issues"), destinations], ensure_ascii=False)
+    threads = {}
+    for post in slack_posts(text):
+        threads.setdefault(post.thread, post.url)
+    for to in destinations:
+        channels, stamps = SLACK_CHANNEL_RE.findall(to), SLACK_TS_RE.findall(to)
+        if len(channels) == 1 and len(stamps) == 1:
+            threads.setdefault((channels[0], stamps[0]), f"チャンネル {channels[0]} のスレッド {stamps[0]}")
+    return threads
+
+
+def cmd_sweep(args) -> None:
+    with connect() as conn:
+        if args.sweep_cmd == "assign":
+            assign_sweeper(conn, args.name)
+            return
+        sess = me(conn)
+        desk = desk_of(conn, sess["desk_id"])
+        if desk["sweep_thread"] != sess["thread_id"]:
+            raise SystemExit("この操作は見回りの担当だけが使う。")
+        if args.sweep_cmd == "cards":
+            print(open_slack_cards(conn))
+        elif args.sweep_cmd == "close":
+            close_replied_card(conn, desk, sess, args.key, args.reply, args.reason)
+        elif args.sweep_cmd == "tell":
+            tell_card_owner(conn, desk, sess, args.key, args.post, args.reason)
+        else:
+            conn.execute("UPDATE desks SET sweep_since=MAX(sweep_since,sweep_asked_at) WHERE id=?", (desk["id"],))
+            eid = add_event(conn, desk["id"], actor_of(sess), "progress", args.summary, body=args.body)
+            print(f"見回りを終えたことを event {eid} に記録した。")
+
+
+def assign_sweeper(conn, name: str) -> None:
+    sess, own = manager(conn)
+    w = managed_worker(conn, sess, own, name)
+    if w["closed_at"] or project_of_thread(conn, w["thread_id"]):
+        raise SystemExit(f"{name} は、閉じているかプロジェクト別オーケストレーターなので、見回りの担当にできない。")
+    # 前の担当に頼んだまま終わっていない範囲は sweep_since に残る。次の intake ですぐ頼むよう sweep_at を戻す
+    conn.execute("UPDATE desks SET sweep_thread=?, sweep_asked_at=0, sweep_at=0, "
+                 "sweep_since=CASE WHEN sweep_since>0 THEN sweep_since WHEN sweep_at>0 THEN sweep_at ELSE ? END "
+                 "WHERE id=?", (w["thread_id"], time.time() - INTAKE_SWEEP_SECONDS, sess["desk_id"]))
+    print(f"{name} を見回りの担当にした。次の受付（平日の日中、5分ごと）から頼む。")
+
+
+def open_slack_cards(conn) -> str:
+    status, res = board_request("GET", "/api/cards?state=open")
+    if status != 200:
+        raise SystemExit(f"判断ボードのカードを読めない（HTTP {status}）: {res}")
+    told = {}
+    for r in conn.execute("SELECT * FROM sweep_notices"):
+        told.setdefault(r["card_key"], []).append(r["post_url"])
+    entries = []
+    for card in res["cards"]:
+        threads = slack_threads(card)
+        if card["owner"] != "human" or not threads:
+            continue
+        lines = [f"## [card {card['key']}] {card['title']}", f"最後の登録: {card['updated_at'][:16]}",
+                 "スレッド:", *(f"- {where}" for where in threads.values()),
+                 f"背景: {card['context']}", "問い:", *(f"- {i['question']}" for i in card["issues"])]
+        if card["outbound"]:
+            lines += ["送信の承認を求めている文:", *(f"- {o['channel']} / {o['to']}: {o['body']}" for o in card["outbound"])]
+        if told.get(card["key"]):
+            lines += ["担当へ知らせ済みの投稿（同じ投稿では知らせ直さない）:", *(f"- {url}" for url in told[card["key"]])]
+        entries.append("\n".join(lines))
+    return "\n\n".join(entries) or "Slack のスレッドを扱う答え待ちのカードは無い。"
+
+
+def open_card_and_post(key: str, url: str) -> tuple[dict, SlackPost]:
+    posts = slack_posts(url)
+    if len(posts) != 1 or posts[0].url != url:
+        raise SystemExit(f"Slack の投稿のリンクではない: {url}")
+    card = board_card(key)
+    if card is None or card["owner"] != "human" or card["state"] != "open":
+        raise SystemExit(f"カード {key} は答え待ちではない。何もしない。")
+    return card, posts[0]
+
+
+def close_replied_card(conn, desk, sess, key: str, reply_url: str, reason: str) -> None:
+    card, reply = open_card_and_post(key, reply_url)
+    ask = "閉じずに `agent-desk sweep tell` で担当へ知らせる。"
+    if reply.thread not in slack_threads(card):
+        raise SystemExit(f"カード {key} が指すスレッドへの返信ではない。{ask}")
+    if reply.at <= datetime.fromisoformat(card["updated_at"]).timestamp():
+        raise SystemExit(f"返信が、カード {key} の最後の登録（{card['updated_at'][:16]}）より前にある。{ask}")
+    status, res = board_request("POST", f"/api/cards/{urllib.parse.quote(key, safe='')}/withdraw",
+                                {"reason": f"Slack で返信済みのため、見回りが閉じました。\n{reason}\n返信: {reply_url}"})
+    if status != 200:
+        raise SystemExit(f"カード {key} を閉じられなかった（HTTP {status}）: {res}")
+    add_event(conn, desk["id"], actor_of(sess), "decided", f"返信済みのカードを閉じた: {card['title']}",
+              body=reason, link=reply_url, card_key=key)
+    send_to_card_owner(desk, card, "\n".join([
+        f"[agent-desk] 見回りがカードを閉じた: {card['title']} [card {key}]",
+        f"理由: {reason}", f"利用者の返信: {reply_url}",
+        "カードの選択肢や送信文を承認したという意味ではない。カードの前提で進めず、返信を読んでから動く。",
+        "まだ聞くことがあれば、同じキーでカードを登録し直す。decided の記録は済んでいる。"]))
+    print(f"カード {key} を閉じ、担当へ知らせた。")
+
+
+def tell_card_owner(conn, desk, sess, key: str, post_url: str, reason: str) -> None:
+    card, _ = open_card_and_post(key, post_url)
+    if conn.execute("SELECT 1 FROM sweep_notices WHERE card_key=? AND post_url=?", (key, post_url)).fetchone():
+        print(f"この投稿は、カード {key} の担当へ知らせ済み。送らない。")
+        return
+    send_to_card_owner(desk, card, "\n".join([
+        f"[agent-desk] 見回りから。答え待ちのカードのスレッドに動きがある: {card['title']} [card {key}]",
+        f"内容: {reason}", f"投稿: {post_url}",
+        "カードは開いたまま。投稿を読み、閉じるか、直して同じキーで登録し直すか、そのまま待つかを決める。"]))
+    conn.execute("INSERT INTO sweep_notices(card_key,post_url) VALUES(?,?)", (key, post_url))
+    print(f"カード {key} の担当へ知らせた。カードは開いたまま。")
+
+
+def send_to_card_owner(desk, card: dict, text: str) -> None:
+    reply_to = card["reply_to"]
+    try:
+        if reply_to["kind"] != "t3":
+            raise SystemExit("返送先がスレッドではない")
+        t3_send(reply_to["thread_id"], text)
+    except (SystemExit, subprocess.SubprocessError) as e:
+        t3_send(desk["orchestrator_thread"], f"{text}\n（カードの担当 {card['created_by']} へ送れなかった: {e}）")
 
 
 GOAL_STALE_DAYS = 3
@@ -2801,9 +3036,9 @@ def is_plain_agent_desk(command: str) -> bool:
 
 INTERNAL_COMMANDS = {"hook", "cycle", "goal-review"}
 NESTED_INTERNAL_CALL_RE = re.compile(r"agent-desk[\\\"']*\s+[\\\"']*(?:hook|cycle|goal-review)\b")
-CARD_PUT_COMMAND = "decision-inbox put"
+CARD_COMMANDS = ("decision-inbox put", "decision-inbox withdraw", "decision-inbox retry")
 WORKER_FORBIDDEN_WORDS = ("T3CODE_THREAD_ID", "AGENT_DESK_", "desk.sqlite3", "agent-desk/members",
-                          "statev2.sqlite", CARD_PUT_COMMAND)
+                          "statev2.sqlite", *CARD_COMMANDS)
 
 
 def hook_pre_tool(payload: dict, agy: bool = False) -> None:
@@ -2889,10 +3124,10 @@ def hook_pre_tool(payload: dict, agy: bool = False) -> None:
         if project and send_args(payload, agy).get("threadId") in json.loads(project["send_to"]):
             allow_tool(agy)
             return
-        forbidden = [w for w in WORKER_FORBIDDEN_WORDS if not (project and w == CARD_PUT_COMMAND)]
+        forbidden = [w for w in WORKER_FORBIDDEN_WORDS if not (project and w in CARD_COMMANDS)]
         if (tool in WORKER_BLOCKED_TOOLS or re.search(r"\bt3\b.*\bthread\b.*\bsend\b", flat)
                 or any(w in flat for w in forbidden)):
-            deny("worker は他のスレッドへ送らず、判断カードも作らず、agent-desk の記録や"
+            deny("worker は他のスレッドへ送らず、判断カードも操作せず、agent-desk の記録や"
                  "スレッド ID を直接触らない。`agent-desk report <kind> \"<1行>\"` で記録する。", agy=agy)
             return
     allow_tool(agy)
@@ -3031,6 +3266,23 @@ def main(argv=None) -> None:
     i = sub.add_parser("intake", help="jobd から5分ごと: 受付の新着を desk の依頼にし、受付を受け持つ側へ渡す")
     i.add_argument("--timeout", type=int, default=280)
     i.set_defaults(fn=cmd_intake)
+    sw = sub.add_parser("sweep", help="Slack の見回り。担当を決めるのは orchestrator と受付を受け持つ側、ほかは見回りの担当だけが使う")
+    sws = sw.add_subparsers(dest="sweep_cmd", required=True)
+    swa = sws.add_parser("assign", help="worker を見回りの担当にする")
+    swa.add_argument("name")
+    sws.add_parser("cards", help="Slack のスレッドを扱う、答え待ちのカードを並べる")
+    swc = sws.add_parser("close", help="利用者が元のスレッドで返信し、問いが済んだカードを閉じる")
+    swc.add_argument("key")
+    swc.add_argument("--reply", required=True, help="利用者の返信のリンク")
+    swc.add_argument("--reason", required=True, help="返信で問いが済んだと判断した理由")
+    swt = sws.add_parser("tell", help="カードを開いたまま、スレッドの動きをカードの担当へ知らせる")
+    swt.add_argument("key")
+    swt.add_argument("--post", required=True, help="知らせる投稿のリンク")
+    swt.add_argument("--reason", required=True, help="何があり、なぜ閉じないか")
+    swd = sws.add_parser("done", help="見回りを終えたと記録する。次の範囲は、この回を頼まれた時刻から始まる")
+    swd.add_argument("summary")
+    swd.add_argument("--body")
+    sw.set_defaults(fn=cmd_sweep)
     g = sub.add_parser("goal", help="依頼の目的（ゴール）を書く・読む。書くのは orchestrator と、担当のプロジェクト別オーケストレーター")
     gs = g.add_subparsers(dest="goal_cmd", required=True)
     gp = gs.add_parser("put", help="ゴールを作る、またはタイトル・説明・期限を書き換える")

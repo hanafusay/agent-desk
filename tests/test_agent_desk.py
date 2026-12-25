@@ -804,7 +804,7 @@ class AgentDeskTest(DeskCase):
         self.run_cli("x", "intake")
         notes = [s for s in self.sends() if "intake:" in s]
         self.assertEqual(len(notes), 2)
-        self.assertEqual(len([s for s in self.sends() if "intake sweep" in s]), 1)  # sweep は間隔ごとに1回
+        self.assertEqual(len([s for s in self.sends() if "sweep を頼めない" in s]), 1)  # sweep は間隔ごとに1回
         ctx = self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"]
         for text in ("[受付:新着 github/review] PR を見て", "[受付:期限] 見積もりの期限", "[受付:新着 slack/mention] 資料の確認"):
             self.assertEqual(ctx.count(text), 1, text)  # 同じ件を2度渡さない

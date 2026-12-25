@@ -284,6 +284,8 @@ API は各カードの `last_activity_at` を返します。
   手元のファイルを見せたいときは、画面なら `media` に画像を付け、確かめ方なら実行するコマンドを書き、
   資料なら社内限定の共有ページなどに上げて、その URL を貼る。
 - 他の人に送るものは宛先と全文を付けて `outbound` に入れる。
+- Slack の投稿への返信を扱うカードは、元の投稿のリンクを `sources` に入れる。
+  リンクが無いと、判断する人が先に自分で返信しても、見回りがカードを閉じられない。
 - 判断する人本人が決めるべきことだけを聞く。エージェントが自分で決めて取り消せる選択は、キューに入れない。
 - 判断ごとに変わらないキーを使い、更新したときにカードが重複せず置き換わるようにする。
 - 聞き直すときは、新しいキー（`-v2`、`-2` など）を作らず、同じキーで登録し直す。答え済みのカードも判断待ちに戻り、番号は変わらない。
@@ -360,7 +362,7 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 外部送信案の本文の編集（`{"index", "expected", "body"}`。`expected` は、編集を始めたときの `outbound[index]`。同じ送信案が今の `outbound` に無ければ 409）。担当が外した送信案の編集の破棄（`{"discard": <outbound_edits の1件>}`） | `POST /api/cards/{key}/outbound` | （UI から行う） |
 | 取り消し（取り消しできる時間内） | `POST /api/cards/{key}/undo` | |
 | 失敗した返信の再送 | `POST /api/cards/{key}/retry` | `bin/decision-inbox retry <key>` |
-| 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
+| 取り下げ（`{"reason": "…"}` を付けると、理由を `withdraw_reason` に残し、画面に出す） | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
 | 削除 | `DELETE /api/cards/{key}` | |
 | 判断ボードの一覧（`tab` は `active` か `history`。`partial` が `true` の項目は一覧に出す分だけで、全文は詳細の API で読む） | `GET /api/board?tab=active` | 判断ボード・`agent-desk` の hook |
 | 検索（`q` の語をすべて含み、`project` に属するカードとゴール。どちらかは省略できる。`project` に指定できる名前は、応答と `/api/board` の `projects`。当たったゴールの key は `matched_goal_keys`。`goals` には当たったカードが属するゴールも入る） | `GET /api/search?q=&project=` | 判断ボード |
@@ -610,7 +612,7 @@ jobd の `agent-desk:intake` が平日7〜19時に5分ごと、受付の新着�
 - `intake.py poll` で出どころ（GitHub、jobd の失敗、メール巡回、Notion の Issue Queue）を見る。
 - 台帳で new・routed のまま desk に渡していない件を、1件ずつ依頼（actor は `intake`）にする。
 - 期限・再確認・出どころの失敗の知らせも依頼にする。
-- 30分ごとに `intake sweep` を送り、コネクタでしか読めない出どころ（Slack など）を、依頼と同じ届け先に見に行かせる。届け先が台帳へ `add` した件は、次の回に依頼になる。
+- 30分ごとに、下の「見回り」を担当の worker へ頼む。担当が台帳へ `add` した件は、次の回に依頼になる。
 
 Slack のスタンプ依頼は、reaction-intake が Issue Queue へ積み、Issue Queue の出どころから届く。
 見極めと任せ先は、依頼を受け取った側が決める。進め方は `roles/intake.md` にあり、`agent-desk role` が受け取る側にだけ渡す。
@@ -618,6 +620,35 @@ orchestrator が受け取った依頼は、front が他の依頼と同じく sta
 プロジェクト別オーケストレーターが受け取った依頼は、`report done --for <event>` か、何件かをまとめて `report done --answers <event> --answers <event>` で閉じる。知らせる結果の無い件は `agent-desk answered <event>` で閉じ、orchestrator には知らせない。答えの無いまま2時間たつと、本人に知らせ直す。スレッドへ送れなかった依頼は、orchestrator が受け持つ。
 受け持ちを変えても、渡し済みの依頼は前の受け持ちに残り、答え終わるまで進め方も `agent-desk role` に出る。
 open の desk が無いあいだは何もしない。
+
+#### 見回り
+
+`agent-desk intake` は30分ごとに `[agent-desk] sweep` を見回りの担当（worker）へ直接送る。
+受付の受け持ちを通さないので、新着の無い回に受け持ちの会話は動かない。
+担当は `agent-desk sweep assign <worker の名前>` で決める。使えるのは orchestrator と、その worker を配下に持つプロジェクト別オーケストレーター。
+担当の進め方は `roles/sweep.md` にあり、`agent-desk role` が担当にだけ渡す。
+
+- コネクタでしか読めない出どころ（Slack など）の新着を、担当が台帳へ入れる。
+- 答え待ちのカードのうち Slack のスレッドを扱うものを `agent-desk sweep cards` で並べ、元のスレッドを読む。
+  - 利用者が返信済みで、問いが済んでいれば `sweep close` で閉じる。
+  - 閉じるか迷うときと、カードの前提が変わったときは `sweep tell` で担当へ知らせ、カードは開いたままにする。同じ投稿では1回だけ知らせる。
+- 終わりを `sweep done` で記録する。次の範囲は、終えた回を頼んだ時刻から始まる。終わらなかった回の範囲は、次の回へ持ち越す。
+
+`sweep close` は、次のどれかに当たるカードを閉じない。返信を書いた人と、問いが済んだかは、担当が Slack を読んで確かめる。
+
+- 答え待ちではない。
+- 返信が、カードの指すスレッドの中に無い。スレッドは、`outbound` の本文を除くカードの中の Slack のリンクと、`outbound` の宛先に書いたチャンネル ID と ts で見分ける。
+- 返信が、カードの最後の登録より前にある。
+
+閉じたカードは「取り下げ」になり、理由と返信のリンクが判断ボードに残る。選択肢や送信文を承認した扱いにはならない。
+カードの返送先のスレッドにも、同じ理由とリンクを送る。閉じ間違えたら、同じキーで登録し直すと判断待ちに戻る。
+
+見回りが黙って止まらないよう、次のように知らせる。
+
+- 担当がいない、閉じている、T3 で読めない、送れない、待ち行列で60分以上待っている: 受付の受け持ち（送れなければ orchestrator）へ、30分ごとに `[agent-desk] sweep を頼めない` と理由を送る。
+- 60分を超えて終わらない、2回続けて途中で止まったか `sweep done` を書かなかった: `agent-desk cycle` の巡回と同じく、担当の blocked として1回知らせる。
+
+担当のモデルが worker の既定（`AGENT_DESK_T3_WORKER_START_ARGS`、未設定なら Sonnet）と違えば、頼む前に戻す。
 
 ### 呼び出し元の確認
 

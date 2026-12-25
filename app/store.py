@@ -457,7 +457,8 @@ CREATE TABLE IF NOT EXISTS cards (
     media_json TEXT NOT NULL DEFAULT '[]',
     number INTEGER,
     decision_attachments_json TEXT NOT NULL DEFAULT '[]',
-    outbound_edits_json TEXT NOT NULL DEFAULT '[]'
+    outbound_edits_json TEXT NOT NULL DEFAULT '[]',
+    withdraw_reason TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state);
@@ -472,6 +473,7 @@ ADDED_COLUMNS = (
     ("number", "INTEGER"),
     ("decision_attachments_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("outbound_edits_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("withdraw_reason", "TEXT"),
 )
 
 
@@ -557,6 +559,7 @@ class CardStore:
             "waiting_on": row["waiting_on"],
             "next_action": row["next_action"],
             "last_activity_at": row["last_activity_at"],
+            "withdraw_reason": row["withdraw_reason"],
             "media": [self._media_view(m) for m in json.loads(row["media_json"] or "[]")],
         }
 
@@ -727,6 +730,7 @@ class CardStore:
                     decision_label = NULL,
                     decision_note = NULL,
                     decision_attachments_json = '[]',
+                    withdraw_reason = NULL,
                     decided_at = NULL,
                     grace_until = NULL,
                     delivering = 0,
@@ -1065,7 +1069,7 @@ class CardStore:
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)
 
-    def withdraw_card(self, key: str) -> dict[str, Any]:
+    def withdraw_card(self, key: str, reason: str | None = None) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             if row is None:
@@ -1074,8 +1078,8 @@ class CardStore:
                 raise ConflictError(f"状態が '{row['state']}' のカードは取り下げできません")
             ts = now_iso()
             conn.execute(
-                "UPDATE cards SET state = 'withdrawn', updated_at = ?, last_activity_at = ? WHERE key = ?",
-                (ts, ts, key),
+                "UPDATE cards SET state = 'withdrawn', withdraw_reason = ?, updated_at = ?, last_activity_at = ? WHERE key = ?",
+                (reason, ts, ts, key),
             )
             updated = conn.execute("SELECT * FROM cards WHERE key = ?", (key,)).fetchone()
             return self._row_to_dict(updated)

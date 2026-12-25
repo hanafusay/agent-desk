@@ -36,10 +36,10 @@ class ProjectIntakeTest(DeskCase):
     def open_requests(self, thread: str = "proj") -> str:
         return self.run_cli(thread, "role").stdout.split("進行中の依頼:")[1].split("配下の worker")[0]
 
-    def test_requests_and_sweep_go_to_the_project_that_takes_intake(self) -> None:
+    def test_requests_go_to_the_project_that_takes_intake(self) -> None:
         self.register("app-a", "proj", "--intake")
         self.arrive_event_ids("見積もりの確認")
-        self.assertTrue(any("受付から 1 件" in s and "intake sweep" in s for s in self.sends_to("proj")))
+        self.assertTrue(any("受付から 1 件" in s for s in self.sends_to("proj")))
         self.assertFalse([s for s in self.sends_to("t-1") if "intake" in s])
         self.assertIn("見積もりの確認", self.open_requests())
 

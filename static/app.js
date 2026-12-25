@@ -990,6 +990,7 @@
           <p class="section-body">${
             card.decision_label ? decisionSummaryText(card) : kindOf(card).withdrawnText
           }</p>
+          ${card.withdraw_reason ? `<p class="section-body">${linkify(card.withdraw_reason)}</p>` : ""}
         </section>
       `;
     }
