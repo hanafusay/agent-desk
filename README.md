@@ -351,6 +351,27 @@ front へは通知を送らない。利用者が話しかけたとき、hook が
 front が返事を書いている間は起こさない。jobd の `agent-desk:tick` が毎分判定し直し、返事が終わってもまだ渡していなければ起こす。
 利用者が直前に話していても待たない。利用者はその答えを待っていることが多いため。
 
+### 同時に動かす worker の上限と待ち行列
+
+`~/.config/agent-desk/worker-limit` に数字を1つ書くと、同時に動かす worker をその数までに抑える。
+0 か、ファイルが無いときは制限しない。書き換えると、次のコマンドと次の `tick` から反映される。
+
+```sh
+mkdir -p ~/.config/agent-desk
+echo 8 > ~/.config/agent-desk/worker-limit
+```
+
+- 上限に達しているとき、`spawn` と、止まっている worker への `tell`・`cycle` は待ち行列（desk の DB の `queue`）に入る。jobd の `agent-desk:tick` が毎分数え直し、空いた分だけ、頼んだ順に始める。
+- 数えるのは、開いている全部の desk の、閉じていない worker のうち、T3 で AI が動いているものだけ。承認待ち、裏の処理の終わりを待つ間、止まっているものは数えない。front・orchestrator・プロジェクト別オーケストレーターも数えない。
+- 裏の処理が終わって自分で動き出した worker は止めない。そのため、一時的に上限を超えることがある。
+- 動いている worker への `tell` は、待たせずに送る。
+- `--urgent` を付けると先頭に入る。もう待っている件は、`tell <名前> --urgent` で先頭へ移せる。`close <名前>` で待ち行列から外せる。
+- 待っている件と順番は、`agent-desk status` に出る。
+- T3 で worker の状態を1つも読めない間は、何も始めずに待ち行列に残し、`tick` は失敗で終わる。
+- 待ち行列から始められなかった件は、頼んだ側に理由と依頼文を知らせて外す。開始の途中で止まり、始まったか分からない件も、2重に起こさないように、やり直さず知らせる。
+
+作業用環境や全件テストのような重い処理は、worker が macOS の `lockf -k` で1件ずつ動かす。使い方は `roles/worker.md` にある。
+
 ### プロジェクト別オーケストレーター
 
 1つのプロジェクトの件を受け持ち、自分の配下の worker を起こすスレッド。今ある T3 のスレッドを、orchestrator が登録する。
@@ -596,6 +617,7 @@ python3 -m unittest discover -s tests
 | `DECISION_INBOX_PUBLIC_URL` | 未設定 | iPad・スマホ用の判断ボードのアドレス。設定すると `~/.config/agent-desk/board-public-url` より優先する。空文字なら Mac 用のリンクだけを出す |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model opus --option effort=medium` | orchestrator を起こすときの `t3 thread start` の引数（`AGENT_DESK_T3_WORKER_START_ARGS` 未設定で本変数だけ指定したときは worker にも適用する） |
 | `AGENT_DESK_T3_WORKER_START_ARGS` | `--provider claudeAgent --model sonnet --option effort=medium` | worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model`・`--option` は、この中の同じ引数を差し替える |
+| `AGENT_DESK_WORKER_LIMIT` | 未設定 | 同時に動かす worker の上限。設定すると `~/.config/agent-desk/worker-limit` より優先する。0 なら制限しない |
 | `AGENT_DESK_CLEANUP_INTERVAL_SECONDS` | `600` | worker の片付けを判定する間隔 |
 | `AGENT_DESK_CLEANUP_RESEND_SECONDS` | `21600` | 同じ worker の片付け候補・未 settle を知らせ直す間隔（秒） |
 | `AGENT_DESK_CLEANUP_IDLE_SECONDS` | `1800` | delivered 済みの worker を閉じるまでの、最後の event からの秒数 |

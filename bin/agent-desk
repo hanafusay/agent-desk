@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -19,6 +20,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -153,6 +156,20 @@ CREATE TABLE IF NOT EXISTS goal_owners (
   goal_key TEXT PRIMARY KEY,
   project TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  desk_id TEXT NOT NULL REFERENCES desks(id),
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  -- 新しく起こす worker の t3_start の引数（JSON）。NULL なら、今いる worker への続きの依頼
+  spawn TEXT,
+  project TEXT,
+  urgent INTEGER NOT NULL DEFAULT 0,
+  at REAL NOT NULL,
+  started_at REAL,
+  error TEXT,
+  UNIQUE (desk_id, name)
+);
 CREATE TABLE IF NOT EXISTS bash_calls (
   thread_id TEXT NOT NULL,
   command TEXT NOT NULL,
@@ -162,6 +179,12 @@ CREATE TABLE IF NOT EXISTS bash_calls (
 # pre-tool hook が Bash の呼び出しを書き、CLI はこの秒数以内の記録で呼び出し元のスレッドを確かめる
 CALL_TTL_SECONDS = 60
 MEMBERS_DIR = DB_PATH.parent / "members"
+WORKER_LIMIT_FILE = Path("~/.config/agent-desk/worker-limit").expanduser()
+QUEUE_LOCK = DB_PATH.with_name("queue.lock")
+# jobd は tick を50秒で打ち切る。開始の途中で打ち切られないよう、この秒数を過ぎたら次を始めない
+QUEUE_BUDGET_SECONDS = 25
+QUEUE_STALE_START_SECONDS = 180
+T3_READS_AT_ONCE = 8
 
 
 # ---------- 保存 ----------
@@ -423,6 +446,11 @@ def t3_busy(thread_id: str) -> bool:
     return t3_is_busy(t3_thread_info(thread_id))
 
 
+def t3_is_running(info: dict | None) -> bool:
+    """AI が今動いているか。承認待ちと、裏の処理の終わりを待つ間は含めない。"""
+    return bool(info and info.get("activeRunId") and not info.get("pendingRequestCount"))
+
+
 def parse_iso_ts(value: str | None) -> float | None:
     if not value or not isinstance(value, str):
         return None
@@ -442,6 +470,189 @@ def start_message(role: str, desk_id: str, task: str) -> str:
     head = f"{ORCHESTRATOR_MODE_COMMAND}\n\n" if role == "orchestrator" else ""
     return (f"{head}{task}\n\n---\nこのスレッドは agent-desk の {role}（desk {desk_id}）。"
             f"最初に `agent-desk role` を実行して、役割の指示を読んでから作業する。")
+
+
+# ---------- 同時に動かす worker の上限と待ち行列 ----------
+
+def worker_limit() -> int:
+    """同時に動かす worker の上限。0 なら制限しない。"""
+    text = os.environ.get("AGENT_DESK_WORKER_LIMIT")
+    if text is None:
+        try:
+            text = WORKER_LIMIT_FILE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return 0
+    if not text.strip().isdecimal():
+        raise SystemExit(f"同時に動かす worker の上限が0以上の整数ではない: {text.strip()!r}（{WORKER_LIMIT_FILE}）")
+    return int(text)
+
+
+@contextmanager
+def queue_lock(deadline: float):
+    """数えてから始めるまでを1つずつにする。deadline までに取れなければ False を渡す。"""
+    with open(QUEUE_LOCK, "w") as f:
+        locked = False
+        while not locked and time.time() < deadline:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except BlockingIOError:
+                time.sleep(0.2)
+        yield locked
+
+
+def running_workers(conn, limit: int) -> int:
+    """動いている worker の数。limit に達したら数えるのをやめる。
+
+    動いていそうな順（まだ報告の無いもの、最近報告したもの）に読み、混んでいるときに T3 を呼ぶ回数を減らす。
+    """
+    threads = [r["thread_id"] for r in conn.execute(
+        "SELECT thread_id, (SELECT MAX(id) FROM events e WHERE e.desk_id=s.desk_id AND e.actor='worker:'||s.name) AS last "
+        "FROM sessions s JOIN desks d ON d.id=s.desk_id WHERE s.role='worker' AND s.closed_at IS NULL "
+        "AND d.closed_at IS NULL AND thread_id NOT IN (SELECT thread_id FROM projects) "
+        "ORDER BY last IS NOT NULL, last DESC")]
+    running, readable = 0, not threads
+    with ThreadPoolExecutor(T3_READS_AT_ONCE) as pool:
+        for i in range(0, len(threads), T3_READS_AT_ONCE):
+            infos = list(pool.map(t3_thread_info, threads[i:i + T3_READS_AT_ONCE]))
+            readable = readable or any(infos)
+            running += sum(map(t3_is_running, infos))
+            if running >= limit:
+                return running
+    if not readable:
+        raise SystemExit("T3 で worker の状態を読めず、動いている数が分からない")
+    return running
+
+
+def queued(conn, desk_id: str, name: str):
+    return conn.execute("SELECT * FROM queue WHERE desk_id=? AND name=?", (desk_id, name)).fetchone()
+
+
+def waiting_items(conn) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM queue WHERE started_at IS NULL ORDER BY urgent DESC, id").fetchall()
+
+
+def enqueue(conn, desk_id: str, name: str, text: str, project: str | None, urgent: bool = False,
+            spawn: dict | None = None) -> int:
+    worker_limit()  # 上限の設定が読めないときは、待ち行列に残さずに止める
+    return conn.execute("INSERT INTO queue(desk_id,name,text,spawn,project,urgent,at) VALUES(?,?,?,?,?,?,?)",
+                        (desk_id, name, text, json.dumps(spawn) if spawn else None, project, urgent,
+                         time.time())).lastrowid
+
+
+def add_to_waiting(conn, item, text: str, urgent: bool) -> None:
+    if not conn.execute("UPDATE queue SET text=text||?, urgent=MAX(urgent,?) WHERE id=? AND started_at IS NULL",
+                        ("\n\n" + text, urgent, item["id"])).rowcount:
+        raise SystemExit(f"{item['name']} は今ちょうど始めている。1分ほど後にもう一度頼む。")
+
+
+def start_item(conn, item_id: int) -> None:
+    """待っている1件を始める。始められなければ、理由を error に残す。"""
+    if not conn.execute("UPDATE queue SET started_at=? WHERE id=? AND started_at IS NULL",
+                        (time.time(), item_id)).rowcount:
+        return
+    item = conn.execute("SELECT * FROM queue WHERE id=?", (item_id,)).fetchone()
+    try:
+        if item["spawn"]:
+            start_worker(conn, item, json.loads(item["spawn"]))
+        else:
+            w = worker_named(conn, item["desk_id"], item["name"])
+            t3_send(w["thread_id"], item["text"])
+            conn.execute("UPDATE sessions SET cycle_at=? WHERE thread_id=? AND cycle_at IS NOT NULL",
+                         (time.time(), w["thread_id"]))
+    except (SystemExit, subprocess.SubprocessError, OSError) as e:
+        conn.execute("UPDATE queue SET error=? WHERE id=?", (str(e), item_id))
+        return
+    conn.execute("DELETE FROM queue WHERE id=?", (item_id,))
+
+
+def start_worker(conn, item, spawn: dict) -> None:
+    try:
+        tid = t3_start(spawn["path"], item["name"], start_message("worker", item["desk_id"], item["text"]),
+                       spawn["provider"], spawn["model"], spawn["options"])
+    except BaseException:
+        if not (item["project"] or spawn["provider"] or spawn["model"] or spawn["options"]):
+            note_spawn_failure(conn, item["desk_id"])
+        raise
+    if not item["project"]:
+        conn.execute("UPDATE desks SET spawn_failed_at=NULL WHERE id=?", (item["desk_id"],))
+    conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project) VALUES(?,?,'worker',?,?,?)",
+                 (tid, item["desk_id"], item["name"], time.time(), item["project"]))
+    mark_member(tid, "")
+
+
+def note_spawn_failure(conn, desk_id: str) -> None:
+    """orchestrator が agent-desk を直せるよう、しばらく編集ツールを通す（may_orchestrator_edit）。"""
+    conn.execute("UPDATE desks SET spawn_failed_at=? WHERE id=?", (time.time(), desk_id))
+
+
+def start_waiting(conn, deadline: float) -> None:
+    """空いている数だけ、待っている順に始める。"""
+    limit = worker_limit()
+    if not waiting_items(conn):
+        return
+    with queue_lock(deadline) as locked:
+        if not locked:
+            return
+        running = running_workers(conn, limit) if limit else 0
+        while (not limit or running < limit) and time.time() < deadline and (items := waiting_items(conn)):
+            start_item(conn, items[0]["id"])
+            running += 1
+
+
+def submit(conn, item_id: int, at_once: bool = False) -> str | None:
+    """待ち行列に入れた1件を、空いていれば始める。始まれば None、待つなら頼んだ側に見せる文を返す。"""
+    limit = worker_limit()
+    unreadable = ""
+    if at_once or not limit:
+        start_item(conn, item_id)
+    else:
+        try:
+            start_waiting(conn, time.time() + QUEUE_BUDGET_SECONDS)
+        except (SystemExit, subprocess.SubprocessError) as e:
+            unreadable = f"（{e}）"
+    item = conn.execute("SELECT * FROM queue WHERE id=?", (item_id,)).fetchone()
+    if not item:
+        return None
+    if item["error"]:
+        conn.execute("DELETE FROM queue WHERE id=?", (item_id,))
+        raise SystemExit(item["error"])
+    if unreadable and item["spawn"]:
+        note_spawn_failure(conn, item["desk_id"])
+    ahead = [i["id"] for i in waiting_items(conn)]
+    if item_id not in ahead:
+        return f"{item['name']} は今始めている。"
+    return (f"{item['name']} は待ち行列の{ahead.index(item_id) + 1}番目{unreadable}。同時に動かす worker は{limit}人まで。"
+            "空いたら自動で始まるので、頼み直さない。順番は `agent-desk status` で見る。")
+
+
+def report_failed_starts(conn, desk_id: str, now: float) -> None:
+    """待ち行列から始められなかった件を、頼んだ側に知らせて消す。"""
+    conn.execute("UPDATE queue SET error='開始の途中で止まり、始まったか分からない。T3 のスレッドを確かめてから頼み直す' "
+                 "WHERE desk_id=? AND error IS NULL AND started_at<?", (desk_id, now - QUEUE_STALE_START_SECONDS))
+    desk = desk_of(conn, desk_id)
+    for item in conn.execute("SELECT * FROM queue WHERE desk_id=? AND error IS NOT NULL", (desk_id,)).fetchall():
+        text = (f"[agent-desk] 待ち行列の {item['name']} を始められなかった: {item['error']}\n"
+                f"待ち行列から外した。要るなら頼み直す。依頼文:\n{item['text']}")
+        if item["project"]:
+            send_to_project(desk, project_named(conn, desk_id, item["project"]), text)
+        else:
+            t3_send(desk["orchestrator_thread"], text)
+        conn.execute("DELETE FROM queue WHERE id=?", (item["id"],))
+
+
+def queue_lines(conn, desk_id: str) -> list[str]:
+    try:
+        limit = worker_limit()
+    except SystemExit as e:
+        return [str(e)]
+    lines = [f"  {n}. {i['name']}: {'新しく起こす' if i['spawn'] else '続きの依頼'}"
+             f"{'・急ぎ' if i['urgent'] else ''}（{datetime.fromtimestamp(i['at']):%m/%d %H:%M} から"
+             f"{'、' + i['project'] + ' の配下' if i['project'] else ''}）"
+             for n, i in enumerate(waiting_items(conn), 1) if i["desk_id"] == desk_id]
+    if not (limit or lines):
+        return []
+    return [f"待ち行列（同時に動かす worker は{f'{limit}人まで' if limit else '制限なし'}）:", *(lines or ["  なし"])]
 
 
 # ---------- 判断ボード ----------
@@ -838,7 +1049,9 @@ def remind_workers(conn, desk, now: float) -> None:
     """
     desk_id = desk["id"]
     workers = conn.execute("SELECT * FROM sessions WHERE desk_id=? AND role='worker' AND closed_at IS NULL "
-                           "AND thread_id NOT IN (SELECT thread_id FROM projects)", (desk_id,)).fetchall()
+                           "AND thread_id NOT IN (SELECT thread_id FROM projects) "
+                           "AND name NOT IN (SELECT name FROM queue WHERE queue.desk_id=sessions.desk_id)",
+                           (desk_id,)).fetchall()
     finished, stale = [], []
     for w in workers:
         last = conn.execute("SELECT * FROM events WHERE desk_id=? AND actor=? AND request_id IS NULL ORDER BY id DESC LIMIT 1",
@@ -1182,6 +1395,7 @@ def cmd_project_remove(args) -> None:
                          (p["desk_id"], f"worker:{p['name']}"))
             add_event(conn, p["desk_id"], f"worker:{p['name']}", "progress", "プロジェクト別オーケストレーターの登録を外した")
             conn.execute("UPDATE sessions SET project=NULL WHERE project=?", (p["name"],))
+            conn.execute("UPDATE queue SET project=NULL WHERE project=?", (p["name"],))
             conn.execute("DELETE FROM project_questions WHERE project=?", (p["name"],))
             conn.execute("DELETE FROM goal_owners WHERE project=?", (p["name"],))
             conn.execute("DELETE FROM projects WHERE name=?", (p["name"],))
@@ -1210,6 +1424,8 @@ def cmd_cycle(args) -> None:
                          (args.name,)).fetchone()
         if not w:
             raise SystemExit(f"閉じていない worker {args.name} が無い。")
+        if queued(conn, w["desk_id"], w["name"]):
+            return
         info = t3_thread_info(w["thread_id"])
         if info is None:
             raise SystemExit(f"T3 のスレッド {w['thread_id']} を読めない。")
@@ -1222,7 +1438,7 @@ def cmd_cycle(args) -> None:
         failures = w["cycle_failures"] + 1 if info.get("status") in SILENT_FAILED_STATUSES else 0
         conn.execute("UPDATE sessions SET cycle_at=?, cycle_failures=? WHERE thread_id=?",
                      (now, failures, w["thread_id"]))
-        t3_send(w["thread_id"], prompt)
+        submit(conn, enqueue(conn, w["desk_id"], w["name"], prompt, w["project"]))
         if failures >= 2:
             alert_cycle(conn, w, f"巡回が{failures}回続けて途中で止まった（T3: {info['status']}）")
         elif not failures and w["cycle_alert_event"] is not None:
@@ -1250,14 +1466,16 @@ def alert_cycle(conn, w, reason: str) -> None:
 
 
 def cmd_tick(args) -> None:
-    wake_failed = False
+    failed = False
+    started_at = time.time()
     with connect() as conn:
         for d in conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall():
             now = time.time()
-            wake_failed |= not run_step(d["id"], wake_if_due, conn, d["id"])
-            for step in (check_projects, cleanup_if_due):
+            failed |= not run_step(d["id"], wake_if_due, conn, d["id"])
+            for step in (check_projects, cleanup_if_due, report_failed_starts):
                 run_step(d["id"], step, conn, d["id"], now)
-    if wake_failed:
+        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
+    if failed:
         raise SystemExit(1)
 
 
@@ -1723,24 +1941,16 @@ def cmd_spawn(args) -> None:
     with connect() as conn:
         sess, own = manager(conn)
         desk = desk_of(conn, sess["desk_id"])
-        if conn.execute("SELECT 1 FROM sessions WHERE desk_id=? AND name=?", (desk["id"], args.name)).fetchone():
+        if (conn.execute("SELECT 1 FROM sessions WHERE desk_id=? AND name=?", (desk["id"], args.name)).fetchone()
+                or queued(conn, desk["id"], args.name)):
             raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
         project = args.project or (own["path"] if own else desk["project"])
         check_spawn_owner(conn, desk["id"], own, project)
         check_spawn_target(project, args.reads, text)
-        try:
-            tid = t3_start(project, args.name, start_message("worker", desk["id"], text),
-                           args.provider, args.model, args.option, role="worker")
-        except (SystemExit, Exception):
-            if not (own or args.provider or args.model or args.option):
-                conn.execute("UPDATE desks SET spawn_failed_at=? WHERE id=?", (time.time(), desk["id"]))
-            raise
-        if not own:
-            conn.execute("UPDATE desks SET spawn_failed_at=NULL WHERE id=?", (desk["id"],))
-        conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project) VALUES(?,?,'worker',?,?,?)",
-                     (tid, desk["id"], args.name, time.time(), own["name"] if own else None))
-        mark_member(tid, "")
-        print(f"{args.name} を起こした: thread {tid}")
+        item = enqueue(conn, desk["id"], args.name, text, own["name"] if own else None, args.urgent,
+                       {"path": project, "provider": args.provider, "model": args.model, "options": args.option})
+        print(submit(conn, item)
+              or f"{args.name} を起こした: thread {worker_named(conn, desk['id'], args.name)['thread_id']}")
 
 
 def worker_named(conn, desk_id: str, name: str):
@@ -1757,6 +1967,24 @@ def managed_worker(conn, sess, own, name: str):
     return w
 
 
+def managed_queued(conn, sess, own, name: str):
+    item = queued(conn, sess["desk_id"], name)
+    if item and own and item["project"] != own["name"]:
+        raise SystemExit(f"worker {name} は {own['name']} の配下ではない。")
+    return item
+
+
+def drop_queued(conn, sess, own, name: str) -> bool:
+    """待っている件を外す。まだ起きていない worker なら True。"""
+    item = managed_queued(conn, sess, own, name)
+    if not item:
+        return False
+    if not conn.execute("DELETE FROM queue WHERE id=? AND started_at IS NULL", (item["id"],)).rowcount:
+        raise SystemExit(f"{name} は今ちょうど始めている。1分ほど後にもう一度実行する。")
+    print(f"{name} を待ち行列から外した。")
+    return bool(item["spawn"])
+
+
 def closable_worker(conn, sess, own, name: str):
     w = managed_worker(conn, sess, own, name)
     if project_of_thread(conn, w["thread_id"]):
@@ -1768,18 +1996,28 @@ def cmd_tell(args) -> None:
     text = sys.stdin.read() if args.text == "-" else args.text
     with connect() as conn:
         sess, own = manager(conn)
+        head = f"[agent-desk] {own['name'] if own else 'orchestrator'} から"
+        item = managed_queued(conn, sess, own, args.name)
+        if item and item["spawn"]:
+            add_to_waiting(conn, item, f"{head}（始まる前の追加）:\n{text}", args.urgent)
+            print(submit(conn, item["id"]) or f"{args.name} を、追加の依頼も入れて起こした。")
+            return
         w = managed_worker(conn, sess, own, args.name)
         if w["closed_at"]:
             raise SystemExit(f"worker {args.name} は閉じている。続きは新しい worker を spawn する。")
-        head = f"[agent-desk] {own['name'] if own else 'orchestrator'} から"
         target = project_of_thread(conn, w["thread_id"])
         if args.request_id is not None:
             check_request_of(conn, target, args.request_id)
-        if not target:
-            t3_send(w["thread_id"], f"{head}:\n{text}")
-        else:
+        waits = None
+        if target:
             tell_project(conn, target, head, text, args.request_id)
-        print(f"{args.name} へ送った。")
+        else:
+            message = f"{head}:\n{text}"
+            if item:
+                add_to_waiting(conn, item, message, args.urgent)
+            item_id = item["id"] if item else enqueue(conn, w["desk_id"], w["name"], message, w["project"], args.urgent)
+            waits = submit(conn, item_id, at_once=worker_limit() > 0 and t3_is_running(t3_thread_info(w["thread_id"])))
+        print(waits or f"{args.name} へ送った。")
 
 
 def tell_project(conn, project, head: str, text: str, request_id: int | None) -> None:
@@ -1801,6 +2039,8 @@ def cmd_close(args) -> None:
     with connect() as conn:
         sess, own = manager(conn)
         for name in args.names:
+            if drop_queued(conn, sess, own, name):
+                continue
             w = closable_worker(conn, sess, own, name)
             conn.execute("UPDATE sessions SET closed_at=COALESCE(closed_at,?), close_reason=? WHERE thread_id=?",
                          (time.time(), args.reason, w["thread_id"]))
@@ -1812,6 +2052,8 @@ def cmd_settled(args) -> None:
     with connect() as conn:
         sess, own = manager(conn)
         for name in args.names:
+            if drop_queued(conn, sess, own, name):
+                continue
             w = closable_worker(conn, sess, own, name)
             now = time.time()
             conn.execute("UPDATE sessions SET closed_at=COALESCE(closed_at,?), archived_at=? WHERE thread_id=?",
@@ -2133,6 +2375,8 @@ def cmd_status(args) -> None:
         hidden = sum(1 for r in rows if r["closed_at"])
         if hidden and not args.all:
             print(f"  ほかに閉じた worker {hidden} 件（--all で表示）")
+        for line in queue_lines(conn, desk_id):
+            print(line)
         print("未解決:")
         own = project_of_thread(conn, sess["thread_id"])
         for r in without_judged_cards(unresolved(conn, desk_id, own["name"] if own else None)):
@@ -2563,11 +2807,15 @@ def main(argv=None) -> None:
     s.add_argument("--model", help="モデル（opus・sonnet はその系列の最新。版を固定するなら claude-opus-5-5 のように指定）。省略時は worker 既定（sonnet）")
     s.add_argument("--option", action="append", default=[],
                    help="モデルのオプション（例 effort=high）。繰り返して指定する。省略時は既定（effort=medium）")
+    s.add_argument("--urgent", action="store_true",
+                   help="上限に達していて待つとき、待ち行列の先頭に入れる。利用者の急ぎの依頼にだけ付ける")
     s.set_defaults(fn=cmd_spawn)
     t = sub.add_parser("tell", help="orchestrator: 動いている worker に続きを頼む")
     t.add_argument("name")
     t.add_argument("text", help="- なら標準入力")
     t.add_argument("--for", dest="request_id", type=int, help="プロジェクト別オーケストレーターへの続きの指示: 元の依頼の event 番号")
+    t.add_argument("--urgent", action="store_true",
+                   help="上限に達していて待つとき、待ち行列の先頭に入れる。利用者の急ぎの依頼にだけ付ける")
     t.set_defaults(fn=cmd_tell)
     c = sub.add_parser("close", help="orchestrator: 終わった・要らなくなった worker を閉じる")
     c.add_argument("names", nargs="+")
@@ -2632,7 +2880,7 @@ def main(argv=None) -> None:
     sh = sub.add_parser("show", help="event 1件の詳細")
     sh.add_argument("id", type=int)
     sh.set_defaults(fn=cmd_show)
-    sub.add_parser("tick", help="jobd から毎分: 待たせていた起こしと、worker の片付けを判定する").set_defaults(fn=cmd_tick)
+    sub.add_parser("tick", help="jobd から毎分: 待たせていた起こしと worker の片付けを判定し、待ち行列の worker を始める").set_defaults(fn=cmd_tick)
     i = sub.add_parser("intake", help="jobd から5分ごと: 受付の新着を desk の依頼にし、受付を受け持つ側へ渡す")
     i.add_argument("--timeout", type=int, default=280)
     i.set_defaults(fn=cmd_intake)

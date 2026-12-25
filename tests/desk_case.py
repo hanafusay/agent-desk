@@ -27,16 +27,23 @@ from app.store import CardStore, compute_outbound_hash  # noqa: E402
 FAKE_T3 = """#!/bin/sh
 log="$FAKE_T3_LOG"
 if [ "$2" = "show" ]; then
-  if [ -n "$FAKE_T3_SHOW_JSON" ]; then echo "$FAKE_T3_SHOW_JSON"
+  for id; do :; done
+  if [ -e "$log.down" ]; then exit 1
+  elif grep -qsx "$id" "$log.waiting"; then echo '{"thread": {"activeRunId": "r1", "pendingRequestCount": 1}}'
+  elif grep -qsx "$id" "$log.background"; then echo '{"thread": {"activeRunId": null, "pendingBackgroundTasks": [{}]}}'
+  elif grep -qsx "$id" "$log.running"; then echo '{"thread": {"activeRunId": "r1"}}'
+  elif [ -n "$FAKE_T3_SHOW_JSON" ]; then echo "$FAKE_T3_SHOW_JSON"
   elif [ -n "$FAKE_T3_BUSY" ]; then echo '{"thread": {"activeRunId": "r1"}}'
   else echo '{"thread": {"activeRunId": null}}'; fi
   exit 0
 fi
 body=$(cat)
 if [ "$2" = "start" ]; then
+  if [ -e "$log.nostart" ]; then echo "起こせない" >&2; exit 1; fi
   echo "$@" >> "$log.args"
   n=$(grep -c '^start' "$log")
   printf 'start %s\\n' "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
+  if [ -e "$log.running" ]; then echo "t-$((n+1))" >> "$log.running"; fi
   echo "{\\"threadId\\": \\"t-$((n+1))\\"}"
 else
   printf 'send %s %s\\n' "$3" "$body" | tr '\\n' ' ' >> "$log"; echo >> "$log"
@@ -57,7 +64,7 @@ class DeskCase(unittest.TestCase):
         self.log.touch()
         self.env = {**os.environ, "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
-                    "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0",
+                    "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0", "AGENT_DESK_WORKER_LIMIT": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",
                     # 本番の判断ボードに届かないよう、使わないポートを既定にする。判断のテストは start_board で差し替える
                     "DECISION_INBOX_URL": "http://127.0.0.1:9", "DECISION_INBOX_PUBLIC_URL": "",
