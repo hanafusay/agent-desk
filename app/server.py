@@ -18,6 +18,7 @@ from typing import Any
 from app.blobs import attachment_size_errors, parse_attachment_ids
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
+from app.projects import read_projects
 from app.search import search_board
 from app.store import ACTIVE_STATES, ANSWERED_STATES, CardStore, ConflictError, NotFoundError, ValidationError
 
@@ -111,6 +112,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
         store: CardStore,
         delivery: DeliveryService,
         allowed_hosts: tuple[str, ...] = (),
+        desk_db: Path | None = None,
     ) -> None:
         host, _ = server_address
         if host not in ALLOWED_LOOPBACK_HOSTS:
@@ -118,6 +120,7 @@ class DecisionInboxServer(ThreadingHTTPServer):
         self.store = store
         self.goals = delivery.goals
         self.delivery = delivery
+        self.desk_db = desk_db
         self.allowed_hosts = {*ALLOWED_LOOPBACK_HOSTS, *(h.strip().lower() for h in allowed_hosts if h.strip())}
         super().__init__(server_address, RequestHandler)
 
@@ -289,12 +292,19 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(400, {"error": "validation_error", "details": ["tab は active か history で指定してください"]})
                 return
-            self._send_json(200, {"cards": cards, "goals": self.server.goals.list_summaries(goal_statuses, card_states)})
+            self._send_json(200, {"cards": cards, "goals": self.server.goals.list_summaries(goal_statuses, card_states),
+                                  "projects": read_projects(self.server.desk_db).names})
             return
 
         if path == "/api/search":
-            query = (urllib.parse.parse_qs(parsed.query).get("q") or [""])[0]
-            self._send_json(200, search_board(self.server.store, self.server.goals, query))
+            params = urllib.parse.parse_qs(parsed.query)
+            query, project = ((params.get(name) or [""])[0] for name in ("q", "project"))
+            try:
+                found = search_board(self.server.store, self.server.goals, read_projects(self.server.desk_db), query, project)
+            except ValidationError as exc:
+                self._send_json(400, {"error": "validation_error", "details": exc.details})
+                return
+            self._send_json(200, found)
             return
 
         if path == "/api/goals":
@@ -552,7 +562,8 @@ def create_server(
     delivery = DeliveryService(store, grace_seconds=grace_seconds, delivery_mode=delivery_mode)
     delivery.recover_pending()
     allowed_hosts = tuple(os.environ.get("DECISION_INBOX_ALLOWED_HOSTS", "").split(","))
-    return DecisionInboxServer((host, port), store, delivery, allowed_hosts=allowed_hosts)
+    desk_db = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
+    return DecisionInboxServer((host, port), store, delivery, allowed_hosts=allowed_hosts, desk_db=desk_db)
 
 
 def main() -> int:

@@ -822,6 +822,11 @@ class CardStore:
                 "ORDER BY COALESCE(decided_at, updated_at) DESC, key", states).fetchall()
         return [{**dict(row), "partial": True} for row in rows]
 
+    def reply_threads(self) -> dict[str, str | None]:
+        with self._lock, self._connect() as conn:
+            return {row["key"]: row["thread_id"] for row in conn.execute(
+                "SELECT key, json_extract(reply_to_json, '$.thread_id') AS thread_id FROM cards")}
+
     def decide_card(
         self,
         key: str,

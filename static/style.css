@@ -362,11 +362,14 @@ textarea {
 
 .search-bar {
   flex: none;
+  display: flex;
+  gap: 8px;
   padding: 8px 8px 0;
 }
 
-.search-input {
-  width: 100%;
+.search-input,
+.project-select {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background-color: var(--surface);
@@ -374,20 +377,47 @@ textarea {
   font-size: 14px;
 }
 
-.search-input:focus-visible {
+.search-input {
+  flex: 1;
+}
+
+.project-select {
+  flex: 0 1 44%;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+}
+
+.project-select.is-active {
+  border-color: var(--brand-primary);
+  color: var(--brand-primary);
+}
+
+.search-input:focus-visible,
+.project-select:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 1px;
 }
 
-.search-summary {
-  margin: 0;
-  padding: 6px 12px 0;
+.other-tabs {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 0;
   font-size: 12px;
   color: var(--text-muted);
 }
 
-.search-summary[hidden] {
+.other-tabs[hidden],
+.project-select[hidden] {
   display: none;
+}
+
+.tab-count {
+  margin-left: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .lane-tab[hidden],
@@ -1324,7 +1354,8 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 
 /* iOS は 16px 未満の入力フォームにフォーカスすると画面を拡大する */
 @media (max-width: 859px), (pointer: coarse) {
-  .search-input {
+  .search-input,
+  .project-select {
     font-size: 16px;
   }
 }

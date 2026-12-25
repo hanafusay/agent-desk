@@ -4,9 +4,12 @@
   const state = {
     tab: "active",
     lane: "decision",
-    // 空でなければ、一覧はタブと区分に関係なく検索の結果になる
+    // どちらかが空でなければ絞り込み中で、cards と goals には両方のタブの結果が入る
     query: "",
-    matchedGoalKeys: new Set(),
+    project: "",
+    projects: [],
+    // 絞り込み中だけ、当たったゴールの key。goals には当たったカードが属するゴールも入るため
+    matchedGoalKeys: null,
     cards: [],
     goals: [],
     goalByCardKey: new Map(),
@@ -50,7 +53,8 @@
     tabHistory: document.getElementById("tab-history"),
     laneTabs: document.getElementById("lane-tabs"),
     searchInput: document.getElementById("search-input"),
-    searchSummary: document.getElementById("search-summary"),
+    projectSelect: document.getElementById("project-select"),
+    otherTabs: document.getElementById("other-tabs"),
     refreshBtn: document.getElementById("refresh-btn"),
     cardList: document.getElementById("card-list"),
     listEmpty: document.getElementById("list-empty"),
@@ -276,11 +280,6 @@
     return `${(minutes / (60 * 24)).toFixed(1)}日`;
   }
 
-  // 対応中には active のゴール、閉じたものには completed・cancelled のゴールを並べる
-  function goalItems() {
-    return allGoalItems().filter((goal) => (goal.status === "active") === (state.tab === "active"));
-  }
-
   function allGoalItems() {
     return state.goals.map(toGoalItem);
   }
@@ -295,6 +294,8 @@
     cancelled: { label: "取りやめ", className: "badge-neutral" },
   };
 
+  const TAB_LABELS = { active: "対応中", history: "閉じたもの" };
+  const LANE_LABELS = { goal: "ゴール", decision: "判断待ち", work: "進行中", closed: "カード" };
   const LANES_BY_TAB = { active: ["goal", "decision", "work"], history: ["goal", "closed"] };
   const DEFAULT_LANE = { active: "decision", history: "closed" };
 
@@ -312,31 +313,94 @@
     return state.goalByCardKey.get(cardKey) || null;
   }
 
+  function isFiltering() {
+    return Boolean(state.query || state.project);
+  }
+
+  function placeOf(item) {
+    if (item.isGoal) return { tab: item.status === "active" ? "active" : "history", lane: "goal" };
+    return ["open", "decided", "failed"].includes(item.state)
+      ? { tab: "active", lane: kindOf(item).lane }
+      : { tab: "history", lane: "closed" };
+  }
+
+  function listedItems() {
+    const goals = allGoalItems().filter((goal) => !state.matchedGoalKeys || state.matchedGoalKeys.has(goal.goalKey));
+    return [...goals, ...state.cards];
+  }
+
+  function itemsIn(tab, lane) {
+    return listedItems().filter((item) => {
+      const place = placeOf(item);
+      return place.tab === tab && place.lane === lane;
+    });
+  }
+
   function visibleCards() {
-    if (state.query) return [...allGoalItems().filter((goal) => state.matchedGoalKeys.has(goal.goalKey)), ...state.cards];
-    if (state.lane === "goal") return goalItems();
-    if (state.tab !== "active") return state.cards;
-    return state.cards.filter((card) => kindOf(card).lane === state.lane);
+    return itemsIn(state.tab, state.lane);
   }
 
-  function laneCount(lane) {
-    if (lane === "goal") return goalItems().length;
-    if (lane === "closed") return state.cards.length;
-    return state.cards.filter((card) => kindOf(card).lane === lane).length;
+  // 絞り込みの結果に無いものを開くときは、一覧のタブを変えない
+  function showPlaceOf(item) {
+    if (isFiltering() && !listedItems().some((listed) => listed.key === item.key)) return;
+    const { tab, lane } = placeOf(item);
+    state.tab = tab;
+    state.lane = lane;
   }
 
-  function renderSearchState() {
-    const searching = Boolean(state.query);
-    els.laneTabs.hidden = searching;
-    els.searchSummary.hidden = !searching || !state.loaded;
-    els.searchSummary.textContent = searching
-      ? `ゴール ${state.matchedGoalKeys.size}件・カード ${state.cards.length}件`
-      : "";
+  function renderTopTabs() {
+    const items = listedItems();
     for (const [tab, el] of [["active", els.tabActive], ["history", els.tabHistory]]) {
-      const on = !searching && state.tab === tab;
+      const on = state.tab === tab;
       el.classList.toggle("is-active", on);
       el.setAttribute("aria-selected", on ? "true" : "false");
+      const count = el.querySelector(".tab-count");
+      count.hidden = !isFiltering();
+      count.textContent = state.loaded ? String(items.filter((item) => placeOf(item).tab === tab).length) : NOT_LOADED_COUNT;
     }
+  }
+
+  function searchedNumber() {
+    const m = /^#?(\d+)$/.exec(state.query.normalize("NFKC"));
+    return m ? Number(m[1]) : null;
+  }
+
+  // 今のタブが空なら結果のあるタブを全部出す。空でなくても、番号の一致したものが別のタブにあればそのタブを出す
+  function otherTabButtons() {
+    if (!isFiltering()) return [];
+    const buttons = [];
+    const number = searchedNumber();
+    const numbered = number === null ? null : listedItems().find((item) => item.number === number);
+    if (numbered) buttons.push({ ...placeOf(numbered), suffix: `に ${formatItemId(number)}` });
+    if (visibleCards().length === 0) {
+      for (const [tab, lanes] of Object.entries(LANES_BY_TAB)) {
+        for (const lane of lanes) {
+          const count = itemsIn(tab, lane).length;
+          const isAdded = buttons.some((b) => b.tab === tab && b.lane === lane);
+          if (count > 0 && !isAdded) buttons.push({ tab, lane, suffix: ` ${count}件` });
+        }
+      }
+    }
+    return buttons.filter((b) => b.tab !== state.tab || b.lane !== state.lane);
+  }
+
+  function renderOtherTabs() {
+    const buttons = otherTabButtons();
+    els.otherTabs.hidden = buttons.length === 0;
+    els.otherTabs.innerHTML = `ほかのタブにあります${buttons
+      .map(({ tab, lane, suffix }) =>
+        `<button type="button" class="ref-copy-btn" data-tab="${tab}" data-lane="${lane}">${TAB_LABELS[tab]}の${LANE_LABELS[lane]}${suffix}</button>`)
+      .join("")}`;
+  }
+
+  function renderProjectSelect() {
+    const names = ["", ...state.projects];
+    if (JSON.stringify(names) !== JSON.stringify([...els.projectSelect.options].map((o) => o.value))) {
+      els.projectSelect.replaceChildren(...names.map((name) => new Option(name || "すべてのプロジェクト", name)));
+      els.projectSelect.value = state.project;
+    }
+    els.projectSelect.hidden = state.projects.length === 0;
+    els.projectSelect.classList.toggle("is-active", Boolean(state.project));
   }
 
   function renderLaneTabs() {
@@ -347,7 +411,7 @@
       tab.setAttribute("aria-selected", isActive ? "true" : "false");
     }
     for (const count of els.laneTabs.querySelectorAll("[data-lane-count]")) {
-      count.textContent = state.loaded ? String(laneCount(count.dataset.laneCount)) : NOT_LOADED_COUNT;
+      count.textContent = state.loaded ? String(itemsIn(state.tab, count.dataset.laneCount).length) : NOT_LOADED_COUNT;
     }
   }
 
@@ -356,8 +420,6 @@
     const ownerBadge = kindOf(card).ownerBadge;
     if (ownerBadge && card.state === "open") {
       badges.push(`<span class="badge ${ownerBadge.className}">${escapeHtml(ownerBadge.label(card))}</span>`);
-    } else if (state.query && card.state === "open") {
-      badges.push(`<span class="badge badge-info">判断待ち</span>`);
     }
     if (card.state === "failed") {
       badges.push(`<span class="badge badge-danger">返送失敗</span>`);
@@ -433,7 +495,7 @@
       return;
     }
     // 当たったカードから開いた、結果に無いゴールの選択を残す
-    if (state.query && selectedListItem()) return;
+    if (isFiltering() && selectedListItem()) return;
     const cards = visibleCards();
     if (cards.length === 0) {
       state.selectedKey = null;
@@ -456,11 +518,13 @@
     work: ["進行中の作業はありません", "エージェントの作業と外部の返事待ちが、ここに並びます。"],
     closed: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
     closedGoal: ["閉じたゴールはまだありません", "完了・取りやめにしたゴールがここに並びます。"],
-    search: ["当てはまるカードとゴールはありません", "言葉を短くするか、番号でも探せます。"],
+    filtered: ["当てはまるカードとゴールはありません", "言葉を短くするか、プロジェクトの選択を外すと見つかることがあります。"],
+    filteredElsewhere: ["このタブに当てはまるものはありません", "上のボタンで、当てはまるもののあるタブへ移れます。"],
     loading: ["一覧を読み込み中です", "読み終わると、ここに並びます。"],
     loadFailed: ["一覧を読み込めませんでした", "上の「再読み込み」で読み直せます。自動でも読み直します。"],
   };
   const NOT_LOADED_COUNT = "–";
+  const FILTERED_POLL_MS = 30000;
 
   function visibleListPositions() {
     if (els.cardList.scrollTop === 0) return [];
@@ -483,8 +547,10 @@
   }
 
   function renderList() {
-    renderSearchState();
-    if (state.tab === "active" && !state.query) {
+    renderTopTabs();
+    renderProjectSelect();
+    renderOtherTabs();
+    if (state.tab === "active" && !isFiltering()) {
       els.activeCountBadge.textContent = state.loaded ? String(state.cards.filter(isDecision).length) : NOT_LOADED_COUNT;
     }
     renderLaneTabs();
@@ -494,8 +560,8 @@
     if (cards.length === 0) {
       els.cardList.innerHTML = "";
       els.listEmpty.hidden = false;
-      const lane = state.query
-        ? "search"
+      const lane = isFiltering()
+        ? listedItems().length > 0 ? "filteredElsewhere" : "filtered"
         : state.tab === "history" && state.lane === "goal" ? "closedGoal" : state.lane;
       const [title, desc] = EMPTY_TEXT[state.loaded ? lane : state.loadFailed ? "loadFailed" : "loading"];
       els.listEmpty.querySelector(".empty-title").textContent = title;
@@ -568,7 +634,7 @@
             ${idBadgeHtml(goal.number)}
             <span class="card-item-project">${escapeHtml(goalCardCount(goal))}</span>
           </span>
-          <span class="card-item-badges">${state.query ? '<span class="badge badge-neutral">ゴール</span>' : ""}${goal.status === "active"
+          <span class="card-item-badges">${goal.status === "active"
             ? `<span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>`
             : goalStatusBadge(goal)}</span>
         </div>
@@ -698,7 +764,7 @@
   function openLinkedCard(key, numberStr) {
     const card = state.cards.find((c) => c.key === key);
     if (card) {
-      if (!state.query) state.lane = state.tab === "active" ? kindOf(card).lane : "closed";
+      showPlaceOf(card);
       selectCard(key, { pushHistory: true });
       return;
     }
@@ -1009,8 +1075,8 @@
       goalLink.addEventListener("click", async () => {
         // 閉じたカードが進行中のゴールに属するときなど、ゴールが別の表示にあるときは切り替えてから開く
         const target = allGoalItems().find((g) => g.key === goalLink.dataset.goalKey);
-        const tab = !target || target.status === "active" ? "active" : "history";
-        if (tab !== state.tab && !state.query) {
+        const tab = target ? placeOf(target).tab : "active";
+        if (tab !== state.tab && !isFiltering()) {
           applyTabState(tab, "goal");
           state.selectedKey = goalLink.dataset.goalKey;
           state.directItem = target || null;
@@ -1018,7 +1084,7 @@
           await loadCards({ preserveSelectedKey: goalLink.dataset.goalKey, scrollToSelected: true, pushUrl: true });
           return;
         }
-        if (!state.query) state.lane = "goal";
+        if (target) showPlaceOf(target);
         selectCard(goalLink.dataset.goalKey, { pushHistory: true });
       });
     }
@@ -1313,23 +1379,31 @@
     return (open || present[0] || {}).key || null;
   }
 
+  function listPath() {
+    return isFiltering()
+      ? `/api/search?${new URLSearchParams({ q: state.query, project: state.project })}`
+      : `/api/board?tab=${state.tab}`;
+  }
+
   async function loadCards(options = {}) {
-    const loadTab = state.tab;
-    const query = state.query;
+    const path = listPath();
+    const filtering = isFiltering();
     const seq = ++state.loadSeq;
-    const isStale = () => state.tab !== loadTab || state.query !== query || seq < state.appliedLoadSeq;
+    const isStale = () => listPath() !== path || seq < state.appliedLoadSeq;
     state.loadsInFlight += 1;
     try {
-      const data = await api("GET", query ? `/api/search?q=${encodeURIComponent(query)}` : `/api/board?tab=${loadTab}`);
+      const data = await api("GET", path);
       const cards = requireList(data, "cards");
       const goals = requireList(data, "goals");
-      const matchedGoalKeys = query ? requireList(data, "matched_goal_keys") : [];
+      const matchedGoalKeys = filtering ? new Set(requireList(data, "matched_goal_keys")) : null;
+      const projects = requireList(data, "projects");
       if (isStale()) return;
       state.appliedLoadSeq = seq;
       const prevKeys = visibleCards().map((c) => c.key);
       state.cards = cards;
       state.goals = goals;
-      state.matchedGoalKeys = new Set(matchedGoalKeys);
+      state.matchedGoalKeys = matchedGoalKeys;
+      state.projects = projects;
       state.goalByCardKey = new Map(goals.flatMap((goal) => goal.card_keys.map((key) => [key, goal])));
       state.loaded = true;
       state.lastLoadedAt = new Date();
@@ -1360,7 +1434,7 @@
         if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
       }
 
-      if (!state.undoTarget && (state.tab === "active" || query)) {
+      if (!state.undoTarget && (state.tab === "active" || filtering)) {
         const decidedCard = state.cards.find(
           (c) => c.state === "decided" && !c.delivering && c.grace_until && Date.parse(c.grace_until) > Date.now()
         );
@@ -1428,17 +1502,15 @@
   function applyTabState(tab, lane = DEFAULT_LANE[tab]) {
     state.tab = tab;
     state.lane = lane;
-    els.tabActive.classList.toggle("is-active", tab === "active");
-    els.tabActive.setAttribute("aria-selected", tab === "active" ? "true" : "false");
-    els.tabHistory.classList.toggle("is-active", tab === "history");
-    els.tabHistory.setAttribute("aria-selected", tab === "history" ? "true" : "false");
     state.cards = [];
     state.goals = [];
+    state.matchedGoalKeys = null;
     state.goalByCardKey = new Map();
     state.pendingItemNumber = null;
     state.fullItemError = null;
     state.loaded = false;
     state.lastLoadedAt = null;
+    renderTopTabs();
     hideLoadError();
   }
 
@@ -1453,31 +1525,22 @@
       const res = await api("GET", `/api/items/${num}`);
       if (seq !== state.routeSeq) return false;
       state.pendingItemNumber = null;
-      let targetTab;
-      let targetLane;
-      let targetKey;
       let directItem;
       if (res.kind === "goal" && res.goal) {
-        const goalItem = toGoalItem(res.goal);
-        targetTab = res.goal.status === "active" ? "active" : "history";
-        targetLane = "goal";
-        targetKey = goalItem.key;
-        directItem = goalItem;
+        directItem = toGoalItem(res.goal);
       } else if (res.kind === "card" && res.card) {
-        const isActive = ["open", "decided", "failed"].includes(res.card.state);
-        targetTab = isActive ? "active" : "history";
-        targetLane = isActive ? kindOf(res.card).lane : "closed";
-        targetKey = res.card.key;
         directItem = res.card;
       } else {
         throw new Error(`#${num} を開けませんでした`);
       }
 
-      const needTabSwitch = !state.query && (state.tab !== targetTab || !state.loaded);
+      const targetKey = directItem.key;
+      const target = placeOf(directItem);
+      const needTabSwitch = !isFiltering() && (state.tab !== target.tab || !state.loaded);
       if (needTabSwitch) {
-        applyTabState(targetTab, targetLane);
-      } else if (!state.query) {
-        state.lane = targetLane;
+        applyTabState(target.tab, target.lane);
+      } else {
+        showPlaceOf(directItem);
       }
       state.selectedKey = targetKey;
       state.directItem = directItem;
@@ -1591,17 +1654,13 @@
 
   let searchTimer = null;
 
-  function clearSearch() {
-    clearTimeout(searchTimer);
-    els.searchInput.value = "";
-    state.query = "";
-  }
-
-  function applySearch() {
+  function applyFilter() {
     clearTimeout(searchTimer);
     const query = els.searchInput.value.trim();
-    if (query === state.query) return;
+    const project = els.projectSelect.value;
+    if (query === state.query && project === state.project) return;
     state.query = query;
+    state.project = project;
     state.routeSeq += 1;
     applyTabState(state.tab, state.lane);
     state.directItem = null;
@@ -1614,7 +1673,7 @@
 
   els.searchInput.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(applySearch, 250);
+    searchTimer = setTimeout(applyFilter, 250);
   });
   els.searchInput.addEventListener("keydown", (e) => {
     // Safari は変換を確定する Enter を isComposing なしの 229 で送る
@@ -1622,28 +1681,43 @@
     if (e.key === "Escape") els.searchInput.value = "";
     if (e.key === "Escape" || e.key === "Enter") {
       e.preventDefault();
-      applySearch();
+      applyFilter();
       els.searchInput.blur();
     }
   });
+  els.projectSelect.addEventListener("change", () => {
+    applyFilter();
+    els.projectSelect.blur();
+  });
 
-  function setTab(tab) {
-    if (state.tab === tab && !state.query) return;
-    clearSearch();
+  function setTab(tab, lane = DEFAULT_LANE[tab]) {
     state.routeSeq += 1;
-    applyTabState(tab, DEFAULT_LANE[tab]);
+    if (isFiltering()) {
+      state.tab = tab;
+      state.lane = lane;
+    } else {
+      applyTabState(tab, lane);
+    }
     state.directItem = null;
     state.selectedKey = null;
     setMobileView("list");
     els.cardList.scrollTop = 0;
+    ensureSelection();
     // 読み込みに失敗したときに、前のタブの一覧を残さない
     renderList();
     renderDetail();
     return loadCards();
   }
 
-  els.tabActive.addEventListener("click", () => setTab("active"));
-  els.tabHistory.addEventListener("click", () => setTab("history"));
+  for (const [tab, el] of [["active", els.tabActive], ["history", els.tabHistory]]) {
+    el.addEventListener("click", () => {
+      if (state.tab !== tab) setTab(tab);
+    });
+  }
+  els.otherTabs.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lane]");
+    if (btn) setTab(btn.dataset.tab, btn.dataset.lane);
+  });
 
   els.refreshBtn.addEventListener("click", () => reload());
   els.loadErrorRetry.addEventListener("click", () => reload());
@@ -1664,7 +1738,7 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.target === els.searchInput) return;
+    if (e.target === els.searchInput || e.target === els.projectSelect) return;
     if (!els.confirmModal.hidden) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -1795,11 +1869,12 @@
   reload();
   // 閉じたものは増えるほど重く、開いている間に変わることも少ないので、読めた後は自動で読み直さない
   state.pollTimer = setInterval(() => {
-    // 検索は閉じたカードの本文まで読むので、返送の結果を待つ間だけ読み直す
-    const awaitingReply = state.query
-      ? state.cards.some((c) => c.state === "decided") || state.goals.some((g) => g.close_request?.state === "decided")
-      : state.tab === "active";
-    const needsPoll = awaitingReply || !state.loaded;
+    const awaitingReply =
+      state.cards.some((c) => c.state === "decided") || state.goals.some((g) => g.close_request?.state === "decided");
+    // 絞り込みは閉じたものまで読んで重いので、返送の結果を待つ間のほかは間隔を空ける
+    const interval = isFiltering() && !awaitingReply ? FILTERED_POLL_MS : 0;
+    const canChange = state.tab === "active" || (isFiltering() && awaitingReply);
+    const needsPoll = !state.loaded || (canChange && Date.now() - state.lastLoadedAt >= interval);
     if (needsPoll && state.loadsInFlight === 0 && document.visibilityState === "visible" && els.confirmModal.hidden) {
       reload();
     }

@@ -93,6 +93,12 @@ class DeskCase(unittest.TestCase):
 
     def board_call(self, method, key, action=None, payload=None):
         path = "/api/cards/" + urllib.parse.quote(key, safe="") + (f"/{action}" if action else "")
+        return self.board_request(method, path, payload)
+
+    def board_get(self, path):
+        return self.board_request("GET", path)
+
+    def board_request(self, method, path, payload=None):
         data = json.dumps(payload).encode() if payload is not None else None
         req = urllib.request.Request(self.env["DECISION_INBOX_URL"] + path, data=data, method=method,
                                      headers={"Content-Type": "application/json"} if data else {})

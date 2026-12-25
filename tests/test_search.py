@@ -39,6 +39,24 @@ class SearchApiTest(unittest.TestCase):
         self.assertEqual(list(self.search(f"#{number}0")[0]), [])
         self.assertEqual(self.search("  "), ({}, [], []))
 
+    def test_the_item_with_the_number_comes_before_items_that_only_mention_it(self) -> None:
+        store = self.server.store
+        number = store.get_card("c1")["number"]
+        for name in ("mentions-1", "mentions-2"):
+            store.upsert_card(name, {**CARD, "context": f"架空の件{number}を見る。", "priority": "high"})
+        goal = self.call("PUT", "/api/goals/numbered", GOAL)[1]["goal"]["number"]
+        self.call("PUT", "/api/goals/mentions", {**GOAL, "description": f"架空の件{goal}。", "deadline": "2026-12-01"})
+
+        self.assertEqual(list(self.search(str(number))[0]), ["c1", "mentions-1", "mentions-2"])
+        self.assertEqual(self.search(str(goal))[1], ["numbered", "mentions"])
+        for query in (f"#{number}", f"＃{number}"):
+            self.assertEqual(list(self.search(query)[0]), ["c1"])
+        self.assertEqual(self.search(f"#{goal}")[1], ["numbered"])
+
+        store.withdraw_card("c1")
+        store.withdraw_card("mentions-2")
+        self.assertEqual(list(self.search(str(number))[0]), ["mentions-1", "c1", "mentions-2"])
+
     def test_odd_sub_issues_and_the_added_other_option_do_not_break_or_widen_results(self) -> None:
         self.server.store.upsert_card("odd", {**CARD, "issues": [
             {"question": "誰に見せるか", "sub_issues": [None, 1, ["x"], {"title": "架空の宿", "detail": None}]}]})
