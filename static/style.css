@@ -409,6 +409,7 @@ textarea {
   color: var(--text-muted);
 }
 
+.count-badge[hidden],
 .other-tabs[hidden],
 .project-select[hidden] {
   display: none;
@@ -1363,6 +1364,10 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 @media (max-width: 859px) {
   .topbar {
     padding: 0 16px;
+  }
+
+  .tab-btn {
+    padding: 6px 8px;
   }
 
   .workspace {

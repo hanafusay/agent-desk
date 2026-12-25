@@ -19,9 +19,23 @@ Python の標準ライブラリだけで動き、カードは SQLite に保存�
 待ち受けるのはループバックアドレスだけです。
 UI は日本語です。
 
-一覧の上の「カードとゴールを検索」で、対応中と閉じたものをまとめて探せます。
-カードは題・案件名・番号・本文、ゴールはタイトル・説明・番号で当たります。
-空白で区切った語は、すべて含むものだけを出します。
+一覧の上の検索欄とプロジェクトの選択で、カードとゴールを絞り込めます。2つは一緒に使えます。
+
+- 一覧に出るのは、選んでいるタブに当てはまるものだけです。各タブには当てはまる件数が出て、切り替えても条件は残ります。
+- 選んでいるタブが空のときは、当てはまるものがあるタブへ移るボタンが出ます。
+- カードは題・案件名・番号・本文、ゴールはタイトル・説明・番号で当たります。空白で区切った語は、すべて含むものだけを出します。
+- `#12` は番号が一致するものだけを探します。`12` は本文に含むものも探し、番号が一致したものを先に並べます。別のタブにあれば、そのタブへ移るボタンが出ます。
+
+プロジェクトは、desk（後述）の記録から次の順に決めます。カードの `project` は自由に書く文字なので使いません。
+
+1. カードの返送先が、プロジェクト別オーケストレーターのスレッドなら、そのプロジェクト
+2. カードを紐付けたゴールに担当のプロジェクトがあれば、そのプロジェクト
+3. 返送先か、ゴールの返送先が orchestrator（引き継ぐ前のスレッドを含む）なら「振り分け役」
+4. どれでもなければ「その他」
+
+ゴールは、担当のプロジェクト、返送先の順に同じ決め方をします。
+プロジェクト別オーケストレーターのスレッドを付け替えると、前のスレッドへ返したカードは 1 では決まりません。
+desk を使っていなければ、プロジェクトの選択は出ません。
 
 ### 作った理由
 
@@ -78,6 +92,7 @@ tailscale serve --bg --https=18780 http://127.0.0.1:18780
 | `DECISION_INBOX_ALLOWED_HOSTS` | 未設定 | ループバックの名前に加えて受け付けるホスト名（カンマ区切り） |
 | `DECISION_INBOX_ISSUE_HOOK` | 未設定 | `issue_id` を持つカードについて、返信の後に実行するコマンド |
 | `DECISION_INBOX_ISSUE_LABEL` | `Issue` | 紐づくチケットを UI で表示するときの名前 |
+| `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | プロジェクトを決めるために読む desk の SQLite ファイル。読むだけで書き込まない |
 | `T3_BIN` | `t3` | `reply_to.kind = "t3"` で使う `t3` CLI |
 | `DECISION_INBOX_QUIET` | 未設定 | `1` にするとリクエストログを出さない |
 
@@ -309,7 +324,7 @@ hook を設定すると、`GET /api/health` が `issue_hook: true` を返し、�
 | 取り下げ | `POST /api/cards/{key}/withdraw` | `bin/decision-inbox withdraw <key>` |
 | 削除 | `DELETE /api/cards/{key}` | |
 | 判断ボードの一覧（`tab` は `active` か `history`。`partial` が `true` の項目は一覧に出す分だけで、全文は詳細の API で読む） | `GET /api/board?tab=active` | 判断ボード・`agent-desk` の hook |
-| 検索（`q` の語をすべて含むカードとゴール。当たったゴールの key は `matched_goal_keys`。`goals` には当たったカードが属するゴールも入る） | `GET /api/search?q=` | 判断ボード |
+| 検索（`q` の語をすべて含み、`project` に属するカードとゴール。どちらかは省略できる。`project` に指定できる名前は、応答と `/api/board` の `projects`。当たったゴールの key は `matched_goal_keys`。`goals` には当たったカードが属するゴールも入る） | `GET /api/search?q=&project=` | 判断ボード |
 | ゴールの一覧（紐付くカードの中身つき。`status` はカンマ区切りで複数指定できる） | `GET /api/goals?status=active` | `agent-desk goal list` |
 | ゴールの作成・書き換え | `PUT /api/goals/{key}` | `agent-desk goal put` |
 | ゴールの進捗の追記 | `POST /api/goals/{key}/progress` | `agent-desk goal progress` |

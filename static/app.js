@@ -371,13 +371,13 @@
     const buttons = [];
     const number = searchedNumber();
     const numbered = number === null ? null : listedItems().find((item) => item.number === number);
-    if (numbered) buttons.push({ ...placeOf(numbered), suffix: `に ${formatItemId(number)}` });
+    if (numbered) buttons.push({ ...placeOf(numbered), note: formatItemId(number) });
     if (visibleCards().length === 0) {
       for (const [tab, lanes] of Object.entries(LANES_BY_TAB)) {
         for (const lane of lanes) {
           const count = itemsIn(tab, lane).length;
           const isAdded = buttons.some((b) => b.tab === tab && b.lane === lane);
-          if (count > 0 && !isAdded) buttons.push({ tab, lane, suffix: ` ${count}件` });
+          if (count > 0 && !isAdded) buttons.push({ tab, lane, note: `${count}件` });
         }
       }
     }
@@ -388,15 +388,15 @@
     const buttons = otherTabButtons();
     els.otherTabs.hidden = buttons.length === 0;
     els.otherTabs.innerHTML = `ほかのタブにあります${buttons
-      .map(({ tab, lane, suffix }) =>
-        `<button type="button" class="ref-copy-btn" data-tab="${tab}" data-lane="${lane}">${TAB_LABELS[tab]}の${LANE_LABELS[lane]}${suffix}</button>`)
+      .map(({ tab, lane, note }) =>
+        `<button type="button" class="ref-copy-btn" data-tab="${tab}" data-lane="${lane}">${TAB_LABELS[tab]}の${LANE_LABELS[lane]}（${note}）</button>`)
       .join("")}`;
   }
 
   function renderProjectSelect() {
     const names = ["", ...state.projects];
     if (JSON.stringify(names) !== JSON.stringify([...els.projectSelect.options].map((o) => o.value))) {
-      els.projectSelect.replaceChildren(...names.map((name) => new Option(name || "すべてのプロジェクト", name)));
+      els.projectSelect.replaceChildren(...names.map((name) => new Option(name || "全プロジェクト", name)));
       els.projectSelect.value = state.project;
     }
     els.projectSelect.hidden = state.projects.length === 0;
@@ -519,7 +519,7 @@
     closed: ["閉じたカードはまだありません", "返送済み・取り下げ済み・完了したカードがここに表示されます。"],
     closedGoal: ["閉じたゴールはまだありません", "完了・取りやめにしたゴールがここに並びます。"],
     filtered: ["当てはまるカードとゴールはありません", "言葉を短くするか、プロジェクトの選択を外すと見つかることがあります。"],
-    filteredElsewhere: ["このタブに当てはまるものはありません", "上のボタンで、当てはまるもののあるタブへ移れます。"],
+    filteredElsewhere: ["このタブに当てはまるものはありません", "上のボタンで移れます。"],
     loading: ["一覧を読み込み中です", "読み終わると、ここに並びます。"],
     loadFailed: ["一覧を読み込めませんでした", "上の「再読み込み」で読み直せます。自動でも読み直します。"],
   };
@@ -550,6 +550,7 @@
     renderTopTabs();
     renderProjectSelect();
     renderOtherTabs();
+    els.activeCountBadge.hidden = isFiltering();
     if (state.tab === "active" && !isFiltering()) {
       els.activeCountBadge.textContent = state.loaded ? String(state.cards.filter(isDecision).length) : NOT_LOADED_COUNT;
     }
