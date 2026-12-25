@@ -20,42 +20,55 @@ OTHER = "その他"
 _OLD_ORCHESTRATOR = re.compile(r"^旧 orchestrator: (\S+)$", re.MULTILINE)
 
 
+def _reply_thread(goal: dict[str, Any] | None) -> str | None:
+    return ((goal or {}).get("reply_to") or {}).get("thread_id")
+
+
 @dataclass(frozen=True)
 class Projects:
-    names: tuple[str, ...] = ()
     by_thread: dict[str, str] = field(default_factory=dict)
     goal_owners: dict[str, str] = field(default_factory=dict)
+    orchestrator_threads: frozenset[str] = frozenset()
+
+    def _registered_of_goal(self, goal: dict[str, Any] | None) -> str | None:
+        return goal and (self.goal_owners.get(goal["key"]) or self.by_thread.get(_reply_thread(goal)))
+
+    def _unregistered(self, *threads: str | None) -> str:
+        return ORCHESTRATOR if self.orchestrator_threads.intersection(threads) else OTHER
 
     def of_goal(self, goal: dict[str, Any]) -> str:
-        thread = (goal["reply_to"] or {}).get("thread_id")
-        return self.goal_owners.get(goal["key"]) or self.by_thread.get(thread, OTHER)
+        return self._registered_of_goal(goal) or self._unregistered(_reply_thread(goal))
 
-    def of_card(self, thread: str | None, goal_project: str | None) -> str:
-        """振り分け役が出したカードも、ゴールに担当のプロジェクトがあれば、そのプロジェクトのものにする。"""
-        candidates = (self.by_thread.get(thread, OTHER), goal_project or OTHER)
-        for name in candidates:
-            if name not in (ORCHESTRATOR, OTHER):
-                return name
-        return ORCHESTRATOR if ORCHESTRATOR in candidates else OTHER
+    def of_card(self, thread: str | None, goal: dict[str, Any] | None) -> str:
+        """goal はカードを紐付けたゴール。"""
+        return (self.by_thread.get(thread) or self._registered_of_goal(goal)
+                or self._unregistered(thread, _reply_thread(goal)))
 
 
-def read_projects(desk_db: Path | None) -> Projects:
-    """desk を使っていなければ空を返す。読めないときも、判断ボードを止めずに空を返す。"""
+def _connect(desk_db: Path) -> contextlib.closing[sqlite3.Connection]:
+    return contextlib.closing(sqlite3.connect(f"{desk_db.absolute().as_uri()}?mode=ro", uri=True, timeout=2))
+
+
+def read_project_names(desk_db: Path | None) -> list[str]:
+    """選べるプロジェクトの名前。desk を使っていないときと読めないときは空にし、一覧の表示は止めない。"""
     if desk_db is None or not desk_db.is_file():
-        return Projects()
+        return []
     try:
-        with contextlib.closing(sqlite3.connect(f"{desk_db.absolute().as_uri()}?mode=ro", uri=True, timeout=2)) as conn:
-            registered = conn.execute("SELECT name, thread_id FROM projects ORDER BY name").fetchall()
-            owners = dict(conn.execute("SELECT goal_key, project FROM goal_owners"))
-            current = [t for (t,) in conn.execute("SELECT orchestrator_thread FROM desks") if t]
-            handovers = conn.execute("SELECT body FROM events WHERE kind = 'progress' "
-                                     "AND summary LIKE 'orchestrator を % へ引き継いだ'").fetchall()
+        with _connect(desk_db) as conn:
+            return [*(name for (name,) in conn.execute("SELECT name FROM projects ORDER BY name")), ORCHESTRATOR, OTHER]
     except sqlite3.Error as exc:
-        print(f"[decision-inbox] desk の記録を読めないため、プロジェクトで絞れない: {exc}", file=sys.stderr)
-        return Projects()
-    past = [t for (body,) in handovers for t in _OLD_ORCHESTRATOR.findall(body or "")]
-    return Projects(
-        names=(*(name for name, _ in registered), ORCHESTRATOR, OTHER),
-        by_thread={**{t: ORCHESTRATOR for t in (*past, *current)}, **{t: name for name, t in registered}},
-        goal_owners=owners,
-    )
+        print(f"[decision-inbox] desk の記録を読めないため、プロジェクトの選択を出せない: {exc}", file=sys.stderr)
+        return []
+
+
+def read_projects(desk_db: Path) -> Projects:
+    with _connect(desk_db) as conn:
+        handovers = conn.execute("SELECT body FROM events WHERE kind = 'progress' "
+                                 "AND summary LIKE 'orchestrator を % へ引き継いだ'").fetchall()
+        current = conn.execute("SELECT orchestrator_thread FROM desks WHERE orchestrator_thread IS NOT NULL").fetchall()
+        return Projects(
+            by_thread=dict(conn.execute("SELECT thread_id, name FROM projects")),
+            goal_owners=dict(conn.execute("SELECT goal_key, project FROM goal_owners")),
+            orchestrator_threads=frozenset([thread for (thread,) in current]
+                                           + [t for (body,) in handovers for t in _OLD_ORCHESTRATOR.findall(body or "")]),
+        )

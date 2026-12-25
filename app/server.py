@@ -18,7 +18,7 @@ from typing import Any
 from app.blobs import attachment_size_errors, parse_attachment_ids
 from app.delivery import DeliveryService
 from app.goals import GOAL_STATUSES
-from app.projects import read_projects
+from app.projects import Projects, read_project_names, read_projects
 from app.search import search_board
 from app.store import ACTIVE_STATES, ANSWERED_STATES, CardStore, ConflictError, NotFoundError, ValidationError
 
@@ -293,18 +293,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "validation_error", "details": ["tab は active か history で指定してください"]})
                 return
             self._send_json(200, {"cards": cards, "goals": self.server.goals.list_summaries(goal_statuses, card_states),
-                                  "projects": read_projects(self.server.desk_db).names})
+                                  "projects": read_project_names(self.server.desk_db)})
             return
 
         if path == "/api/search":
             params = urllib.parse.parse_qs(parsed.query)
             query, project = ((params.get(name) or [""])[0] for name in ("q", "project"))
-            try:
-                found = search_board(self.server.store, self.server.goals, read_projects(self.server.desk_db), query, project)
-            except ValidationError as exc:
-                self._send_json(400, {"error": "validation_error", "details": exc.details})
+            names = read_project_names(self.server.desk_db)
+            if project and project not in names:
+                self._send_json(400, {"error": "validation_error",
+                                      "details": [f"プロジェクト {project} が無いか、desk の記録を読めません"]})
                 return
-            self._send_json(200, found)
+            projects = read_projects(self.server.desk_db) if project else Projects()
+            found = search_board(self.server.store, self.server.goals, query, project, projects)
+            self._send_json(200, {**found, "projects": names})
             return
 
         if path == "/api/goals":

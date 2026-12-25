@@ -360,18 +360,17 @@
     }
   }
 
-  function searchedNumber() {
-    const m = /^#?(\d+)$/.exec(state.query.normalize("NFKC"));
-    return m ? Number(m[1]) : null;
+  function searchedNumberItem() {
+    const numbers = state.query.normalize("NFKC").split(/\s+/).filter((term) => /^#?\d+$/.test(term));
+    return listedItems().find((item) => numbers.some((term) => term.replace("#", "") === String(item.number)));
   }
 
   // 今のタブが空なら結果のあるタブを全部出す。空でなくても、番号の一致したものが別のタブにあればそのタブを出す
   function otherTabButtons() {
     if (!isFiltering()) return [];
     const buttons = [];
-    const number = searchedNumber();
-    const numbered = number === null ? null : listedItems().find((item) => item.number === number);
-    if (numbered) buttons.push({ ...placeOf(numbered), note: formatItemId(number) });
+    const numbered = searchedNumberItem();
+    if (numbered) buttons.push({ ...placeOf(numbered), note: formatItemId(numbered.number) });
     if (visibleCards().length === 0) {
       for (const [tab, lanes] of Object.entries(LANES_BY_TAB)) {
         for (const lane of lanes) {
@@ -1356,6 +1355,8 @@
       await api("POST", undoPath, {});
       stopUndoBar();
       state.selectedKey = key;
+      const item = selectedListItem();
+      if (item) showPlaceOf(item);
       await loadCards();
       if (isMobile()) {
         setMobileView("detail");
@@ -1401,6 +1402,7 @@
       if (isStale()) return;
       state.appliedLoadSeq = seq;
       const prevKeys = visibleCards().map((c) => c.key);
+      const prevSelected = getSelectedCard();
       state.cards = cards;
       state.goals = goals;
       state.matchedGoalKeys = matchedGoalKeys;
@@ -1416,7 +1418,7 @@
         if (inVisible) {
           state.directItem = null;
         }
-      } else if (options.advanceAfterKey) {
+      } else if (options.advanceAfterKey && state.selectedKey === options.advanceAfterKey) {
         state.directItem = null;
         state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
         els.detailScroll.scrollTop = 0;
@@ -1425,6 +1427,10 @@
         }
       }
 
+      // 補足を書いている間に条件から外れても、書いているカードを開いたままにする
+      if (filtering && prevSelected?.key === state.selectedKey && state.noteByKey[state.selectedKey] && !selectedListItem()) {
+        state.directItem = prevSelected;
+      }
       ensureSelection();
       renderList();
       renderDetailKeepingNoteFocus();
@@ -1634,14 +1640,7 @@
   els.laneTabs.addEventListener("click", (e) => {
     const tab = e.target.closest(".lane-tab");
     if (!tab || tab.dataset.lane === state.lane) return;
-    state.lane = tab.dataset.lane;
-    state.directItem = null;
-    state.selectedKey = null;
-    els.cardList.scrollTop = 0;
-    ensureSelection();
-    renderList();
-    renderDetail();
-    syncUrlAndTitle({ push: false });
+    showLane(state.tab, tab.dataset.lane);
   });
 
   els.mobileBackBtn.addEventListener("click", () => {
@@ -1691,22 +1690,29 @@
     els.projectSelect.blur();
   });
 
-  function setTab(tab, lane = DEFAULT_LANE[tab]) {
-    state.routeSeq += 1;
-    if (isFiltering()) {
-      state.tab = tab;
-      state.lane = lane;
-    } else {
-      applyTabState(tab, lane);
-    }
+  function showLane(tab, lane) {
+    state.tab = tab;
+    state.lane = lane;
     state.directItem = null;
     state.selectedKey = null;
-    setMobileView("list");
     els.cardList.scrollTop = 0;
     ensureSelection();
-    // 読み込みに失敗したときに、前のタブの一覧を残さない
     renderList();
     renderDetail();
+    syncUrlAndTitle({ push: false });
+  }
+
+  function setTab(tab, lane = DEFAULT_LANE[tab]) {
+    state.routeSeq += 1;
+    setMobileView("list");
+    // 絞り込み中は、両方のタブの結果を読み込み済み
+    if (isFiltering()) {
+      showLane(tab, lane);
+      return;
+    }
+    applyTabState(tab, lane);
+    // 読み込みに失敗したときに、前のタブの一覧を残さない
+    showLane(tab, lane);
     return loadCards();
   }
 
@@ -1873,9 +1879,8 @@
     const awaitingReply =
       state.cards.some((c) => c.state === "decided") || state.goals.some((g) => g.close_request?.state === "decided");
     // 絞り込みは閉じたものまで読んで重いので、返送の結果を待つ間のほかは間隔を空ける
-    const interval = isFiltering() && !awaitingReply ? FILTERED_POLL_MS : 0;
-    const canChange = state.tab === "active" || (isFiltering() && awaitingReply);
-    const needsPoll = !state.loaded || (canChange && Date.now() - state.lastLoadedAt >= interval);
+    const filteredDue = awaitingReply || Date.now() - state.lastLoadedAt >= FILTERED_POLL_MS;
+    const needsPoll = !state.loaded || (isFiltering() ? filteredDue : state.tab === "active");
     if (needsPoll && state.loadsInFlight === 0 && document.visibilityState === "visible" && els.confirmModal.hidden) {
       reload();
     }
