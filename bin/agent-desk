@@ -919,9 +919,13 @@ def list_goals(conn, include_closed: bool) -> None:
             print(f"    card {c['key']} ({c['state']}): {c['title']}")
 
 
+def problem_text(problem: dict) -> str:
+    return f"要確認: {problem['text']}" if problem["is_alert"] else problem["text"]
+
+
 def step_line(row: dict) -> str:
     when = (row["at"] or "日時なし").replace("T", " ")
-    details = [*row["notes"], *([f"要確認: {row['problem']['text']}"] if row["problem"] else []),
+    details = [*row["notes"], *([problem_text(row["problem"])] if row["problem"] else []),
                *([f"次に確かめる日 {row['next_check']}"] if row["next_check"] else [])]
     return f"{when} [{row['state_label']}] {row['title']}" + (f"（{'、'.join(details)}）" if details else "")
 

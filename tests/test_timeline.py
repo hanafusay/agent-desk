@@ -231,7 +231,12 @@ class TimelineViewTest(StepCase):
         self.assertIn("架空商事の作業を待っている", self.assert_row("planned", None)["notes"])
         self.assertTrue(self.summary()["next"]["is_check"])
         self.step("set", "g1", "1", "--next-check", day(0))
-        self.assert_row("planned", "check_due")
+        self.assertEqual(self.assert_row("planned", "check_due")["problem"],
+                         {"kind": "check_due", "text": "今日確かめる", "notify": True, "is_alert": False})
+        self.assertEqual(self.summary()["problem_count"], 0)
+        self.set_step(1, next_check=day(-1))
+        self.assertTrue(self.assert_row("planned", "check_overdue")["problem"]["is_alert"])
+        self.assertEqual(self.summary()["problem_count"], 1)
 
     def test_order_and_next_step_in_the_list(self) -> None:
         self.add("日時の決まらない作業")
@@ -339,6 +344,15 @@ class StepReminderTest(StepCase):
         self.tick()
         self.assertEqual(self.reminders(), [])
         self.assert_row("stopped", "overdue")
+
+    def test_check_date_is_told_on_the_day_and_again_after_it_passes(self) -> None:
+        self.add("架空の作業", "--next-check", day(0))
+        self.tick()
+        self.assertIn("今日確かめる", self.reminders()[0])
+        self.assertNotIn("要確認:", self.reminders()[0])
+        self.set_step(1, next_check=day(-1))
+        self.tick()
+        self.assertIn("要確認: 確かめる日を過ぎた", self.reminders()[1])
 
     def test_owner_project_is_told_instead_of_orchestrator(self) -> None:
         repo = self.git_repo("app-a")

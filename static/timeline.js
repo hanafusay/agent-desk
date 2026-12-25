@@ -59,14 +59,16 @@
     }
 
     function renderRow(row) {
+      const alert = row.problem?.is_alert ? row.problem : null;
       const notes = [...row.notes];
+      if (row.problem && !alert) notes.unshift(row.problem.text);
       if (row.schedule_at && row.schedule_at !== row.at) notes.push(`予約は ${formatWhen(row.schedule_at)}`);
       if (row.next_check) notes.push(`次に確かめる日は ${formatWhen(row.next_check)}`);
-      return `<li class="timeline-row${row.problem ? " has-problem" : ""}">
+      return `<li class="timeline-row${alert ? " has-problem" : ""}">
         ${renderWhen(row)}
         <div class="timeline-body">
           <p class="timeline-title">${linkify(row.title)}</p>
-          ${row.problem ? `<p class="timeline-problem">要確認: ${escapeHtml(row.problem.text)}</p>` : ""}
+          ${alert ? `<p class="timeline-problem">要確認: ${escapeHtml(alert.text)}</p>` : ""}
           ${notes.map((note) => `<p class="timeline-note">${linkify(note)}</p>`).join("")}
           ${renderLinks(row)}
         </div>

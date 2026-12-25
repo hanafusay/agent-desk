@@ -63,6 +63,10 @@ def _schedule_of(step: dict[str, Any], schedules: dict[str, Schedule | None] | N
     return Schedule("missing" if is_before_run else "ran", step["schedule_at"])
 
 
+def _alert(kind: str, text: str, notify: bool = True) -> dict[str, Any]:
+    return {"kind": kind, "text": text, "notify": notify, "is_alert": True}
+
+
 def _problem(step: dict[str, Any], at: str | None, schedule: Schedule | None, has_card: bool,
              now: dt.datetime) -> dict[str, Any] | None:
     today = now.date().isoformat()
@@ -70,15 +74,17 @@ def _problem(step: dict[str, Any], at: str | None, schedule: Schedule | None, ha
     waits_for_check = is_check_set and step["next_check"] > today
     if schedule and (text := SCHEDULE_VIEWS[schedule.state].problem):
         text += f"（{schedule.error}）" if schedule.error else ""
-        return {"kind": f"schedule_{schedule.state}", "text": text, "notify": True}
+        return _alert(f"schedule_{schedule.state}", text)
     if at and _is_past(at, now):
         has_run = schedule and schedule.state == "ran"
-        return {"kind": "overdue", "notify": not waits_for_check,
-                "text": "予約は動いたが、結果の報告が無い" if has_run else "日時を過ぎたが、完了の報告が無い"}
-    if is_check_set and not waits_for_check:
-        return {"kind": "check_due", "text": "確かめる日が来た", "notify": True}
+        return _alert("overdue", "予約は動いたが、結果の報告が無い" if has_run else "日時を過ぎたが、完了の報告が無い",
+                      notify=not waits_for_check)
+    if is_check_set and step["next_check"] < today:
+        return _alert("check_overdue", "確かめる日を過ぎた")
+    if step["next_check"] == today:
+        return {**_alert("check_due", "今日確かめる"), "is_alert": False}
     if at and not (schedule or has_card or is_check_set):
-        return {"kind": "uncovered", "text": "予約もカードも付いていない", "notify": True}
+        return _alert("uncovered", "予約もカードも付いていない")
     return None
 
 
@@ -194,6 +200,6 @@ def attach_timelines(goals: list[dict[str, Any]], goal_store: GoalStore, cards: 
         if goal.get("partial"):
             digest = hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest()
             timeline = {"next": timeline["next"], "digest": digest,
-                        "problem_count": sum(row["problem"] is not None for row in timeline["upcoming"])}
+                        "problem_count": sum(bool(row["problem"] and row["problem"]["is_alert"]) for row in timeline["upcoming"])}
         result.append({**goal, "timeline": timeline})
     return result
