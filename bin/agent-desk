@@ -368,7 +368,7 @@ def assignee_links(conn, r) -> str:
 
 def fmt(conn, r) -> str:
     extra = f" {r['link']}" if r["link"] else ""
-    card = f" [card {r['card_key']}]" if r["card_key"] else ""
+    card = " ".join([f" [card {r['card_key']}]", *board_urls(r["card_key"])]) if r["card_key"] else ""
     assignees = assignee_links(conn, r)
     assigned = f" 担当: {assignees}" if assignees else ""
     return f"#{r['id']} {r['actor']} {r['kind']}: {r['summary']}{card}{extra}{assigned}"
@@ -738,12 +738,35 @@ def board_public_url() -> str:
     return url.strip().rstrip("/")
 
 
-def board_links() -> list[str]:
+CARD_NUMBER_TIMEOUT_SECONDS = 1
+card_numbers: dict[str, int | None] = {}
+card_number_lookup_failed = False
+
+
+def card_number(key: str) -> int | None:
+    """カードの通し番号。一度読めなかったプロセスでは聞き直さない。止まったボードで hook を待たせないため。"""
+    global card_number_lookup_failed
+    if key not in card_numbers and not card_number_lookup_failed:
+        try:
+            card_numbers[key] = (board_card(key, timeout=CARD_NUMBER_TIMEOUT_SECONDS) or {}).get("number")
+        except (SystemExit, Exception):
+            card_number_lookup_failed = True
+    return card_numbers.get(key)
+
+
+def board_urls(key: str | None = None) -> list[str]:
+    """Mac 用と、設定があれば iPad・スマホ用の URL。key の番号が読めなければトップを返す。"""
+    number = card_number(key) if key else None
+    path = f"/items/{number}" if number else "/"
+    return [base + path for base in (BOARD_URL, board_public_url()) if base]
+
+
+def board_links(key: str | None = None) -> list[str]:
     """会話に出すボードのリンク。Mac では tailnet の名前を引けないことがあるため、片方に寄せず両方を出す。"""
-    public_url = board_public_url()
-    if not public_url:
-        return [f"- 判断ボード: {BOARD_URL}/"]
-    return [f"- 判断ボード（Mac）: {BOARD_URL}/", f"- 判断ボード（iPad・スマホ）: {public_url}/"]
+    urls = board_urls(key)
+    if len(urls) == 1:
+        return [f"- 判断ボード: {urls[0]}"]
+    return [f"- 判断ボード（Mac）: {urls[0]}", f"- 判断ボード（iPad・スマホ）: {urls[1]}"]
 
 
 def render_card(key: str, snapshot: str) -> str:
@@ -752,6 +775,7 @@ def render_card(key: str, snapshot: str) -> str:
     lines = [f"- 判断待ち: {c.get('title') or ''}（card {key}）"]
     lines += [f"  - 送信: {ob.get('channel', '')} / 送り先 {ob.get('to', '')}（本文は判断ボードで読む）"
               for ob in c.get("outbound") or []]
+    lines += ["  " + link for link in board_links(key)]
     return "\n".join(lines)
 
 
@@ -760,7 +784,7 @@ def open_card_keys(conn, desk_id: str) -> set[str]:
 
 
 def present_cards(conn, desk_id: str, open_items: list[sqlite3.Row], only_new: bool) -> list[str]:
-    """判断待ちのカードの題とボードのリンクを front に渡し、渡した時刻を残す。only_new なら、まだ渡していないカードだけ。"""
+    """判断待ちのカードの題とそのカードのリンクを front に渡し、渡した時刻を残す。only_new なら、まだ渡していないカードだけ。"""
     keys = {r["card_key"] for r in open_items if r["kind"] == "needs_decision"}
     rows = conn.execute("SELECT * FROM decision_cards WHERE desk_id=? ORDER BY event_id", (desk_id,)).fetchall()
     out = []
@@ -770,10 +794,11 @@ def present_cards(conn, desk_id: str, open_items: list[sqlite3.Row], only_new: b
         out.append(render_card(r["card_key"], r["snapshot"]))
         conn.execute("UPDATE decision_cards SET presented_at=? WHERE desk_id=? AND card_key=?",
                      (time.time(), desk_id, r["card_key"]))
-    return out + board_links() if out else []
+    return out
 
 
 PRESENT_GUIDE = ("判断待ちのカードの題と判断ボードのリンク。ここにある行だけを、1行も省かず、書き換えずに利用者へ出す。"
+                 "リンクはカードごとに違うので、各カードの下の行を出す。"
                  "カードの背景・論点・選択肢・送る本文は会話に出さない。利用者は判断ボードで読んで答える。"
                  "利用者が次の発言で選択肢をはっきり選んだら `agent-desk decide <card> <選択肢の id>` を呼ぶ。")
 
@@ -2349,7 +2374,7 @@ def cmd_decide(args) -> None:
                          (snap, fp, card.get("outbound_hash"), time.time(), desk_id, args.key))
             raise SystemExit("カードの中身が書き換えられたので、決定していない。書き換えられたことと次の行を利用者に出し、"
                              "判断ボードで新しい内容を読んでから、もう一度答えてもらう。\n\n"
-                             + "\n".join([render_card(args.key, snap), *board_links()]))
+                             + render_card(args.key, snap))
         payload = {"option": args.option, "note": args.note or ""}
         if row["outbound_hash"]:
             payload["confirmed_outbound_hash"] = row["outbound_hash"]

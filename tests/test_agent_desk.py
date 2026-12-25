@@ -3,9 +3,11 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -278,7 +280,7 @@ class AgentDeskTest(DeskCase):
         ctx = self.decision_open(outbound=outbound, deadline="2026-12-10")
         self.assertIn("send front ·", self.sends())
         for text in ("公開範囲を選ぶ（card c1）", "送信: Slack / 送り先 #架空チャンネル",
-                     "判断ボード: " + self.env["DECISION_INBOX_URL"].rstrip("/") + "/", "agent-desk decide"):
+                     "判断ボード: " + self.env["DECISION_INBOX_URL"] + "/items/1", "agent-desk decide"):
             self.assertIn(text, ctx)
         for text in ("架空の資料の公開範囲を決める。", "社内だけに公開する。", "論点1: 誰に見せるか",
                      "internal: 社内だけ", "public: 一般公開", "1行目の本文。", "スマホで開く"):
@@ -296,8 +298,8 @@ class AgentDeskTest(DeskCase):
         self.assertIn("\n".join([
             "- 判断待ち: 公開範囲を選ぶ（card c1）",
             "  - 送信: Slack / 送り先 #架空チャンネル（本文は判断ボードで読む）",
-            f"- 判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/",
-            "- 判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/",
+            f"  - 判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/items/1",
+            "  - 判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/items/1",
         ]), ctx)
         self.assertNotIn("変更後の画面", ctx)
         self.assertNotIn("![", ctx)
@@ -312,7 +314,7 @@ class AgentDeskTest(DeskCase):
     def test_mobile_link_comes_from_user_settings_file(self):
         self.use_settings_file(b"https://board.example.ts.net:18780/\n")
         ctx = self.decision_open()
-        self.assertIn("判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/\n", ctx + "\n")
+        self.assertIn("判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/items/1\n", ctx + "\n")
         role = self.run_cli("front", "role").stdout
         self.assertIn(f"判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/", role)
         self.assertIn("判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", role)
@@ -329,15 +331,37 @@ class AgentDeskTest(DeskCase):
         self.run_cli("front", "tick")
         out = self.agy_hook("agy-front", "user-prompt", {"lastUserInput": "·", "invocationNum": 0})
         ctx = out["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("- 判断待ち: 公開範囲を選ぶ（card c1）\n- 判断待ち: 公開範囲を選ぶ（card c2）\n"
-                      f"- 判断ボード（Mac）: {self.env['DECISION_INBOX_URL']}/\n"
-                      "- 判断ボード（iPad・スマホ）: https://board.example.ts.net:18780/", ctx)
-        self.assertEqual(ctx.count("判断ボード（Mac）"), 1)
+        mac, mobile = self.env["DECISION_INBOX_URL"], "https://board.example.ts.net:18780"
+        self.assertIn("\n".join(line for number, key in ((1, "c1"), (2, "c2")) for line in (
+            f"- 判断待ち: 公開範囲を選ぶ（card {key}）",
+            f"  - 判断ボード（Mac）: {mac}/items/{number}",
+            f"  - 判断ボード（iPad・スマホ）: {mobile}/items/{number}")), ctx)
+        for number, key in ((1, "c1"), (2, "c2")):
+            self.assertIn(f"[card {key}] {mac}/items/{number} {mobile}/items/{number}", ctx.split("未解決")[1])
 
     def test_unreadable_settings_file_keeps_the_mac_link(self):
         self.use_settings_file(b"\xff\xfe")
         ctx = self.decision_open()
-        self.assertIn(f"判断ボード: {self.env['DECISION_INBOX_URL']}/", ctx)
+        self.assertIn(f"判断ボード: {self.env['DECISION_INBOX_URL']}/items/1", ctx)
+
+    def test_card_links_fall_back_to_the_board_top_when_the_number_cannot_be_read(self):
+        self.report_cards("c1", "c2")
+        self.env["DECISION_INBOX_URL"] = "http://127.0.0.1:9"
+        ctx = self.hook("front", "user-prompt", {"prompt": "·"})["additionalContext"]
+        for key in ("c1", "c2"):
+            self.assertIn(f"（card {key}）\n  - 判断ボード: http://127.0.0.1:9/\n", ctx + "\n")
+            self.assertIn(f"[card {key}] http://127.0.0.1:9/", ctx.split("未解決")[1])
+        self.assertNotIn("/items/", ctx)
+
+    def test_hanging_board_is_asked_for_a_card_number_only_once(self):
+        self.report_cards("c1", "c2", "c3")
+        silent = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(silent.close)
+        self.env["DECISION_INBOX_URL"] = url = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        started = time.monotonic()
+        out = self.run_cli("front", "status").stdout
+        self.assertLess(time.monotonic() - started, 6)  # 未解決の確認で2秒、番号は最初の1回の1秒だけ待つ
+        self.assertIn(f"[card c3] {url}/", out)
 
     def test_fingerprint_of_card_without_media_is_unchanged(self):
         """画像・動画を足す前に渡したカードを、更新後に書き換え扱いにしない。"""
@@ -386,7 +410,7 @@ class AgentDeskTest(DeskCase):
         p = self.run_cli("front", "decide", "c1", "internal", check=False)
         self.assertIn("書き換えられた", p.stderr)
         self.assertIn("- 判断待ち: 公開範囲を選ぶ（card c1）\n  - 送信: Slack", p.stderr)
-        self.assertIn("- 判断ボード: " + self.env["DECISION_INBOX_URL"].rstrip("/") + "/", p.stderr)
+        self.assertIn("  - 判断ボード: " + self.env["DECISION_INBOX_URL"] + "/items/1", p.stderr)
         self.assertNotIn("書き換えた本文。", p.stderr)
         self.assertEqual(self.board_call("GET", "c1")[1]["card"]["state"], "open")
         p = self.run_cli("front", "decide", "c1", "internal", check=False)
