@@ -4,13 +4,14 @@ from __future__ import annotations
 import unittest
 import urllib.parse
 
-from tests.test_goals import CARD, GOAL, GoalApiTest
+from tests import test_goals
+from tests.test_goals import CARD, GOAL
 
 
 class SearchApiTest(unittest.TestCase):
-    setUp = GoalApiTest.setUp
-    _stop = GoalApiTest._stop
-    call = GoalApiTest.call
+    setUp = test_goals.GoalApiTest.setUp
+    _stop = test_goals.GoalApiTest._stop
+    call = test_goals.GoalApiTest.call
 
     def search(self, query):
         status, res = self.call("GET", f"/api/search?q={urllib.parse.quote(query)}")
@@ -37,6 +38,14 @@ class SearchApiTest(unittest.TestCase):
         self.assertEqual(list(self.search(f"#{number}")[0]), ["c1"])
         self.assertEqual(list(self.search(f"#{number}0")[0]), [])
         self.assertEqual(self.search("  "), ({}, [], []))
+
+    def test_odd_sub_issues_and_the_added_other_option_do_not_break_or_widen_results(self) -> None:
+        self.server.store.upsert_card("odd", {**CARD, "issues": [
+            {"question": "誰に見せるか", "sub_issues": [None, 1, ["x"], {"title": "架空の宿", "detail": None}]}]})
+
+        self.assertEqual(list(self.search("架空の宿")[0]), ["odd"])
+        self.assertEqual(list(self.search("その他")[0]), [])
+        self.assertEqual(list(self.search("none")[0]), [])
 
     def test_finds_goals_by_description_and_returns_the_goal_of_a_found_card(self) -> None:
         self.call("PUT", "/api/goals/by-text", {**GOAL, "description": "架空の出張手配を任せられる。"})

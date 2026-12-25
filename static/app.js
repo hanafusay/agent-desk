@@ -432,6 +432,8 @@
     if (state.directItem && state.directItem.key === state.selectedKey) {
       return;
     }
+    // 当たったカードから開いた、結果に無いゴールの選択を残す
+    if (state.query && selectedListItem()) return;
     const cards = visibleCards();
     if (cards.length === 0) {
       state.selectedKey = null;
@@ -1134,6 +1136,7 @@
   }
 
   function handleDecideRequest(card) {
+    if (!card) return;
     if (attachments.isUploading(card.key)) {
       showToast("画像の送信が終わるまでお待ちください");
       return;
@@ -1306,7 +1309,7 @@
     const byKey = new Map(cards.map((c) => [c.key, c]));
     const order = [...prevKeys.slice(idx + 1), ...prevKeys.slice(0, idx).reverse()];
     const present = order.map((key) => byKey.get(key)).filter(Boolean);
-    const open = present.find((c) => c.state === "open");
+    const open = present.find((c) => c.state === "open" && isDecision(c));
     return (open || present[0] || {}).key || null;
   }
 
@@ -1357,7 +1360,7 @@
         if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
       }
 
-      if (!state.undoTarget && state.tab === "active") {
+      if (!state.undoTarget && (state.tab === "active" || query)) {
         const decidedCard = state.cards.find(
           (c) => c.state === "decided" && !c.delivering && c.grace_until && Date.parse(c.grace_until) > Date.now()
         );
@@ -1521,7 +1524,7 @@
   function nextDecision() {
     const cards = visibleCards();
     const idx = cards.findIndex((c) => c.key === state.selectedKey);
-    const isTarget = (c) => c.key !== state.selectedKey && c.state === "open";
+    const isTarget = (c) => c.key !== state.selectedKey && c.state === "open" && isDecision(c);
     const below = cards.slice(idx + 1).find(isTarget);
     const card = below || cards.find(isTarget);
     return card ? { key: card.key, wraps: !below } : null;
@@ -1602,6 +1605,7 @@
     state.routeSeq += 1;
     applyTabState(state.tab, state.lane);
     state.directItem = null;
+    state.selectedKey = null;
     els.cardList.innerHTML = "";
     els.cardList.scrollTop = 0;
     renderList();
@@ -1613,7 +1617,8 @@
     searchTimer = setTimeout(applySearch, 250);
   });
   els.searchInput.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
+    // Safari は変換を確定する Enter を isComposing なしの 229 で送る
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") els.searchInput.value = "";
     if (e.key === "Escape" || e.key === "Enter") {
       e.preventDefault();
@@ -1790,8 +1795,11 @@
   reload();
   // 閉じたものは増えるほど重く、開いている間に変わることも少ないので、読めた後は自動で読み直さない
   state.pollTimer = setInterval(() => {
-    // 検索は閉じたカードの本文まで読むので、読めた後は自動で読み直さない
-    const needsPoll = (state.tab === "active" && !state.query) || !state.loaded;
+    // 検索は閉じたカードの本文まで読むので、返送の結果を待つ間だけ読み直す
+    const awaitingReply = state.query
+      ? state.cards.some((c) => c.state === "decided") || state.goals.some((g) => g.close_request?.state === "decided")
+      : state.tab === "active";
+    const needsPoll = awaitingReply || !state.loaded;
     if (needsPoll && state.loadsInFlight === 0 && document.visibilityState === "visible" && els.confirmModal.hidden) {
       reload();
     }

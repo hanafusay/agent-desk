@@ -6,9 +6,10 @@ import unicodedata
 from typing import Any
 
 from app.goals import GOAL_STATUSES, GoalStore
-from app.store import ACTIVE_STATES, CardStore
+from app.store import ACTIVE_STATES, OTHER_OPTION_ID, CardStore
 
 CARD_TEXT_FIELDS = ("title", "project", "context", "recommendation", "next_action", "decision_note")
+SEARCHED_SUB_ISSUE_FIELDS = ("title", "label", "question", "detail", "recommendation")
 
 
 def _normalize(text: str) -> str:
@@ -17,17 +18,21 @@ def _normalize(text: str) -> str:
 
 
 def _matches(terms: list[str], number: int | None, texts: list[str | None]) -> bool:
-    haystack = "\n".join(_normalize(t) for t in texts if t)
-    return all(term in haystack or term.lstrip("#") == str(number) for term in terms)
+    haystack = "\n".join(_normalize(t) for t in texts if isinstance(t, str))
+    # 「#12」は番号だけを探す。本文に含まれるかで見ると「#120」にも当たるため
+    return all(term[1:] == str(number) if term[:1] == "#" and term[1:].isdigit()
+               else term in haystack or term == str(number) for term in terms)
 
 
 def _card_texts(card: dict[str, Any]) -> list[str | None]:
     texts = [card[name] for name in CARD_TEXT_FIELDS]
     for issue in card["issues"]:
         texts += [issue.get("question"), issue.get("recommendation")]
-        texts += [s if isinstance(s, str) else " ".join(str(v) for v in s.values())
-                  for s in issue.get("sub_issues") or []]
-    texts += [option.get(name) for option in card["options"] for name in ("label", "effect")]
+        for sub in issue.get("sub_issues") or []:
+            texts += [sub.get(name) for name in SEARCHED_SUB_ISSUE_FIELDS] if isinstance(sub, dict) else [sub]
+    # 「その他」はすべての判断カードに足すので、探す対象にすると全件が当たる
+    texts += [option.get(name) for option in card["options"] if option["id"] != OTHER_OPTION_ID
+              for name in ("label", "effect")]
     texts += [item.get("body") for item in card["outbound"] or []]
     return texts
 
@@ -44,7 +49,9 @@ def search_board(store: CardStore, goals: GoalStore, query: str) -> dict[str, An
     matched = [c for c in store.list_cards() if _matches(terms, c["number"], _card_texts(c))]
     card_keys = {c["key"] for c in matched}
     cards = [c for c in matched if c["state"] in ACTIVE_STATES]
-    cards += [c for c in store.list_closed_summaries() if c["key"] in card_keys]
+    # 2回の読み出しの間に閉じたカードを2重に出さない
+    closed_keys = card_keys - {c["key"] for c in cards}
+    cards += [c for c in store.list_closed_summaries() if c["key"] in closed_keys]
     goal_keys = {g["key"] for g in goals.list() if _matches(terms, g["number"], [g["title"], g["description"]])}
     summaries = [g for g in goals.list_summaries(GOAL_STATUSES, ())
                  if g["key"] in goal_keys or card_keys.intersection(g["card_keys"])]
