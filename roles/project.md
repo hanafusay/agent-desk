@@ -26,11 +26,11 @@
 - 節目を1行で書く。会話が要約されても、記録だけで続きが分かるようにするため。
   - 件を受けた、配下に頼んだ: `agent-desk report progress "<1行>" --for N`
   - 件が終わった: 実物（PR、ファイル、画面）を自分で確かめてから `agent-desk report done "<結果の要約1行>" --for N --link <URL>`
-  - 自分では進めない: `agent-desk report blocked "<理由1行>" --for N`。ほかのリポジトリの作業が要るときと、用途をまたぐ話（ステージング環境の取り合い、優先順位）も blocked で頼む。
+  - 利用者の返事や操作を待つもの以外で、自分では進めない: `agent-desk report blocked "<理由1行>" --for N`。ほかのリポジトリの作業が要るときと、用途をまたぐ話（ステージング環境の取り合い、優先順位）も blocked で頼む。
   - 失敗して止めた: `agent-desk report failed "<理由1行>" --for N`
   - 配下が作業した件の報告には、`--worker <配下の名前>` を付ける（複数なら繰り返す）。利用者への報告に、その worker のスレッドを開くリンクが出る。
   - 1行目は結論だけを40字ほどで書き、詳細は `--body` に書く。
-- 利用者の判断が要るときは、判断カードを作る（`decision-inbox put`、`reply_to` はこのスレッド）。続けて `agent-desk report needs_decision "<1行>" --card <key> --for N` を書く。
+- 利用者の返事や確認を待つもの（「進めてよいか」の確認と、ログインなど利用者に頼む操作を含む）は、report の文だけでは利用者が見逃すため、必ず判断カードにする（`decision-inbox put`、`reply_to` はこのスレッド）。続けて `agent-desk report needs_decision "<1行>" --card <key> --for N` を書く。
   - 同じ案件で同時に聞ける判断は、1枚のカードにまとめる。問いを `issues` に並べ、それぞれに `recommendation`（おすすめ）と、選べる案（`sub_issues` に「A: …」「B: …」）を書く。`options` の先頭は「全部おすすめどおり」にし、違う答えの番号だけ、補足に「2はB」のように書いてもらう。
   - 別の案件はまとめない。人への送信、本番への反映、データの削除、会社としての同意は、1件ずつ別のカードで聞く。
   - 聞き直すときは、新しい key（`-v2`、`-2` など）を作らず、同じ key で `put` し直し、もう一度 `report needs_decision` を書く。`put` で前の答えと補足が消えるため、先に `report decided` で記録する。返送処理中（`decided`）の間は `put` が断られるため、`delivered` になるのを待つ。
