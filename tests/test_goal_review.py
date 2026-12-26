@@ -334,6 +334,13 @@ class GoalCliFieldsTest(DeskCase):
         self.assertEqual(put(*GOAL_PARTS).returncode, 0)
         self.assertEqual(self.run_cli("t-1", "goal", "step", "list", "g1").stdout.count("下書きを見せる"), 1)
         self.assertIn("step add", put("--next-step", "もう1つ", "--next-step-at", "2099-01-20").stderr)
+        self.assertIn("step set", put("--next-step", "下書きを見せる", "--next-step-at", "2099-01-20").stderr)
+
+    def test_rejected_first_step_leaves_no_goal(self) -> None:
+        for flag, value in (("--next-step", "長" * 90), ("--next-step-at", "20990110")):
+            p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", *GOAL_PARTS, flag, value, check=False)
+            self.assertNotEqual(p.returncode, 0, flag)
+        self.assertEqual(self.board.goals.list(), [])
 
     def test_next_check_rejects_impossible_date_and_non_orchestrator(self) -> None:
         self.seed_goal("g1", "架空の目的")

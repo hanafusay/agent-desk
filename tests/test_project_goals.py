@@ -145,7 +145,8 @@ class ProjectGoalTest(DeskCase):
         self.assertIn("orchestrator の担当", self.run_cli("proj", "goal", "link", "mine", "c9 ", "--move", check=False).stderr)
 
     def test_creator_can_retry_when_only_the_response_was_lost(self) -> None:
-        self.run_cli("proj", "goal", "put", "bad", "架空の目的", "--deadline", "12/11", check=False)
+        self.run_cli("proj", "goal", "put", "bad", "架空の目的", *GOAL_PARTS, "--deadline", "12/11",
+                     check=False)
         self.seed_goal("bad", "架空の目的")
         self.run_cli("t-1", "goal", "put", "bad", "架空の目的")
         self.assertIn("orchestrator の担当", self.run_cli("proj", "goal", "progress", "bad", "x", check=False).stderr)
@@ -158,7 +159,9 @@ class ProjectGoalTest(DeskCase):
                 super().do_PUT()
 
         self.board.RequestHandlerClass = LosesResponse
-        self.assertNotEqual(self.run_cli("proj", "goal", "put", "lost", "架空の目的", check=False).returncode, 0)
+        self.assertNotEqual(self.run_cli("proj", "goal", "put", "lost", "架空の目的", *GOAL_PARTS,
+                                        check=False).returncode, 0)
+        self.assertEqual(self.board.goals.get("lost")["status"], "active")
         self.board.RequestHandlerClass = real
         self.run_cli("proj", "goal", "put", "lost", "架空の目的", *GOAL_PARTS)
         self.finish_first_step("lost")

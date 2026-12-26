@@ -26,6 +26,11 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.steps import iso_date, parse_step  # noqa: E402
+from app.store import ValidationError  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
 T3_STATE_DB = Path(os.environ.get("AGENT_DESK_T3_STATE_DB", "~/.t3/userdata/statev2.sqlite")).expanduser()
@@ -980,45 +985,60 @@ NOT_A_GOAL = ("ゴールにしない作業は、日を決めて確かめるだ�
               "人の返事や次の一手を待つなら進行中のカード（owner と next_action）にする。")
 
 
-def parse_day(label: str, value: str) -> date:
+def first_step_payload(args) -> dict:
+    """ゴールを書く前に、最初の工程を判断ボードと同じ規則で確かめる。後から断られると、工程の無いゴールが残るため。"""
+    if not ((args.next_step or "").strip() and (args.next_step_at or "").strip()):
+        raise SystemExit("--next-step と --next-step-at は一緒に書く。")
+    payload = {"title": args.next_step, "at": args.next_step_at, "next_check": args.next_step_at[:10]}
     try:
-        return datetime.fromisoformat(value).date()
-    except ValueError:
-        raise SystemExit(f"{label} は YYYY-MM-DD か YYYY-MM-DDTHH:MM で書く: {value}")
+        return parse_step(payload)
+    except ValidationError as e:
+        raise SystemExit(f"--next-step か --next-step-at が正しくない（title は --next-step）: {'、'.join(e.details)}")
 
 
-def check_new_goal(args) -> None:
-    """作るときだけ見る。後からの書き換えと、返送先の付け替えは止めない。"""
+def check_step_before_deadline(step: dict, deadline: str | None) -> None:
+    if deadline and step["at"][:10] > deadline:
+        raise SystemExit("ゴールを書かなかった。次の工程の日が、期限より後になっている。")
+
+
+def check_new_goal(args) -> dict:
+    """作るときだけ見る。後からの書き換えと、返送先の付け替えは止めない。返すのは最初の工程。"""
     required = (("--done-when", args.done_when), ("--deadline", args.deadline),
                 ("--next-step", args.next_step), ("--next-step-at", args.next_step_at))
     missing = [name for name, value in required if not (value or "").strip()]
     if missing:
         raise SystemExit(f"ゴールを作らなかった。{'・'.join(missing)} が無い。"
                          f"ゴールは、完了条件・期限（または目標時期）・次の工程の3点がそろうものだけにする。{NOT_A_GOAL}")
-    if parse_day("--next-step-at", args.next_step_at) > parse_day("--deadline", args.deadline):
-        raise SystemExit("ゴールを作らなかった。次の工程の日が、期限より後になっている。")
+    errors: list[str] = []
+    deadline = iso_date("--deadline", args.deadline, errors)
+    if errors:
+        raise SystemExit(errors[0])
+    step = first_step_payload(args)
+    check_step_before_deadline(step, deadline)
+    return step
 
 
-def check_kept_goal(args) -> None:
+def check_kept_goal(args, g: dict) -> dict | None:
+    """今あるゴールの書き換えを確かめる。足す最初の工程があれば返す。"""
     cleared = [name for name, value in (("--done-when", args.done_when), ("--deadline", args.deadline))
                if value is not None and not value.strip()]
     if cleared:
         raise SystemExit(f"{'・'.join(cleared)} は消せない。日が変わったら新しい日を書く。"
                          f"決められなくなったら goal cancel で閉じる。{NOT_A_GOAL}")
-
-
-def is_first_step_wanted(g: dict, args) -> bool:
-    """今あるゴールへの --next-step は、工程が1つも無ければ足し、同じ工程があれば打ち直しとして何もしない。"""
     if not (args.next_step or args.next_step_at):
-        return False
-    titles = [row["title"] for half in ("upcoming", "past") for row in (g.get("timeline") or {}).get(half, [])
-              if row["step_id"]]
-    if args.next_step in titles:
-        return False
-    if titles or not (args.next_step or "").strip() or not (args.next_step_at or "").strip():
-        raise SystemExit("--next-step は、ゴールの最初の工程を --next-step-at と一緒に書くときに使う。"
-                         "工程のあるゴールには goal step add で足す。")
-    return True
+        return None
+    if g["status"] != "active":
+        raise SystemExit(f"ゴール {g['key']} は {g['status']} で閉じている。別の key で作る。")
+    step = first_step_payload(args)
+    rows = [row for half in ("upcoming", "past") for row in (g.get("timeline") or {}).get(half, []) if row["step_id"]]
+    same = next((row for row in rows if row["title"] == step["title"]), None)
+    if same and (same["state"] == "done" or same["at"] == step["at"]):
+        return None  # 同じコマンドの打ち直し
+    if rows:
+        raise SystemExit("--next-step は、ゴールの最初の工程を書くときに使う。工程を足すのは goal step add、"
+                         "日を変えるのは goal step set。")
+    check_step_before_deadline(step, args.deadline or g.get("deadline"))
+    return step
 
 
 def write_goal(conn, sess, args) -> None:
@@ -1038,21 +1058,15 @@ def write_goal(conn, sess, args) -> None:
         fields = {field: value for field, value in given.items() if value is not None}
         owner = own or goal_owner(conn, args.key)
         kept = board_goal(args.key)
-        if kept is None:
-            check_new_goal(args)
-            needs_first_step = True
-        else:
-            check_kept_goal(args)
-            needs_first_step = is_first_step_wanted(kept, args)
+        first_step = check_new_goal(args) if kept is None else check_kept_goal(args, kept)
         g = put_goal(args.key, args.title, actor, (owner or sess)["thread_id"], **fields)
         if creating:
             if g["created_by"] != actor:
                 raise SystemExit(f"ゴール {args.key} は、{g['created_by']} が同時に作った。別の key で作り直し、"
                                  "上書きしたことを report blocked で orchestrator に知らせる。")
             set_goal_owner(conn, args.key, own)
-        if needs_first_step:
-            g = goal_call("POST", goal_path(args.key, "steps"), {"title": args.next_step, "at": args.next_step_at,
-                           "next_check": args.next_step_at[:10]})
+        if first_step:
+            g = goal_call("POST", goal_path(args.key, "steps"), first_step)
     elif args.goal_cmd == "assign":
         g = assign_goal(conn, sess, args.key, args.owner, actor)
     elif args.goal_cmd == "next-check":
@@ -3383,8 +3397,8 @@ def main(argv=None) -> None:
     gp.add_argument("key")
     gp.add_argument("title", help="目的を1行で")
     gp.add_argument("--description", help="依頼の要点。- なら標準入力。省くと今の値を残し、空文字で消す")
-    gp.add_argument("--deadline", help="YYYY-MM-DD。省くと今の値を残し、空文字で消す")
-    gp.add_argument("--done-when", help="達成条件。省くと今の値を残し、空文字で消す")
+    gp.add_argument("--deadline", help="YYYY-MM-DD。作るときに必須。省くと今の値を残す。消せない")
+    gp.add_argument("--done-when", help="達成条件。作るときに必須。省くと今の値を残す。消せない")
     gp.add_argument("--next-step", help="作るときに必須。最初の工程1つ")
     gp.add_argument("--next-step-at", help="作るときに必須。最初の工程の日。YYYY-MM-DD か YYYY-MM-DDTHH:MM")
     gp.add_argument("--verify-at", help="達成を確かめる場所。省くと今の値を残し、空文字で消す")

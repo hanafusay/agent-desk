@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desk_case import ALLOW, BIN, compute_outbound_hash, DeskCase  # noqa: E402
+from desk_case import GOAL_PARTS, ALLOW, BIN, compute_outbound_hash, DeskCase  # noqa: E402
 
 
 class AgentDeskTest(DeskCase):
@@ -1076,7 +1076,7 @@ class AgentDeskTest(DeskCase):
             p = self.run_cli(thread, "goal", "put", "g1", "架空の目的", check=False)
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("ゴールを書けるのは", p.stderr)
-        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--deadline", "12/11", check=False)
+        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", *GOAL_PARTS, "--deadline", "12/11", check=False)
         self.assertIn("YYYY-MM-DD", p.stderr)
 
     def test_goal_list_consumes_the_call_record(self):
