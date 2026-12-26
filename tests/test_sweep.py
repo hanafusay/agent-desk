@@ -195,6 +195,34 @@ class SweepRequestTest(SweepCase):
             self.assertIn("見回りの担当だけ", self.run_cli("t-2", "sweep", *args, check=False).stderr)
 
 
+class SweepWaitTest(SweepCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.assign()
+
+    def sweep(self, *args, check=True):
+        return self.run_cli("t-3", "sweep", *args, check=check)
+
+    def test_wait_is_listed_until_answered(self) -> None:
+        self.sweep("wait", THREAD, "--what", "架空さんにレビューを依頼")
+        self.sweep("wait", THREAD, "--what", "架空さんに承認を依頼")
+        listed = self.sweep("waits").stdout
+        self.assertEqual(listed.count(THREAD), 1)
+        self.assertIn("承認を依頼", listed)
+        self.sweep("answered", THREAD)
+        self.assertNotIn(THREAD, self.sweep("waits").stdout)
+
+    def test_old_wait_drops_off(self) -> None:
+        self.sweep("wait", THREAD, "--what", "レビューを依頼")
+        self.db("UPDATE sweep_waits SET added_at=?", time.time() - 15 * 86400)
+        self.assertNotIn(THREAD, self.sweep("waits").stdout)
+
+    def test_only_a_slack_link_and_only_the_sweeper(self) -> None:
+        self.assertIn("Slack の投稿のリンクではない",
+                      self.sweep("wait", "https://example.com/x", "--what", "x", check=False).stderr)
+        self.assertIn("見回りの担当だけ", self.run_cli("t-2", "sweep", "waits", check=False).stderr)
+
+
 class SweepCardTest(SweepCase):
     def setUp(self) -> None:
         super().setUp()
@@ -308,8 +336,15 @@ class SweepCardTest(SweepCase):
         listed = self.run_cli("t-3", "sweep", "cards").stdout
         for text in ("[card c1]", THREAD, "誰に見せるか", self.reply.split("?")[0]):
             self.assertIn(text, listed)
-        for text in ("no-link", "[card work]"):
-            self.assertNotIn(text, listed)
+        for text in ("[card work]", "架空商事"):
+            self.assertIn(text, listed)
+        self.assertNotIn("no-link", listed)
+
+    def test_reply_to_an_external_wait_is_told_to_the_owner(self) -> None:
+        self.put("work", owner="external", waiting_on="架空商事", next_action="返事を待つ")
+        self.run_cli("t-3", "sweep", "tell", "work", "--post", self.reply, "--reason", "承認したと返信している")
+        self.assertEqual(len([s for s in self.sends_to("proj") if "承認したと返信している" in s]), 1)
+        self.assertEqual(self.card("work")["state"], "open")
 
     def test_workers_cannot_run_the_card_commands_directly(self) -> None:
         for thread in ("t-2", "t-3"):
