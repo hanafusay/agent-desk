@@ -651,7 +651,8 @@ def start_worker(conn, item, spawn: dict) -> None:
         conn.execute("UPDATE desks SET spawn_failed_at=NULL WHERE id=?", (item["desk_id"],))
     conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project,t3_path) "
                  "SELECT ?,desk_id,'worker',name,?,project,? FROM queue WHERE id=?",
-                 (tid, time.time(), spawn["path"], item["id"]))
+                 (tid, time.time(), os.path.abspath(spawn["path"]) if os.path.isdir(spawn["path"]) else spawn["path"],
+                  item["id"]))
     mark_member(tid, "")
 
 
@@ -2437,8 +2438,6 @@ def cmd_spawn(args) -> None:
         if name_used(conn, desk["id"], args.name):
             raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
         project = args.project or (own["path"] if own else desk["project"])
-        if os.path.isdir(project):
-            project = os.path.abspath(project)
         check_spawn_owner(conn, desk["id"], own, project)
         check_spawn_target(project, args.reads, text)
         item = enqueue_or_append(conn, desk["id"], args.name, text, own["name"] if own else None, args.urgent,
