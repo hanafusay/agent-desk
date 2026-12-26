@@ -40,7 +40,7 @@ class StepCase(DeskCase):
             conn.execute("CREATE TABLE scheduled_tasks (task_id TEXT PRIMARY KEY, enabled INTEGER, schedule_json TEXT, "
                          "next_run_at TEXT, last_run_at TEXT, last_run_status TEXT, last_run_error TEXT)")
         self.open_desk()
-        self.seed_goal("g1", GOAL)
+        self.seed_goal_without_parts("g1", GOAL)
         self.run_cli("t-1", "goal", "put", "g1", GOAL)
 
     def schedule(self, run_at: str, *, task: str = TASK, **columns) -> None:
@@ -198,7 +198,7 @@ class TimelineViewTest(StepCase):
     def test_card_used_by_an_unfinished_step_cannot_move_to_another_goal(self) -> None:
         self.put_card("c1")
         self.add("架空の承認をもらう", "--at", day(2), "--card", "c1")
-        self.seed_goal("g2", "別の目的")
+        self.seed_goal_without_parts("g2", "別の目的")
         self.run_cli("t-1", "goal", "put", "g2", "別の目的")
         p = self.run_cli("t-1", "goal", "link", "g2", "c1", "--move", check=False)
         self.assertIn("先に工程からカードを外してください", p.stderr)
@@ -210,7 +210,7 @@ class TimelineViewTest(StepCase):
         self.put_card("c1")
         self.add("架空の承認をもらう", "--card", "c1")
         self.run_cli("t-1", "goal", "cancel", "g1", "--reason", "要らなくなった")
-        self.seed_goal("g2", "別の目的")
+        self.seed_goal_without_parts("g2", "別の目的")
         self.run_cli("t-1", "goal", "put", "g2", "別の目的")
         self.run_cli("t-1", "goal", "link", "g2", "c1", "--move")
         self.assertEqual(self.board_get("/api/goals/g2")[1]["goal"]["card_keys"], ["c1"])
@@ -314,7 +314,7 @@ class StepWriteTest(StepCase):
 
     def test_step_of_another_goal_is_not_reachable(self) -> None:
         self.add("架空の作業")
-        self.seed_goal("g2", "別の目的")
+        self.seed_goal_without_parts("g2", "別の目的")
         self.run_cli("t-1", "goal", "put", "g2", "別の目的")
         self.assertIn("工程 1 はありません", self.refused("done", "g2", "1", "確かめた"))
 

@@ -14,7 +14,7 @@ class ProjectGoalTest(DeskCase):
         self.open_desk()
         self.app_a = self.git_repo("app-a")
         self.run_cli("t-1", "project", "add", "app-a", "proj", "--path", str(self.app_a), "--adopt", "エンジニア1")
-        self.seed_goal("shared", "全体の目的")
+        self.seed_goal_without_parts("shared", "全体の目的")
         self.run_cli("t-1", "goal", "put", "shared", "全体の目的")
         self.run_cli("proj", "goal", "put", "own", "app-a の目的", *GOAL_PARTS)
 
@@ -75,7 +75,7 @@ class ProjectGoalTest(DeskCase):
         self.assertNotIn("active のゴール", self.hook("t-2", "user-prompt", {"prompt": "x"})["additionalContext"])
 
     def test_orchestrator_put_keeps_the_owner_and_assign_moves_it(self) -> None:
-        self.seed_goal("own", "app-a の目的")
+        self.seed_goal_without_parts("own", "app-a の目的")
         self.run_cli("t-1", "goal", "put", "own", "app-a の目的", "--deadline", "2099-01-01")
         self.assertEqual(self.reply_thread("own"), "proj")
         self.run_cli("t-1", "goal", "assign", "shared", "app-a")
@@ -147,7 +147,7 @@ class ProjectGoalTest(DeskCase):
     def test_creator_can_retry_when_only_the_response_was_lost(self) -> None:
         self.run_cli("proj", "goal", "put", "bad", "架空の目的", *GOAL_PARTS, "--deadline", "12/11",
                      check=False)
-        self.seed_goal("bad", "架空の目的")
+        self.seed_goal_without_parts("bad", "架空の目的")
         self.run_cli("t-1", "goal", "put", "bad", "架空の目的")
         self.assertIn("orchestrator の担当", self.run_cli("proj", "goal", "progress", "bad", "x", check=False).stderr)
 

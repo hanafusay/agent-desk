@@ -94,8 +94,7 @@ class DeskCase(unittest.TestCase):
         threading.Thread(target=self.board.serve_forever, daemon=True).start()
         self.env["DECISION_INBOX_URL"] = f"http://127.0.0.1:{self.board.server_address[1]}"
 
-    def seed_goal(self, key, title):
-        """作成時の検査より前からあるゴール。完了条件・期限・工程を持たない。"""
+    def seed_goal_without_parts(self, key, title):
         self.board.goals.upsert(key, {"title": title, "created_by": "orchestrator-test"})
 
     def board_call(self, method, key, action=None, payload=None):

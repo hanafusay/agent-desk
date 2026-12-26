@@ -985,8 +985,7 @@ NOT_A_GOAL = ("ゴールにしない作業は、日を決めて確かめるだ�
               "人の返事や次の一手を待つなら進行中のカード（owner と next_action）にする。")
 
 
-def first_step_payload(args) -> dict:
-    """ゴールを書く前に、最初の工程を判断ボードと同じ規則で確かめる。後から断られると、工程の無いゴールが残るため。"""
+def parse_first_step(args) -> dict:
     if not ((args.next_step or "").strip() and (args.next_step_at or "").strip()):
         raise SystemExit("--next-step と --next-step-at は一緒に書く。")
     payload = {"title": args.next_step, "at": args.next_step_at, "next_check": args.next_step_at[:10]}
@@ -1001,8 +1000,7 @@ def check_step_before_deadline(step: dict, deadline: str | None) -> None:
         raise SystemExit("ゴールを書かなかった。次の工程の日が、期限より後になっている。")
 
 
-def check_new_goal(args) -> dict:
-    """作るときだけ見る。後からの書き換えと、返送先の付け替えは止めない。返すのは最初の工程。"""
+def first_step_of_new_goal(args) -> dict:
     required = (("--done-when", args.done_when), ("--deadline", args.deadline),
                 ("--next-step", args.next_step), ("--next-step-at", args.next_step_at))
     missing = [name for name, value in required if not (value or "").strip()]
@@ -1013,13 +1011,12 @@ def check_new_goal(args) -> dict:
     deadline = iso_date("--deadline", args.deadline, errors)
     if errors:
         raise SystemExit(errors[0])
-    step = first_step_payload(args)
+    step = parse_first_step(args)
     check_step_before_deadline(step, deadline)
     return step
 
 
-def check_kept_goal(args, g: dict) -> dict | None:
-    """今あるゴールの書き換えを確かめる。足す最初の工程があれば返す。"""
+def first_step_to_add(args, g: dict) -> dict | None:
     cleared = [name for name, value in (("--done-when", args.done_when), ("--deadline", args.deadline))
                if value is not None and not value.strip()]
     if cleared:
@@ -1029,11 +1026,12 @@ def check_kept_goal(args, g: dict) -> dict | None:
         return None
     if g["status"] != "active":
         raise SystemExit(f"ゴール {g['key']} は {g['status']} で閉じている。別の key で作る。")
-    step = first_step_payload(args)
+    step = parse_first_step(args)
     rows = [row for half in ("upcoming", "past") for row in (g.get("timeline") or {}).get(half, []) if row["step_id"]]
     same = next((row for row in rows if row["title"] == step["title"]), None)
-    if same and (same["state"] == "done" or same["at"] == step["at"]):
-        return None  # 同じコマンドの打ち直し
+    is_retry = same is not None and (same["state"] == "done" or same["at"] == step["at"])
+    if is_retry:
+        return None
     if rows:
         raise SystemExit("--next-step は、ゴールの最初の工程を書くときに使う。工程を足すのは goal step add、"
                          "日を変えるのは goal step set。")
@@ -1058,7 +1056,7 @@ def write_goal(conn, sess, args) -> None:
         fields = {field: value for field, value in given.items() if value is not None}
         owner = own or goal_owner(conn, args.key)
         kept = board_goal(args.key)
-        first_step = check_new_goal(args) if kept is None else check_kept_goal(args, kept)
+        first_step = first_step_of_new_goal(args) if kept is None else first_step_to_add(args, kept)
         g = put_goal(args.key, args.title, actor, (owner or sess)["thread_id"], **fields)
         if creating:
             if g["created_by"] != actor:

@@ -44,13 +44,12 @@ class GoalReviewTest(DeskCase):
             conn.execute(sql, args)
 
     def goal(self, key: str, *, created_days_ago: int = 0, last_progress_days_ago: int | None = None, cards: tuple[str, ...] = (),
-             complete: bool = True, **fields) -> None:
-        """complete は完了条件・期限・次の工程がそろったゴール。工程は日を持たせず、動きの条件を見られるようにする。"""
-        if complete:
+             has_all_parts: bool = True, **fields) -> None:
+        if has_all_parts:
             fields = {"done_when": "公開を確認できる", "deadline": day(30), **fields}
         self.board.goals.upsert(key, {"title": f"架空の目的 {key}", "created_by": "orchestrator-test", **fields})
-        if complete:
-            self.board.goals.add_step(key, {"title": "下書きを見せる"})
+        if has_all_parts:
+            self.add_undated_step(key)
         self.board_db("UPDATE goals SET created_at=? WHERE key=?", days_ago(created_days_ago), key)
         if last_progress_days_ago is not None:
             progress = [{"at": days_ago(last_progress_days_ago), "text": f"{key} の進捗"}]
@@ -61,6 +60,9 @@ class GoalReviewTest(DeskCase):
             self.put_card(card_key)
             self.board.goals.link_card(key, card_key)
             self.board_db("UPDATE cards SET state=?, decided_at=updated_at WHERE key=?", state, card_key)
+
+    def add_undated_step(self, key: str) -> None:
+        self.board.goals.add_step(key, {"title": "下書きを見せる"})
 
     def run_review(self, check: bool = True) -> subprocess.CompletedProcess:
         return self.run_cli("x", "goal-review", check=check, via_hook=False)
@@ -120,7 +122,7 @@ class GoalReviewTest(DeskCase):
         self.goal("g1", created_days_ago=9, last_progress_days_ago=5, deadline=day(-2), cards=("delivered", "open", "withdrawn"),
                   done_when="公開を確認できる\n関係者が見られる", verify_at="架空の管理画面",
                   description="資料を出す。\n公開まで見る。")
-        self.goal("g2", created_days_ago=9, last_progress_days_ago=4, complete=False)
+        self.goal("g2", created_days_ago=9, last_progress_days_ago=4, has_all_parts=False)
         self.run_review()
         body = self.picked()
         self.assertTrue(body.startswith("これは判断ボードの記載だけを並べた材料で、ゴールを達成したかは判定していない。"))
@@ -159,7 +161,7 @@ class GoalReviewTest(DeskCase):
         self.ready()
         self.mark_full_done()
         self.goal("complete")
-        self.goal("bare", complete=False)
+        self.goal("bare", has_all_parts=False)
         for key in ("complete", "bare"):
             self.board.goals.set_next_check(key, {"next_check": day(9)})
         self.run_review()
@@ -284,7 +286,7 @@ class GoalCliFieldsTest(DeskCase):
         return self.board.goals.get("g1")
 
     def test_put_options_next_check_and_list(self) -> None:
-        self.seed_goal("g1", "架空の目的")
+        self.seed_goal_without_parts("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--done-when", "公開を確認できる", "--verify-at", "架空の画面")
         self.run_cli("t-1", "goal", "next-check", "g1", day(7))
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的を直した")
@@ -303,7 +305,7 @@ class GoalCliFieldsTest(DeskCase):
         self.assertEqual((goal["done_when"], goal["verify_at"], goal["next_check"]), ("公開を確認できる", "架空の画面", None))
 
     def test_adding_only_done_when_keeps_description_and_deadline(self) -> None:
-        self.seed_goal("g1", "架空の目的")
+        self.seed_goal_without_parts("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--description", "架空の要点", "--deadline", day(5))
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--done-when", "公開を確認できる")
         goal = self.stored()
@@ -343,7 +345,7 @@ class GoalCliFieldsTest(DeskCase):
         self.assertEqual(self.board.goals.list(), [])
 
     def test_next_check_rejects_impossible_date_and_non_orchestrator(self) -> None:
-        self.seed_goal("g1", "架空の目的")
+        self.seed_goal_without_parts("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的")
         p = self.run_cli("t-1", "goal", "next-check", "g1", "2026-02-31", check=False)
         self.assertNotEqual(p.returncode, 0)
