@@ -37,6 +37,11 @@ if [ "$2" = "show" ]; then
   else echo '{"thread": {"activeRunId": null}}'; fi
   exit 0
 fi
+if [ "$2" = "list" ]; then
+  echo "$4" >> "$log.listed"
+  if [ -e "$log.list" ]; then cat "$log.list"; exit 0; fi
+  exit 1
+fi
 if [ "$2" = "configure" ]; then echo "$2 $3 $4 $5 $6 $7" >> "$log"; exit 0; fi
 body=$(cat)
 if [ "$2" = "start" ]; then
@@ -56,6 +61,8 @@ fi
 
 
 ALLOW = {"decision": "allow"}
+GOAL_PARTS = ("--done-when", "公開を確認できる", "--deadline", "2099-01-31",
+              "--next-step", "下書きを見せる", "--next-step-at", "2099-01-10")
 
 
 class DeskCase(unittest.TestCase):
@@ -91,6 +98,9 @@ class DeskCase(unittest.TestCase):
         self.board = DecisionInboxServer(("127.0.0.1", 0), store, delivery)
         threading.Thread(target=self.board.serve_forever, daemon=True).start()
         self.env["DECISION_INBOX_URL"] = f"http://127.0.0.1:{self.board.server_address[1]}"
+
+    def seed_goal_without_parts(self, key, title):
+        self.board.goals.upsert(key, {"title": title, "created_by": "orchestrator-test"})
 
     def board_call(self, method, key, action=None, payload=None):
         path = "/api/cards/" + urllib.parse.quote(key, safe="") + (f"/{action}" if action else "")

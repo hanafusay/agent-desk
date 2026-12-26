@@ -1,4 +1,5 @@
 import fcntl
+import json
 import sqlite3
 import time
 import unittest
@@ -154,6 +155,40 @@ class WorkerLimitTest(DeskCase):
         self.running("t-2")
         self.threads_file("unreadable", ["t-3"])
         self.assertIn("待ち行列の1番目", self.spawn("調査2", "調べる").stdout)
+
+    def listed(self, **statuses):
+        rows = [{"threadId": t.replace("_", "-"), "status": s, "waitingForInput": False} for t, s in statuses.items()]
+        (self.tmp / "t3.log.list").write_text(json.dumps(rows))
+
+    def test_stopped_workers_in_the_thread_list_do_not_hold_slots(self):
+        self.fill()
+        self.listed(t_2="running", t_3="failed")
+        self.threads_file("unreadable", ["t-2", "t-3"])
+        self.assertNotIn("待ち行列", self.spawn("調査2", "調べる").stdout)
+        self.assertEqual(self.started(), ["エンジニア1", "調査1", "調査2"])
+
+    def test_listed_running_and_unknown_states_hold_slots(self):
+        self.fill()
+        self.running()
+        self.listed(t_2="running", t_3="starting")
+        self.assertIn("待ち行列の1番目", self.spawn("調査2", "調べる").stdout)
+        self.listed(t_2="running", t_3="waiting")
+        self.tick()
+        self.assertEqual(self.started(), ["エンジニア1", "調査1", "調査2"])
+
+    def test_queued_and_waiting_for_input_do_not_hold_slots(self):
+        self.fill()
+        self.running()
+        rows = [{"threadId": "t-2", "status": "queued", "waitingForInput": False},
+                {"threadId": "t-3", "status": "running", "waitingForInput": True}]
+        (self.tmp / "t3.log.list").write_text(json.dumps(rows))
+        self.assertNotIn("待ち行列", self.spawn("調査2", "調べる").stdout)
+
+    def test_the_folder_a_worker_was_spawned_in_is_listed(self):
+        repo = str(self.git_repo("app-b"))
+        self.spawn("調査1", "調べる", "--project", repo)
+        self.spawn("調査2", "調べる")
+        self.assertIn(repo, (self.tmp / "t3.log.listed").read_text().split())
 
     def test_only_plain_spawns_open_the_edit_tools_when_t3_cannot_be_read(self):
         (self.tmp / "t3.log.down").touch()

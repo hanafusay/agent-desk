@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desk_case import ALLOW, BIN, compute_outbound_hash, DeskCase  # noqa: E402
+from desk_case import GOAL_PARTS, ALLOW, BIN, compute_outbound_hash, DeskCase  # noqa: E402
 
 
 class AgentDeskTest(DeskCase):
@@ -953,6 +953,7 @@ class AgentDeskTest(DeskCase):
         self.start_board()
         self.open_desk()
         self.put_card("c1")
+        self.seed_goal_without_parts("g1", "架空の資料を公開できる状態にする")
         self.run_cli("t-1", "goal", "put", "g1", "架空の資料を公開できる状態にする",
                      "--description", "達成の条件: 公開を確かめたとき", "--deadline", "2026-12-11")
         self.run_cli("t-1", "goal", "link", "g1", "c1")
@@ -976,6 +977,7 @@ class AgentDeskTest(DeskCase):
 
     def test_handover_moves_front_and_keeps_desk_records(self):
         self.decision_open("c1")  # 旧 front はカード c1 を受け取り済み
+        self.seed_goal_without_parts("g1", "架空の資料を公開できる状態にする")
         self.run_cli("t-1", "goal", "put", "g1", "架空の資料を公開できる状態にする")
         self.run_cli("t-2", "report", "done", "一覧を作った")  # 旧 front が未読のまま引き継ぐ
         members = self.tmp / "members"
@@ -1051,7 +1053,9 @@ class AgentDeskTest(DeskCase):
         self.start_board()
         self.open_desk()
         self.put_card("c1")
+        self.seed_goal_without_parts("g1", "架空の目的1")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的1")
+        self.seed_goal_without_parts("g2", "架空の目的2")
         self.run_cli("t-1", "goal", "put", "g2", "架空の目的2")
         goal = self.board.goals.get("g1")
         self.assertEqual(goal["reply_to"], {"kind": "t3", "thread_id": "t-1"})  # 判断ボードの閉じる依頼の返送先
@@ -1072,12 +1076,13 @@ class AgentDeskTest(DeskCase):
             p = self.run_cli(thread, "goal", "put", "g1", "架空の目的", check=False)
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("ゴールを書けるのは", p.stderr)
-        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--deadline", "12/11", check=False)
+        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", *GOAL_PARTS, "--deadline", "12/11", check=False)
         self.assertIn("YYYY-MM-DD", p.stderr)
 
     def test_goal_list_consumes_the_call_record(self):
         self.start_board()
         self.open_desk()
+        self.seed_goal_without_parts("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的")
         self.run_cli("t-1", "goal", "list")
         # list の直後に、hook を通さずに orchestrator を名乗っても書けない

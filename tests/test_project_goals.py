@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desk_case import DeskCase  # noqa: E402
+from desk_case import GOAL_PARTS, DeskCase  # noqa: E402
 
 
 class ProjectGoalTest(DeskCase):
@@ -14,8 +14,9 @@ class ProjectGoalTest(DeskCase):
         self.open_desk()
         self.app_a = self.git_repo("app-a")
         self.run_cli("t-1", "project", "add", "app-a", "proj", "--path", str(self.app_a), "--adopt", "エンジニア1")
+        self.seed_goal_without_parts("shared", "全体の目的")
         self.run_cli("t-1", "goal", "put", "shared", "全体の目的")
-        self.run_cli("proj", "goal", "put", "own", "app-a の目的", "--done-when", "公開を確認できる")
+        self.run_cli("proj", "goal", "put", "own", "app-a の目的", *GOAL_PARTS)
 
     def goal(self, key: str) -> dict:
         return self.board.goals.get(key)
@@ -31,14 +32,19 @@ class ProjectGoalTest(DeskCase):
         self.assertNotEqual(p.returncode, 0, args)
         return p.stderr
 
+    def finish_first_step(self, key):
+        step = self.board.goals.steps_of([key])[key][0]
+        self.run_cli("proj", "goal", "step", "done", key, str(step["id"]), "実物で確かめた")
+
     def test_project_creates_advances_and_closes_its_own_goal(self) -> None:
         self.assertEqual(self.reply_thread("own"), "proj")
-        self.run_cli("proj", "goal", "put", "own", "app-a の目的を直した")
+        self.run_cli("proj", "goal", "put", "own", "app-a の目的を直した", *GOAL_PARTS)
         self.run_cli("proj", "goal", "progress", "own", "公開を頼んだ")
         self.run_cli("proj", "goal", "next-check", "own", "2099-01-01")
         self.put_card("c1", reply_to={"kind": "t3", "thread_id": "proj"})
         self.run_cli("proj", "goal", "link", "own", "c1")
         self.assertEqual((self.goal("own")["done_when"], self.goal("own")["card_keys"]), ("公開を確認できる", ["c1"]))
+        self.finish_first_step("own")
         self.run_cli("proj", "goal", "complete", "own", "--reason", "公開を画面で確かめた")
         self.assertEqual(self.goal("own")["status"], "completed")
 
@@ -69,6 +75,7 @@ class ProjectGoalTest(DeskCase):
         self.assertNotIn("active のゴール", self.hook("t-2", "user-prompt", {"prompt": "x"})["additionalContext"])
 
     def test_orchestrator_put_keeps_the_owner_and_assign_moves_it(self) -> None:
+        self.seed_goal_without_parts("own", "app-a の目的")
         self.run_cli("t-1", "goal", "put", "own", "app-a の目的", "--deadline", "2099-01-01")
         self.assertEqual(self.reply_thread("own"), "proj")
         self.run_cli("t-1", "goal", "assign", "shared", "app-a")
@@ -91,7 +98,7 @@ class ProjectGoalTest(DeskCase):
         self.assertIn("- own:", self.run_cli("t-1", "project", "add", "app-a", "proj-2").stderr)
         self.env["DECISION_INBOX_URL"] = board
         self.assertIn("[goal own]", self.goals_in_hook("proj-2"))
-        self.run_cli("proj-2", "goal", "put", "own", "app-a の目的")
+        self.run_cli("proj-2", "goal", "put", "own", "app-a の目的", *GOAL_PARTS)
         self.assertEqual(self.reply_thread("own"), "proj-2")
 
     def test_goal_review_goes_to_each_owner(self) -> None:
@@ -134,11 +141,13 @@ class ProjectGoalTest(DeskCase):
     def test_card_key_is_compared_the_way_the_board_reads_it(self) -> None:
         self.put_card("c9")
         self.run_cli("t-1", "goal", "link", "shared", "c9")
-        self.run_cli("proj", "goal", "put", "mine", "架空の目的")
+        self.run_cli("proj", "goal", "put", "mine", "架空の目的", *GOAL_PARTS)
         self.assertIn("orchestrator の担当", self.run_cli("proj", "goal", "link", "mine", "c9 ", "--move", check=False).stderr)
 
     def test_creator_can_retry_when_only_the_response_was_lost(self) -> None:
-        self.run_cli("proj", "goal", "put", "bad", "架空の目的", "--deadline", "12/11", check=False)
+        self.run_cli("proj", "goal", "put", "bad", "架空の目的", *GOAL_PARTS, "--deadline", "12/11",
+                     check=False)
+        self.seed_goal_without_parts("bad", "架空の目的")
         self.run_cli("t-1", "goal", "put", "bad", "架空の目的")
         self.assertIn("orchestrator の担当", self.run_cli("proj", "goal", "progress", "bad", "x", check=False).stderr)
 
@@ -150,9 +159,12 @@ class ProjectGoalTest(DeskCase):
                 super().do_PUT()
 
         self.board.RequestHandlerClass = LosesResponse
-        self.assertNotEqual(self.run_cli("proj", "goal", "put", "lost", "架空の目的", check=False).returncode, 0)
+        self.assertNotEqual(self.run_cli("proj", "goal", "put", "lost", "架空の目的", *GOAL_PARTS,
+                                        check=False).returncode, 0)
+        self.assertEqual(self.board.goals.get("lost")["status"], "active")
         self.board.RequestHandlerClass = real
-        self.run_cli("proj", "goal", "put", "lost", "架空の目的")
+        self.run_cli("proj", "goal", "put", "lost", "架空の目的", *GOAL_PARTS)
+        self.finish_first_step("lost")
         self.run_cli("proj", "goal", "complete", "lost", "--reason", "実物で確かめた")
 
     def test_answered_card_without_request_is_reminded_until_decided(self) -> None:

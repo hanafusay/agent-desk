@@ -26,6 +26,11 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.steps import iso_date, parse_step  # noqa: E402
+from app.store import ValidationError  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = Path(os.environ.get("AGENT_DESK_DB", "~/.local/state/agent-desk/desk.sqlite3")).expanduser()
 T3_STATE_DB = Path(os.environ.get("AGENT_DESK_T3_STATE_DB", "~/.t3/userdata/statev2.sqlite")).expanduser()
@@ -110,7 +115,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   archived_at REAL,
   stale_asked_event_id INTEGER NOT NULL DEFAULT 0,
   stale_asked_at REAL,
-  created_at REAL
+  created_at REAL,
+  t3_path TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -201,6 +207,8 @@ QUEUE_BUDGET_SECONDS = 25
 QUEUE_STALE_START_SECONDS = 180
 T3_READS_AT_ONCE = 8
 WORKER_T3_TIMEOUT = 10
+IDLE_THREAD_STATUSES = {"completed", "idle", "waiting", "queued", "failed", "interrupted", "cancelled",
+                        "rolled_back"}
 
 
 # ---------- 保存 ----------
@@ -217,7 +225,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
                                 "sweep_asked_at": "REAL NOT NULL DEFAULT 0", "sweep_since": "REAL NOT NULL DEFAULT 0"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL", "request_to": "TEXT",
                                  "request_id": "INTEGER", "workers": "TEXT"})
-    add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
+    add_columns(conn, "sessions", {"t3_path": "TEXT", "closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
                                    "archived_at": "REAL", "stale_asked_event_id": "INTEGER NOT NULL DEFAULT 0",
                                    "stale_asked_at": "REAL", "created_at": "REAL", "project": "TEXT",
                                    "cycle_at": "REAL", "cycle_failures": "INTEGER NOT NULL DEFAULT 0",
@@ -473,6 +481,10 @@ def takes_worker_slot(info: dict | None) -> bool:
     return bool(info and info.get("activeRunId") and not info.get("pendingRequestCount"))
 
 
+def listed_takes_worker_slot(row: dict) -> bool:
+    return row.get("status") not in IDLE_THREAD_STATUSES and not row.get("waitingForInput")
+
+
 def parse_iso_ts(value: str | None) -> float | None:
     if not value or not isinstance(value, str):
         return None
@@ -521,9 +533,13 @@ def try_queue_lock(deadline: float):
         yield locked
 
 
-def read_worker(thread_id: str) -> dict | None:
+def read_timeout(deadline: float | None) -> float:
+    return WORKER_T3_TIMEOUT if deadline is None else min(WORKER_T3_TIMEOUT, max(deadline - time.time(), 0.1))
+
+
+def read_worker(thread_id: str, deadline: float | None = None) -> dict | None:
     try:
-        return t3_thread_info(thread_id, timeout=WORKER_T3_TIMEOUT)
+        return t3_thread_info(thread_id, timeout=read_timeout(deadline))
     except subprocess.SubprocessError:
         return None
 
@@ -532,7 +548,28 @@ def has_active_run(thread_id: str) -> bool:
     return bool((read_worker(thread_id) or {}).get("activeRunId"))
 
 
-def count_running_up_to(conn, limit: int) -> int:
+def list_t3_threads(path: str, deadline: float) -> list[dict]:
+    try:
+        proc = subprocess.run([T3_BIN, "thread", "list", "--project", path, "--json"], stdin=subprocess.DEVNULL,
+                              text=True, capture_output=True, timeout=read_timeout(deadline))
+        rows = json.loads(proc.stdout)
+    except (subprocess.SubprocessError, json.JSONDecodeError) as e:
+        print(f"T3 のスレッド一覧を読めない（{path}）: {e}", file=sys.stderr)
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("threadId")] if isinstance(rows, list) else []
+
+
+def worker_paths(conn) -> set[str]:
+    paths = {r[0] for r in conn.execute(
+        "SELECT project FROM desks WHERE closed_at IS NULL "
+        "UNION SELECT t3_path FROM sessions s JOIN desks d ON d.id=s.desk_id "
+        "WHERE s.closed_at IS NULL AND d.closed_at IS NULL")}
+    for project in conn.execute("SELECT p.* FROM projects p JOIN desks d ON d.id=p.desk_id WHERE d.closed_at IS NULL"):
+        paths.update(project_paths(project))
+    return {p for p in paths if p}
+
+
+def count_running_up_to(conn, limit: int, deadline: float) -> int:
     threads = [r["thread_id"] for r in conn.execute(
         "SELECT thread_id, (SELECT MAX(id) FROM events e WHERE e.desk_id=s.desk_id AND e.actor='worker:'||s.name) AS last "
         "FROM sessions s JOIN desks d ON d.id=s.desk_id WHERE s.role='worker' AND s.closed_at IS NULL "
@@ -540,8 +577,15 @@ def count_running_up_to(conn, limit: int) -> int:
         "ORDER BY last IS NOT NULL, last DESC")]
     running = unreadable = 0
     with ThreadPoolExecutor(T3_READS_AT_ONCE) as pool:
-        for i in range(0, len(threads), T3_READS_AT_ONCE):
-            infos = list(pool.map(read_worker, threads[i:i + T3_READS_AT_ONCE]))
+        # 失敗で止まったスレッドは1件ずつ読むと時間切れになるため、一覧にあるものは一覧の状態で数える
+        lists = pool.map(lambda path: list_t3_threads(path, deadline), worker_paths(conn))
+        listed = {r["threadId"]: r for rows in lists for r in rows}
+        running = sum(listed_takes_worker_slot(listed[t]) for t in threads if t in listed)
+        if running >= limit:
+            return running
+        unlisted = [t for t in threads if t not in listed]
+        for i in range(0, len(unlisted), T3_READS_AT_ONCE):
+            infos = list(pool.map(lambda t: read_worker(t, deadline), unlisted[i:i + T3_READS_AT_ONCE]))
             unreadable += infos.count(None)
             running += sum(map(takes_worker_slot, infos))
             if running >= limit:
@@ -605,8 +649,10 @@ def start_worker(conn, item, spawn: dict) -> None:
         raise
     if not item["project"]:
         conn.execute("UPDATE desks SET spawn_failed_at=NULL WHERE id=?", (item["desk_id"],))
-    conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project) "
-                 "SELECT ?,desk_id,'worker',name,?,project FROM queue WHERE id=?", (tid, time.time(), item["id"]))
+    conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project,t3_path) "
+                 "SELECT ?,desk_id,'worker',name,?,project,? FROM queue WHERE id=?",
+                 (tid, time.time(), os.path.abspath(spawn["path"]) if os.path.isdir(spawn["path"]) else spawn["path"],
+                  item["id"]))
     mark_member(tid, "")
 
 
@@ -623,7 +669,7 @@ def start_waiting(conn, deadline: float) -> None:
     with try_queue_lock(deadline) as locked:
         if not locked:
             return
-        running = count_running_up_to(conn, limit) if limit else 0
+        running = count_running_up_to(conn, limit, deadline) if limit else 0
         while (not limit or running < limit) and time.time() < deadline and (items := waiting_items(conn)):
             start_item(conn, items[0]["id"])
             running += 1
@@ -976,6 +1022,64 @@ def check_own_goal(conn, key: str, own) -> None:
                          f"{own['name']} が書けるのは自分の担当のゴールだけ。担当を移すなら report blocked で orchestrator に頼む。")
 
 
+NOT_A_GOAL = ("ゴールにしない作業は、日を決めて確かめるだけなら予約（schedule_task）に、"
+              "人の返事や次の一手を待つなら進行中のカード（owner と next_action）にする。")
+
+
+def parse_first_step(args) -> dict:
+    if not ((args.next_step or "").strip() and (args.next_step_at or "").strip()):
+        raise SystemExit("--next-step と --next-step-at は一緒に書く。")
+    payload = {"title": args.next_step, "at": args.next_step_at, "next_check": args.next_step_at[:10]}
+    try:
+        return parse_step(payload)
+    except ValidationError as e:
+        raise SystemExit(f"--next-step か --next-step-at が正しくない（title は --next-step）: {'、'.join(e.details)}")
+
+
+def check_step_before_deadline(step: dict, deadline: str | None) -> None:
+    if deadline and step["at"][:10] > deadline:
+        raise SystemExit("ゴールを書かなかった。次の工程の日が、期限より後になっている。")
+
+
+def first_step_of_new_goal(args) -> dict:
+    required = (("--done-when", args.done_when), ("--deadline", args.deadline),
+                ("--next-step", args.next_step), ("--next-step-at", args.next_step_at))
+    missing = [name for name, value in required if not (value or "").strip()]
+    if missing:
+        raise SystemExit(f"ゴールを作らなかった。{'・'.join(missing)} が無い。"
+                         f"ゴールは、完了条件・期限（または目標時期）・次の工程の3点がそろうものだけにする。{NOT_A_GOAL}")
+    errors: list[str] = []
+    deadline = iso_date("--deadline", args.deadline, errors)
+    if errors:
+        raise SystemExit(errors[0])
+    step = parse_first_step(args)
+    check_step_before_deadline(step, deadline)
+    return step
+
+
+def first_step_to_add(args, g: dict) -> dict | None:
+    cleared = [name for name, value in (("--done-when", args.done_when), ("--deadline", args.deadline))
+               if value is not None and not value.strip()]
+    if cleared:
+        raise SystemExit(f"{'・'.join(cleared)} は消せない。日が変わったら新しい日を書く。"
+                         f"決められなくなったら goal cancel で閉じる。{NOT_A_GOAL}")
+    if not (args.next_step or args.next_step_at):
+        return None
+    if g["status"] != "active":
+        raise SystemExit(f"ゴール {g['key']} は {g['status']} で閉じている。別の key で作る。")
+    step = parse_first_step(args)
+    rows = [row for half in ("upcoming", "past") for row in (g.get("timeline") or {}).get(half, []) if row["step_id"]]
+    same = next((row for row in rows if row["title"] == step["title"]), None)
+    is_retry = same is not None and (same["state"] == "done" or same["at"] == step["at"])
+    if is_retry:
+        return None
+    if rows:
+        raise SystemExit("--next-step は、ゴールの最初の工程を書くときに使う。工程を足すのは goal step add、"
+                         "日を変えるのは goal step set。")
+    check_step_before_deadline(step, args.deadline or g.get("deadline"))
+    return step
+
+
 def write_goal(conn, sess, args) -> None:
     own = project_of_thread(conn, sess["thread_id"])
     if sess["role"] != "orchestrator" and not own:
@@ -992,12 +1096,16 @@ def write_goal(conn, sess, args) -> None:
                  "done_when": args.done_when, "verify_at": args.verify_at}
         fields = {field: value for field, value in given.items() if value is not None}
         owner = own or goal_owner(conn, args.key)
+        kept = board_goal(args.key)
+        first_step = first_step_of_new_goal(args) if kept is None else first_step_to_add(args, kept)
         g = put_goal(args.key, args.title, actor, (owner or sess)["thread_id"], **fields)
         if creating:
             if g["created_by"] != actor:
                 raise SystemExit(f"ゴール {args.key} は、{g['created_by']} が同時に作った。別の key で作り直し、"
                                  "上書きしたことを report blocked で orchestrator に知らせる。")
             set_goal_owner(conn, args.key, own)
+        if first_step:
+            g = goal_call("POST", goal_path(args.key, "steps"), first_step)
     elif args.goal_cmd == "assign":
         g = assign_goal(conn, sess, args.key, args.owner, actor)
     elif args.goal_cmd == "next-check":
@@ -1601,12 +1709,14 @@ def cmd_tick(args) -> None:
     failed = False
     started_at = time.time()
     with connect() as conn:
-        for d in conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall():
-            now = time.time()
+        desks = conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall()
+        for d in desks:
             failed |= not run_step(d["id"], wake_if_due, conn, d["id"])
+        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
+        for d in desks:
+            now = time.time()
             for step in (check_projects, cleanup_if_due, report_failed_starts):
                 run_step(d["id"], step, conn, d["id"], now)
-        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
     if failed:
         raise SystemExit(1)
 
@@ -2101,8 +2211,14 @@ def last_progress_or_created_day(g: dict) -> date:
     return max(iso_day(at) for at in [progress[-1]["at"] if progress else g["created_at"], *finished_steps])
 
 
+def missing_goal_parts(g: dict) -> list[str]:
+    return [label for label, value in (("完了条件", g.get("done_when")), ("期限", g.get("deadline")),
+                                       ("次の工程", pending_step_rows(g))) if not value]
+
+
 def goal_review_reasons(g: dict, today: date) -> list[str]:
-    reasons = []
+    missing = missing_goal_parts(g)
+    reasons = [f"{'・'.join(missing)}が無い（書き足すか、ゴールから外す）"] if missing else []
     if g.get("deadline") and g["deadline"] < today.isoformat():
         reasons.append("期限切れ")
     if (g.get("timeline") or {}).get("is_every_step_dated"):
@@ -2119,7 +2235,7 @@ def goal_review_reasons(g: dict, today: date) -> list[str]:
 def select_goals_for_review(goals: list[dict], today: date, full: bool) -> tuple[list[tuple[dict, list[str]]], list[dict]]:
     picked, deferred = [], []
     for g in goals:
-        if g.get("next_check") and g["next_check"] > today.isoformat():
+        if g.get("next_check") and g["next_check"] > today.isoformat() and not missing_goal_parts(g):
             deferred.append(g)
             continue
         reasons = goal_review_reasons(g, today)
@@ -3322,8 +3438,10 @@ def main(argv=None) -> None:
     gp.add_argument("key")
     gp.add_argument("title", help="目的を1行で")
     gp.add_argument("--description", help="依頼の要点。- なら標準入力。省くと今の値を残し、空文字で消す")
-    gp.add_argument("--deadline", help="YYYY-MM-DD。省くと今の値を残し、空文字で消す")
-    gp.add_argument("--done-when", help="達成条件。省くと今の値を残し、空文字で消す")
+    gp.add_argument("--deadline", help="YYYY-MM-DD。作るときに必須。省くと今の値を残す。消せない")
+    gp.add_argument("--done-when", help="達成条件。作るときに必須。省くと今の値を残す。消せない")
+    gp.add_argument("--next-step", help="作るときに必須。最初の工程1つ")
+    gp.add_argument("--next-step-at", help="作るときに必須。最初の工程の日。YYYY-MM-DD か YYYY-MM-DDTHH:MM")
     gp.add_argument("--verify-at", help="達成を確かめる場所。省くと今の値を残し、空文字で消す")
     ga = gs.add_parser("assign", help="orchestrator: ゴールの担当を、プロジェクト別オーケストレーターか orchestrator へ移す")
     ga.add_argument("key")
