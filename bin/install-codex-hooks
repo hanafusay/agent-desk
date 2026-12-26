@@ -7,7 +7,7 @@ import shlex
 import tempfile
 
 
-def install(path: Path) -> bool:
+def install(path: Path, matchers: dict | None = None) -> bool:
     data = json.loads(path.read_text()) if path.exists() else {}
     hooks = data.setdefault("hooks", {})
     executable = shlex.quote(str(Path(__file__).resolve().with_name("agent-desk")))
@@ -19,7 +19,8 @@ def install(path: Path) -> bool:
         entry = {"type": "command", "command": f"{executable} hook {command}", "timeout": 10}
         if not any(entry["command"] == hook.get("command") for group in groups
                    for hook in group.get("hooks", [])):
-            groups.append({"hooks": [entry]})
+            matcher = (matchers or {}).get(event)
+            groups.append({**({"matcher": matcher} if matcher else {}), "hooks": [entry]})
             changed = True
     if changed:
         path.parent.mkdir(parents=True, exist_ok=True)

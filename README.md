@@ -695,9 +695,44 @@ DB を開けないときと DB のファイルが消えたときの宛先は、�
 同じユーザーで動くプロセスは DB を直接書けるため、悪意のあるエージェントまでは防げない。
 エージェントの取り違えと、指示に紛れた書き換えの指示を止めるための仕組みとして使う。
 
+### 始め方（Claude Code）
+
+T3 Code と、ログイン済みの Claude Code が要る。
+リポジトリのルートで順に実行する。
+
+1. 2つの CLI を PATH の通った場所へリンクする。
+
+   ```sh
+   mkdir -p ~/.local/bin
+   ln -s "$PWD/bin/agent-desk" "$PWD/bin/decision-inbox" ~/.local/bin/
+   ```
+
+2. `~/.local/bin` が PATH に無ければ足して、T3 Code を起動し直す。
+
+   ```sh
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+   source ~/.zshrc
+   ```
+
+3. Claude Code の hooks を登録する。
+
+   ```sh
+   python3 bin/install-claude-hooks
+   ```
+
+   登録先は `$CLAUDE_CONFIG_DIR/settings.json`（未設定なら `~/.claude/settings.json`）。
+   既存の hooks は残し、同じコマンドは重ねて登録しない。
+
+4. 確かめる。`agent-desk --help` の1行目に `usage: agent-desk` と出ればよい。
+
+orchestrator を起こすときの最初の行には、`~/.config/agent-desk/orchestrator-command` に書いたコマンドを置く。
+ファイルが無ければ、`dev` プラグインの `orchestrator-mode` をユーザー単位で入れている場合だけ `/dev:orchestrator-mode` を置く。
+どちらも無ければ何も置かず、orchestrator は `agent-desk role` の役割の指示だけで動く。
+
 ### 使い方
 
-1. T3 Code で新しいスレッドを作り、`agent-desk front` とだけ送る。
+1. T3 Code で新しいスレッドを作り、チャットに `agent-desk front` とだけ打って送る。
+   別のスレッドや `t3` CLI から送った発言では登録しない（エージェントが自分で front を増やせないようにするため）。
 2. そのスレッドに、普段 orchestrator に頼む作業を頼む。
 
 ### front を別のスレッドへ引き継ぐ
@@ -736,7 +771,7 @@ CLI は今までどおり、コマンドに渡る `T3CODE_THREAD_ID` を使う�
 T3 Code の更新でこの記録の形が変わると、Codex のスレッドだけ呼び出し元を確かめられなくなる。
 既存スレッドのプロバイダーを切り替えた場合も、同じ desk の役割と履歴を引き継ぐ。
 
-動作確認は `agent-desk status` で行う。
+動作確認は、登録したスレッドで AI に `agent-desk status` を実行させる。普通の端末から実行すると、呼び出し元を確かめられないため失敗する。
 orchestrator と worker を新規作成するプロバイダーは `AGENT_DESK_T3_START_ARGS`・`AGENT_DESK_T3_WORKER_START_ARGS` の設定に従うため、front の切り替えだけでは変更されない。
 仕様の根拠は [Codex hooks](https://learn.chatgpt.com/docs/hooks) の「Tool coverage」「Review and trust hooks」を参照。
 
@@ -758,7 +793,7 @@ python3 bin/install-antigravity-hooks
 ### 外し方
 
 `~/.claude/settings.json` の hooks から、`agent-desk/bin/agent-desk hook` を含む3件を消す。
-`~/.local/bin/agent-desk` のリンクを消す。
+`~/.local/bin/agent-desk` と `~/.local/bin/decision-inbox` のリンクを消す。
 jobd の `agent-desk:tick`・`agent-desk:intake`・`agent-desk:goal-review` を止める。
 
 ### テスト
@@ -776,6 +811,7 @@ python3 -m unittest discover -s tests
 |---|---|---|
 | `AGENT_DESK_DB` | `~/.local/state/agent-desk/desk.sqlite3` | SQLite の場所 |
 | `DECISION_INBOX_PUBLIC_URL` | 未設定 | iPad・スマホ用の判断ボードのアドレス。設定すると `~/.config/agent-desk/board-public-url` より優先する。空文字なら Mac 用のリンクだけを出す |
+| `AGENT_DESK_ORCHESTRATOR_COMMAND` | 未設定 | orchestrator の最初の行に置くコマンド。設定すると `~/.config/agent-desk/orchestrator-command` より優先する。空文字なら何も置かない |
 | `AGENT_DESK_T3_START_ARGS` | `--provider claudeAgent --model opus --option effort=medium` | orchestrator を起こすときの `t3 thread start` の引数（`AGENT_DESK_T3_WORKER_START_ARGS` 未設定で本変数だけ指定したときは worker にも適用する） |
 | `AGENT_DESK_T3_WORKER_START_ARGS` | `--provider claudeAgent --model sonnet --option effort=medium` | worker を起こすときの `t3 thread start` の引数。`spawn` の `--provider`・`--model`・`--option` は、この中の同じ引数を差し替える |
 | `AGENT_DESK_WORKER_LIMIT` | 未設定 | 同時に動かす worker の上限。設定すると `~/.config/agent-desk/worker-limit` より優先する。0 なら制限しない |
