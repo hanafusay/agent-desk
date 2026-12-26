@@ -39,7 +39,6 @@
   function create({ escapeHtml, linkify, formatItemId }) {
     const { icon } = root.DecisionInboxIcons;
 
-    // track: [{state, needs_user}]。サーバーを再起動するまでは届かない。工程1つを1区切りで示す。狭い所（isCompact）では、続く同じ状態を1つにまとめる
     function renderTrack(track = [], { isCompact = false } = {}) {
       if (!track.length) return "";
       const done = track.filter((step) => step.state === "done").length;
@@ -106,13 +105,11 @@
       return `<ol class="timeline">${rows.map((row, i) => renderRow(row, rows[i - 1])).join("")}${tail}</ol>`;
     }
 
-    // 終わった工程と報告を、新しい順の1本にする。reports: [{at, text}]
     function historyOf(past, reports) {
       const rows = reports.map(({ at, text }) => ({ state: "report", at: at.slice(0, 16), title: text, notes: [], links: [], card: null, problem: null }));
       return [...past, ...rows].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
     }
 
-    // end: {deadline, doneWhen, isTentative}。これからの最後の行に、期限と達成条件を置く
     function renderTimeline(timeline, { end = null, reports = [], fold = (_name, summary, body) => `${summary}${body}` } = {}) {
       const { upcoming, past } = timeline || { upcoming: [], past: [] };
       const isAfterEnd = (row) => Boolean(end?.deadline && row.at && row.at.slice(0, 10) > end.deadline);

@@ -35,7 +35,6 @@
     // URL から直接開いた対象が一覧の取得条件に含まれないときの表示用
     directItem: null,
     routeSeq: 0,
-    // 開いている折りたたみ。5秒ごとの描き直しで閉じないように覚える
     openFolds: new Set(),
     counts: {},
   };
@@ -304,7 +303,6 @@
     cancelled: { label: "取りやめ", className: "badge-neutral" },
   };
 
-  // tab は /api/board で読む範囲、lane はその中のまとまり
   const VIEWS = {
     card: {
       label: "カード",
@@ -379,7 +377,6 @@
     return [...attention, ...onTrack, ...incomplete];
   }
 
-  // attention は先に見るもの（あなたの番が先頭）、incomplete は期限か工程がそろっていないもの
   function groupGoals(goals) {
     const groups = { userTurn: [], waiting: [], onTrack: [], incomplete: [] };
     for (const goal of goals) {
@@ -402,10 +399,12 @@
     state.lane = lane;
   }
 
-  // 絞り込み中は、そろっていないゴールも含めて当てはまる件数。ふだんは、まだ読んでいない範囲の件数を出さない
-  function countOf({ tab, lane }) {
-    if (!isFiltering()) return state.counts[`${tab}/${lane}`] ?? null;
+  function matchedCount({ tab, lane }) {
     return state.loaded ? itemsIn(tab, lane).length : null;
+  }
+
+  function countOf(place) {
+    return isFiltering() ? matchedCount(place) : state.counts[`${place.tab}/${place.lane}`] ?? null;
   }
 
   function rememberCounts(tab, cards, goals) {
@@ -589,8 +588,7 @@
     loadFailed: ["一覧を読み込めませんでした", "上の「再読み込み」で読み直せます。自動でも読み直します。"],
   };
   const NOT_LOADED_COUNT = "–";
-  // 絞り込みと閉じたものは件数が多く重いので、5秒ごとには読まない
-  const SLOW_POLL_MS = 30000;
+  const FILTERED_OR_CLOSED_POLL_MS = 30000;
 
   function visibleListPositions() {
     if (els.cardList.scrollTop === 0) return [];
@@ -666,7 +664,6 @@
     return `推奨: ${card.recommendation}`;
   }
 
-  // 一覧の左に置く形。判断待ちは、タブで分かるので付けない
   function cardMark(card) {
     if (card.state === "failed") return ["alert", "返送失敗"];
     if (card.state === "decided") return ["doing", "返送中"];
@@ -1400,14 +1397,11 @@
     }
   }
 
-  // 判断前の並びで、判断したカードの下にあったカードを選ぶ。下に無ければ上のカードを選ぶ。
-  // 再取得で並びが変わっても、判断前の並びを基準にする。
-  function neighborKey(prevKeys, decidedKey, cards) {
+  function neighborDecisionKey(prevKeys, decidedKey, cards) {
     const idx = prevKeys.indexOf(decidedKey);
     if (idx < 0) return null;
     const byKey = new Map(cards.map((c) => [c.key, c]));
     const order = [...prevKeys.slice(idx + 1), ...prevKeys.slice(0, idx).reverse()];
-    // 判断待ちが無くなったら一覧へ戻す。返したカードや作業の詳細へは進めない
     return order.find((key) => byKey.get(key)?.state === "open" && isDecision(byKey.get(key))) || null;
   }
 
@@ -1452,7 +1446,7 @@
         }
       } else if (options.advanceAfterKey && state.selectedKey === options.advanceAfterKey) {
         state.directItem = null;
-        state.selectedKey = neighborKey(prevKeys, options.advanceAfterKey, visibleCards());
+        state.selectedKey = neighborDecisionKey(prevKeys, options.advanceAfterKey, visibleCards());
         els.detailScroll.scrollTop = 0;
         if (isMobile()) {
           setMobileView(state.selectedKey ? "detail" : "list");
@@ -1498,15 +1492,14 @@
     }
   }
 
-  // 閉じたものを見ている間も、判断待ちの件数は新しくする
   async function refreshActiveCounts() {
     try {
       const data = await api("GET", "/api/board?tab=active");
       if (state.tab !== "history") return;
       rememberCounts("active", requireList(data, "cards"), requireList(data, "goals"));
       renderTabs();
-    } catch (_err) {
-      // 次の読み直しで取り直す
+    } catch (err) {
+      if (state.tab === "history") showLoadError(err);
     }
   }
 
@@ -1922,6 +1915,6 @@
     const awaitingReply =
       state.cards.some((c) => c.state === "decided") || state.goals.some((g) => g.close_request?.state === "decided");
     const isLight = state.tab === "active" && !isFiltering();
-    if (!state.loaded || isLight || awaitingReply || Date.now() - state.lastLoadedAt >= SLOW_POLL_MS) reload();
+    if (!state.loaded || isLight || awaitingReply || Date.now() - state.lastLoadedAt >= FILTERED_OR_CLOSED_POLL_MS) reload();
   }, 5000);
 })();

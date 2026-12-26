@@ -17,7 +17,7 @@
   - 終わりの無い運用（レビューの巡回など）はゴールにせず、定期実行で見守る。
   - 決まった日まで動かないゴールは `agent-desk goal next-check <goal> YYYY-MM-DD` で次に確かめる日を付ける。その日までは棚卸しの対象にならない。日付を外すときは `none` にする。
   - すべてのゴールに工程を登録し、終わるまで、次の工程を1つ以上残す。日時を過ぎた工程と、予約もカードも無い工程を、機械が知らせるため。
-    - 足す: `agent-desk goal step add <goal> "<やること>" --at <YYYY-MM-DD か YYYY-MM-DDTHH:MM>`。予約した作業は `--at` の代わりに `--schedule <schedule_task が返した scheduledTaskId>`、判断カードを待つ作業は `--card <card>`、外の人を待つ作業は `--waiting-on <相手> --next-check <日付>` を付ける。利用者の承認や操作が要る作業は `--needs-user yes` も付ける。その日になると、画面に「あなたの番」と出る。日付より前に頼むときは `--status doing` も付ける。もう終わった作業は `--done "<結果>"` を付ける。
+    - 足す: `agent-desk goal step add <goal> "<やること>" --at <YYYY-MM-DD か YYYY-MM-DDTHH:MM>`。予約した作業は `--at` の代わりに `--schedule <schedule_task が返した scheduledTaskId>`、判断カードを待つ作業は `--card <card>`、外の人を待つ作業は `--waiting-on <相手> --next-check <日付>` を付ける。利用者の操作が要る作業（会議で話す、設定を変えるなど）は `--needs-user yes` を付ける。判断カードで聞く作業には付けない。カードが判断待ちの間は自動で「あなたの番」になり、付けると答えた後も残るため。その日になると、画面に「あなたの番」と出る。日付より前に頼むときは `--status doing` も付ける。もう終わった作業は `--done "<結果>"` を付ける。
     - 予約を作ったら、すぐに工程へ付ける。予約が動いても、工程は完了にならない。結果を実物で確かめてから `agent-desk goal step done <goal> <工程の番号> "<確かめた結果>" --link <URL>` を書く。番号は `agent-desk goal step list <goal>` で分かる。
     - `[agent-desk] 確認の要る工程` が届いたら、1件ずつ実物で確かめ、`goal step done` で完了にするか、`goal step set` で日時・予約・カード・次に確かめる日を直す。
   - 作ったカードは `agent-desk goal link <goal> <card>` でゴールに紐付ける。別のゴールに付いたカードを付け替えるときは `--move` を付ける。

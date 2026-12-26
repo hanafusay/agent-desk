@@ -50,7 +50,6 @@ def _is_past(at: str, now: dt.datetime) -> bool:
 
 
 def _link_label(url: str) -> str:
-    """リンク先の中身の名前。ホスト名では何が開くか分からないため。"""
     parts = urlsplit(url)
     host, path = parts.hostname or "", parts.path.strip("/").split("/")
     if host == "github.com" and len(path) >= 4 and path[2] in GITHUB_PAGES:
@@ -130,7 +129,7 @@ def _row(**fields: Any) -> dict[str, Any]:
 
 
 def _card_ref(card: dict[str, Any]) -> dict[str, Any]:
-    return {"key": card["key"], "number": card["number"]}
+    return {"key": card["key"], "number": card["number"], "is_open_decision": _is_open_decision(card)}
 
 
 def _is_open_decision(card: dict[str, Any]) -> bool:
@@ -149,7 +148,7 @@ def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict
     problem = _problem(step, at, schedule, has_card, now)
     return _row(**common, state=_state(step, schedule, has_card, problem), at=at, next_check=step["next_check"],
                 schedule_at=schedule.run_at if schedule else None, problem=problem,
-                needs_user=_is_open_decision(card) if card else bool(step["needs_user"]),
+                needs_user=bool(step["needs_user"]) or bool(card and _is_open_decision(card)),
                 notes=_notes(step, schedule, card, bool(problem) and problem["kind"] == "overdue"))
 
 
@@ -182,9 +181,9 @@ def _next_step(upcoming: list[dict[str, Any]], today: dt.date) -> dict[str, Any]
 
 
 def _is_user_turn(row: dict[str, Any], today: str) -> bool:
-    """利用者が今やる番か。先の日付の予定は、その日になるまで含めない。"""
     due = _due(row)
-    return row["needs_user"] and (row["card"] is not None or row["state"] in ("doing", "stopped") or bool(due and due[:10] <= today))
+    has_question = bool(row["card"] and row["card"]["is_open_decision"])
+    return has_question or row["needs_user"] and (row["state"] in ("doing", "stopped") or bool(due and due[:10] <= today))
 
 
 def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
@@ -204,18 +203,17 @@ def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
 
 
 def _blocked_label(row: dict[str, Any], today: str) -> str | None:
-    """一覧で先に見せる理由。予約もカードも無いだけの工程は、担当が直すものなので含めない。"""
     kind = row["problem"]["kind"] if row["problem"] and row["problem"]["is_alert"] else None
     if kind in ("overdue", "check_overdue"):
         return "遅れ"
-    if kind and kind != "uncovered":
+    is_left_to_agent = kind == "uncovered"
+    if kind and not is_left_to_agent:
         return "止まり"
     is_waiting = row["next_check"] is not None and row["next_check"] > today
     return "止まり" if row["state"] == "stopped" and not is_waiting else None
 
 
 def summarize(timeline: dict[str, Any], today: str) -> dict[str, Any]:
-    """一覧の1行に出す分だけにする。"""
     problems = [row["problem"] for row in timeline["upcoming"] if row["problem"]]
     alert_count = sum(problem["is_alert"] for problem in problems)
     steps = [row for row in [*reversed(timeline["past"]), *timeline["upcoming"]] if row["step_id"]]

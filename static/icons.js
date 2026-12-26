@@ -1,7 +1,6 @@
 (function (root) {
   "use strict";
 
-  // 状態は、色が見分けられなくても分かるように、輪郭と塗りの形を変える
   const DISC = '<circle cx="10" cy="10" r="9" fill="currentColor"/>';
   const RING = '<circle cx="10" cy="10" r="7"/>';
   const SHAPES = {
@@ -21,7 +20,6 @@
     link: '<path d="M8.4 11.6a3.4 3.4 0 0 0 4.8 0l2.9-2.9a3.4 3.4 0 0 0-4.8-4.8l-1.2 1.2M11.6 8.4a3.4 3.4 0 0 0-4.8 0l-2.9 2.9a3.4 3.4 0 0 0 4.8 4.8l1.2-1.2"/>',
   };
 
-  // label を渡さないアイコンは、隣の文字と同じ意味なので読み上げない
   function icon(name, label = "") {
     const aria = label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"';
     return `<svg class="icon icon-${name}" viewBox="0 0 20 20" ${aria}>${label ? `<title>${label}</title>` : ""}${SHAPES[name]}</svg>`;

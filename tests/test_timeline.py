@@ -358,6 +358,19 @@ class ListSummaryTest(StepCase):
         self.add("架空の承認", "--at", day(2), "--status", "doing", "--needs-user", "yes")
         self.assertEqual(self.turn(), "架空の承認")
 
+    def test_users_work_remains_after_the_linked_card_is_answered(self) -> None:
+        self.board_request("PUT", "/api/cards/c1", {
+            "project": "架空", "context": "架空の判断", "recommendation": "進める", "issues": [{"question": "進めるか"}],
+            "options": [{"id": "go", "label": "進める", "effect": "続ける"}], "reply_to": {"kind": "t3", "thread_id": "t-1"},
+            "created_by": "demo", "goal": "g1"})
+        self.add("架空の会議で話す", "--card", "c1")
+        self.assertEqual(self.turn(), "架空の会議で話す")
+        with sqlite3.connect(self.tmp / "board.sqlite3") as conn:
+            conn.execute("UPDATE cards SET state = 'delivered', decided_at = updated_at WHERE key = 'c1'")
+        self.assertIsNone(self.turn())
+        self.step("set", "g1", "1", "--needs-user", "yes")
+        self.assertEqual(self.turn(), "架空の会議で話す")
+
     def test_stopped_and_lost_schedule_are_not_called_on_track(self) -> None:
         self.add("架空の作業", "--at", day(2))
         self.assertIsNone(self.summary()["blocked"])
@@ -509,7 +522,7 @@ class GoalScriptTest(unittest.TestCase):
         self.assertEqual(got, [["達成条件", "期限", "次の工程"], ["次の工程"], []])
 
     def test_report_drops_only_the_date_it_was_recorded_on(self) -> None:
-        got = self.run_js("const {reportText: r} = require(process.argv[1]); const at = '2026-12-26T12:00:00';"
+        got = self.run_js("const {dropRecordedDate: r} = require(process.argv[1]); const at = '2026-12-26T12:00:00';"
                           "console.log(JSON.stringify(['12/26 1:08 直した', '12/25 送った', '12/26', '直した']"
                           ".map((text) => r({at, text}))))")
         self.assertEqual(got, ["直した", "12/25 送った", "12/26", "直した"])

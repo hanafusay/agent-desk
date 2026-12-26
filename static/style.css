@@ -1663,7 +1663,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   margin: 12px 0 0;
 }
 
-/* ゴールの1行 */
 .goal-days {
   display: inline-flex;
   align-items: center;
@@ -1751,7 +1750,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   color: #8A5A00;
 }
 
-/* ゴールの詳細 */
 .now-card {
   appearance: none;
   width: 100%;
@@ -1801,7 +1799,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   padding-left: 0;
 }
 
-/* カードの詳細 */
 .section-body.is-clamped {
   max-height: calc(1.7em * 9);
   overflow: hidden;
@@ -1916,7 +1913,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   padding: 0;
 }
 
-/* 一覧のゴール。先に見るものは左に大きな形を置いたカード、順調なものは線で区切った行にする */
 .goal-group-title {
   display: flex;
   align-items: baseline;
@@ -2075,7 +2071,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   color: var(--text-muted);
 }
 
-/* 工程の進み。終わりは塗り、進行中は半分、止まりは縞、あなたの番は中抜き、予定は細い線 */
 .track i {
   --cell: 8px;
   flex: 1;
@@ -2115,7 +2110,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   box-shadow: inset 0 0 0 2px var(--action-primary);
 }
 
-/* ゴールの詳細 */
 .goal-done-when {
   display: flex;
   align-items: flex-start;
@@ -2206,7 +2200,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   color: var(--text-muted);
 }
 
-/* 工程を上から下へつなぐ線。形の上下は少し空ける */
 .timeline-row:not(:last-child) .timeline-node::after {
   content: "";
   position: absolute;

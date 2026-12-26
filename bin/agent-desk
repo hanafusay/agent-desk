@@ -986,7 +986,6 @@ def problem_text(problem: dict) -> str:
 
 def step_line(row: dict) -> str:
     when = (row["at"] or "日時なし").replace("T", " ")
-    # サーバーを再起動するまでは、応答に needs_user が無い
     details = [*(["利用者の番"] if row.get("needs_user") else []), *row["notes"], *([problem_text(row["problem"])] if row["problem"] else []),
                *([f"次に確かめる日 {row['next_check']}"] if row["next_check"] else [])]
     return f"{when} [{row['state_label']}] {row['title']}" + (f"（{'、'.join(details)}）" if details else "")
@@ -3322,7 +3321,7 @@ def add_step_parsers(parser) -> None:
         sp.add_argument("--next-check", help="次に確かめる日。YYYY-MM-DD。まだ来ていない工程の日時より後にはできない")
         sp.add_argument("--note", help="補足を1行で。止まっている工程では理由")
         sp.add_argument("--status", choices=["planned", "doing", "stopped"])
-        sp.add_argument("--needs-user", choices=["yes", "no"], help="利用者の承認や操作が要る工程は yes。その日になるか、進行中にすると、画面に「あなたの番」と出る")
+        sp.add_argument("--needs-user", choices=["yes", "no"], help="利用者の操作が要る工程は yes。判断カードで聞く工程には要らない。その日になるか、進行中にすると、画面に「あなたの番」と出る")
     for sp in (add, change, done):
         sp.add_argument("--link", action="append", help="PR や Slack の URL。繰り返せる")
     add.add_argument("--done", metavar="RESULT", help="終わった工程を足すときの、確かめた結果。--at が終わった日時になる")

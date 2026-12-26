@@ -57,7 +57,6 @@ ADDED_COLUMNS = (
     ("next_check", "TEXT"),
     ("deadline_kind", "TEXT NOT NULL DEFAULT 'tentative'"),
 )
-# 動かせない期限・利用者と合意した期限・担当が仮に置いた目標時期
 DEADLINE_KINDS = ("fixed", "agreed", "tentative")
 
 
@@ -233,11 +232,12 @@ class GoalStore:
             raise ValidationError(errors)
         ts = now_iso()
         with self._lock, self._connect() as conn:
-            exists = conn.execute("SELECT 1 FROM goals WHERE key = ?", (key,)).fetchone() is not None
+            current = conn.execute("SELECT deadline FROM goals WHERE key = ?", (key,)).fetchone()
+            exists = current is not None
             fields["updated_at"] = ts
             if exists:
-                # 合意した日を動かしたら、合意は取り直しになる。種類を書かずに日だけ変えたら、仮に戻す
-                if "deadline" in fields and "deadline_kind" not in fields and fields["deadline"] != self._row(conn, key)["deadline"]:
+                loses_agreement = "deadline_kind" not in fields and fields.get("deadline", current["deadline"]) != current["deadline"]
+                if loses_agreement:
                     fields["deadline_kind"] = "tentative"
                 sets = ", ".join(f"{name} = ?" for name in fields)
                 conn.execute(f"UPDATE goals SET {sets} WHERE key = ?", (*fields.values(), key))

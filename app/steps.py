@@ -12,7 +12,6 @@ from app.store import UNOPENABLE_HINT, ConflictError, NotFoundError, ValidationE
 STEP_STATUSES = ("planned", "doing", "stopped", "done")
 TEXT_FIELDS = ("title", "waiting_on", "card_key", "schedule_id", "note", "result")
 STEP_FIELDS = (*TEXT_FIELDS, "at", "status", "next_check", "links", "needs_user")
-# 既存の DB の goal_steps に、起動時に足す列。needs_user は、利用者の承認や操作が要る工程
 STEPS_ADDED_COLUMNS = (("needs_user", "INTEGER NOT NULL DEFAULT 0"),)
 
 STEPS_SCHEMA_SQL = """

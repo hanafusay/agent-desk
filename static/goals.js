@@ -1,7 +1,6 @@
 (function (root) {
   "use strict";
 
-  // ゴールに要る3つ。足りないものは一覧の下にまとめる
   function missingParts(goal) {
     return [
       [goal.done_when, "達成条件"],
@@ -10,8 +9,7 @@
     ].filter(([has]) => !has).map(([, name]) => name);
   }
 
-  // 進捗の本文は「12/26 1:08 …」で始まることが多い。記録した日と同じ日付だけを省く
-  function reportText(report) {
+  function dropRecordedDate(report) {
     const at = new Date(report.at);
     const day = `${at.getMonth() + 1}/${at.getDate()}`;
     const match = report.text.match(/^(\d{1,2}\/\d{1,2})(?:\s+\d{1,2}:\d{2})?[\s:：]+(?=\S)/);
@@ -24,7 +22,6 @@
 
     const isAgreed = (goal) => ["fixed", "agreed"].includes(goal.deadline_kind);
 
-    // 仮の目標時期は、破線で囲んで合意した期限と見分ける。過ぎても遅れとは数えず、決め直す合図にする
     function daysLabel(goal) {
       const days = daysUntil(goal.deadline);
       if (!isAgreed(goal)) {
@@ -43,7 +40,6 @@
         <span class="goal-deadline">${escapeHtml(formatDay(goal.deadline))}</span>`;
     }
 
-    // 先に見るべきゴールだけに理由を返す。あなたの番、遅れと止まり、今日の順に1つだけ選ぶ
     function attentionOf(goal) {
       const line = goal.timeline;
       if (line?.user_turn) {
@@ -82,7 +78,7 @@
 
     function renderUserTurn(goal) {
       const userCards = (goal.cards || []).filter((card) => card.owner === "human" && card.state === "open");
-      const steps = (goal.timeline?.upcoming || []).filter((row) => row.is_user_turn && !row.card);
+      const steps = (goal.timeline?.upcoming || []).filter((row) => row.is_user_turn && !row.card?.is_open_decision);
       if (!userCards.length && !steps.length) return "";
       return `<section class="user-turn">
         <h3 class="user-turn-title">${icon("user")}あなたの番</h3>
@@ -123,7 +119,7 @@
         ${isActive ? renderUserTurn(goal) : ""}
         ${view.renderTimeline(goal.timeline, {
           end: isActive ? { deadline: goal.deadline, doneWhen: goal.done_when, isTentative: !isAgreed(goal) } : null,
-          reports: (goal.progress || []).map((report) => ({ at: report.at, text: reportText(report) })),
+          reports: (goal.progress || []).map((report) => ({ at: report.at, text: dropRecordedDate(report) })),
           fold,
         })}
         ${renderBackground(goal)}
@@ -133,7 +129,7 @@
     return { renderListItem, renderDetail, daysLabel, attentionOf };
   }
 
-  const exported = { create, missingParts, reportText };
+  const exported = { create, missingParts, dropRecordedDate };
   root.DecisionInboxGoals = exported;
   if (typeof module !== "undefined" && module.exports) {
     module.exports = exported;
