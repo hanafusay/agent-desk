@@ -35,6 +35,8 @@
     // URL から直接開いた対象が一覧の取得条件に含まれないときの表示用
     directItem: null,
     routeSeq: 0,
+    // 開いている折りたたみ。5秒ごとの描き直しで閉じないように覚える
+    openFolds: new Set(),
   };
 
   const DEFAULT_PAGE_TITLE = "私のボール — decision-inbox";
@@ -42,7 +44,14 @@
   const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
   const outbound = window.DecisionInboxOutbound.create({ api, showToast, escapeHtml, onCardChanged: refreshCardKeepingSelection });
-  const { renderNext, renderTimeline } = window.DecisionInboxTimeline.create({ escapeHtml, linkify, formatItemId });
+  const timelineView = window.DecisionInboxTimeline.create({ escapeHtml, linkify, formatItemId });
+  const { daysUntil } = window.DecisionInboxTimeline;
+  const { missingParts } = window.DecisionInboxGoals;
+  const goalView = window.DecisionInboxGoals.create({
+    escapeHtml, linkify, formatItemId, timeline: timelineView, idBadgeHtml, renderCardItem,
+    statusBadge: goalStatusBadge,
+    fold: (name, summary, body) => foldHtml(`${state.selectedKey}:${name}`, summary, body),
+  });
 
   const OTHER_OPTION_ID = "__other__";
 
@@ -296,8 +305,8 @@
   };
 
   const TAB_LABELS = { active: "対応中", history: "閉じたもの" };
-  const LANE_LABELS = { goal: "ゴール", decision: "判断待ち", work: "進行中", closed: "カード" };
-  const LANES_BY_TAB = { active: ["goal", "decision", "work"], history: ["goal", "closed"] };
+  const LANE_LABELS = { goal: "ゴール", decision: "判断待ち", work: "ほかの作業", closed: "カード" };
+  const LANES_BY_TAB = { active: ["decision", "goal", "work"], history: ["goal", "closed"] };
   const DEFAULT_LANE = { active: "decision", history: "closed" };
 
   // ゴールのキーとカードのキーが同じでも選択が混ざらないよう、一覧ではゴールに接頭辞を付ける
@@ -337,8 +346,29 @@
     });
   }
 
+  // 対応中は、3つのまとまりを1つの一覧に続けて並べる。閉じたものは件数が多いので、選んだ1つだけを出す
+  function isOneList() {
+    return state.tab === "active";
+  }
+
   function visibleCards() {
-    return itemsIn(state.tab, state.lane);
+    if (!isOneList()) return itemsIn(state.tab, state.lane);
+    const goals = itemsIn("active", "goal");
+    return [
+      ...itemsIn("active", "decision"),
+      ...goals.filter((goal) => !missingParts(goal).length),
+      ...goals.filter((goal) => missingParts(goal).length),
+      ...itemsIn("active", "work"),
+    ];
+  }
+
+  function userCardsOf(goal) {
+    return state.cards.filter((c) => c.state === "open" && isDecision(c) && goalOf(c.key)?.key === (goal.goalKey || goal.key));
+  }
+
+  function foldHtml(key, summary, body) {
+    return `<details class="fold" data-fold="${escapeHtml(key)}"${state.openFolds.has(key) ? " open" : ""}>
+      <summary>${escapeHtml(summary)}</summary><div class="fold-body">${body}</div></details>`;
   }
 
   function showPlaceOf(item) {
@@ -379,7 +409,7 @@
         }
       }
     }
-    return buttons.filter((b) => b.tab !== state.tab || b.lane !== state.lane);
+    return buttons.filter((b) => b.tab !== state.tab || (!isOneList() && b.lane !== state.lane));
   }
 
   function renderOtherTabs() {
@@ -409,7 +439,9 @@
       tab.setAttribute("aria-selected", isActive ? "true" : "false");
     }
     for (const count of els.laneTabs.querySelectorAll("[data-lane-count]")) {
-      count.textContent = state.loaded ? String(itemsIn(state.tab, count.dataset.laneCount).length) : NOT_LOADED_COUNT;
+      const items = itemsIn(state.tab, count.dataset.laneCount);
+      const counted = isOneList() ? items.filter((item) => !item.isGoal || !missingParts(item).length) : items;
+      count.textContent = state.loaded ? String(counted.length) : NOT_LOADED_COUNT;
     }
   }
 
@@ -433,7 +465,8 @@
       badges.push(`<span class="badge badge-danger">高</span>`);
     }
     if (card.deadline && (card.state === "open" || card.state === "failed")) {
-      badges.push(`<span class="badge badge-neutral">${escapeHtml(formatDeadline(card.deadline))}</span>`);
+      const late = -daysUntil(card.deadline);
+      badges.push(`<span class="badge ${late > 0 ? "badge-danger" : "badge-neutral"}">${escapeHtml(formatDeadline(card.deadline))}${late > 0 ? ` ${late}日遅れ` : ""}</span>`);
     }
     return badges.join("");
   }
@@ -572,8 +605,48 @@
     // スマホの詳細表示中は一覧の位置を測れないので、戻ったときに描き直す
     if (isListHidden()) return;
     const positions = visibleListPositions();
-    els.cardList.innerHTML = cards.map((item) => (item.isGoal ? renderGoalItem(item) : renderCardItem(item))).join("");
+    els.cardList.innerHTML = isOneList() ? renderSections() : cards.map(renderListItem).join("");
     restoreListPosition(positions);
+  }
+
+  function renderListItem(item) {
+    return item.isGoal
+      ? goalView.renderListItem(item, { isSelected: item.key === state.selectedKey, userCards: userCardsOf(item) })
+      : renderCardItem(item);
+  }
+
+  function renderSections() {
+    const section = (lane, note, body) => `<section class="list-section" data-section="${lane}" role="group" aria-label="${LANE_LABELS[lane]}">
+      <h2 class="list-section-title">${LANE_LABELS[lane]}<span>${note}</span></h2>${body}</section>`;
+    const list = (items, empty) => items.map(renderListItem).join("") || `<p class="list-section-empty">${empty}</p>`;
+    const goals = itemsIn("active", "goal");
+    const ready = goals.filter((goal) => !missingParts(goal).length);
+    const incomplete = goals.filter((goal) => missingParts(goal).length);
+    if (incomplete.some((goal) => goal.key === state.selectedKey)) state.openFolds.add("incomplete-goals");
+    const incompleteHtml = incomplete.length
+      ? foldHtml("incomplete-goals", `期限か工程がそろっていないゴール ${incomplete.length}件`, incomplete.map(renderListItem).join(""))
+      : "";
+    return section("decision", "あなたの答えを待っています", list(itemsIn("active", "decision"), "判断待ちはありません"))
+      + section("goal", "期限の近い順", list(ready, "期限と工程がそろったゴールはありません") + incompleteHtml)
+      + section("work", "単発の作業と、外の人の返事待ち", list(itemsIn("active", "work"), "ほかの作業はありません"));
+  }
+
+  function currentSection() {
+    const top = els.cardList.getBoundingClientRect().top;
+    const sections = [...els.cardList.querySelectorAll(".list-section")];
+    return sections.filter((el) => el.getBoundingClientRect().top - top <= 120).pop() || sections[0];
+  }
+
+  let isJumping = false;
+
+  function jumpToSection(lane) {
+    const section = els.cardList.querySelector(`[data-section="${lane}"]`);
+    if (!section) return;
+    isJumping = true;
+    state.lane = lane;
+    els.cardList.scrollTop += section.getBoundingClientRect().top - els.cardList.getBoundingClientRect().top - 4;
+    renderLaneTabs();
+    requestAnimationFrame(() => requestAnimationFrame(() => { isJumping = false; }));
   }
 
   function cardSummary(card) {
@@ -615,83 +688,12 @@
     `;
   }
 
-  function goalCardCount(goal) {
-    if (goal.status !== "active") return `${formatProgressDate(goal.completed_at)}に閉じた`;
-    return goal.open_card_count > 0 ? `対応中のカード ${goal.open_card_count}` : "対応中のカードなし";
-  }
-
-  function renderGoalItem(goal) {
-    const isSelected = goal.key === state.selectedKey;
-    const latest = goal.latest_progress;
-    return `
-      <button type="button" class="card-item${isSelected ? " is-selected" : ""}" role="option"
-        aria-selected="${isSelected ? "true" : "false"}"
-        data-key="${escapeHtml(goal.key)}"
-        data-number="${isValidItemNumber(goal.number) ? goal.number : ""}">
-        <div class="card-item-meta">
-          <span class="card-item-project-group">
-            ${idBadgeHtml(goal.number)}
-            <span class="card-item-project">${escapeHtml(goalCardCount(goal))}</span>
-          </span>
-          <span class="card-item-badges">${goal.status === "active"
-            ? `<span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>`
-            : goalStatusBadge(goal)}</span>
-        </div>
-        <div class="card-item-title">${escapeHtml(goal.title)}</div>
-        ${renderNext(goal.timeline)}
-        <div class="card-item-rec">${latest ? `${escapeHtml(formatProgressDate(latest.at))} ${escapeHtml(latest.text)}` : ""}</div>
-      </button>
-    `;
-  }
-
   function renderGoalDetail(goal) {
-    const progressHtml = [...(goal.progress || [])]
-      .reverse()
-      .map((p) => `<li><span class="goal-progress-date">${escapeHtml(formatProgressDate(p.at))}</span>${linkify(p.text)}</li>`)
-      .join("");
-    const linked = goal.cards || [];
-    const linkedHtml = linked.length
-      ? `<div class="goal-card-list">${linked.map((c) => renderCardItem(c, { hideGoal: true })).join("")}</div>`
-      : `<p class="section-body goal-empty">紐付くカードはありません。</p>`;
-    const goalTextSection = (label, value) =>
-      value
-        ? `<section class="surface-section">
-        <h3 class="section-label">${escapeHtml(label)}</h3>
-        <p class="section-body">${linkify(value)}</p>
-      </section>`
-        : "";
-    const nextCheckBadge = goal.status === "active" && goal.next_check
-      ? `<span class="badge badge-neutral">次に確かめる ${escapeHtml(formatMonthDay(goal.next_check))}</span>`
-      : "";
-    els.detailContent.innerHTML = `
-      <header class="detail-header">
-        <div class="detail-meta-row">
-          ${idBadgeHtml(goal.number, "detail-item-number")}
-          <span>ゴール</span>
-          ${goalStatusBadge(goal)}
-          <span class="badge badge-neutral">${escapeHtml(formatDeadline(goal.deadline))}</span>
-          ${nextCheckBadge}
-          ${renderRefCopyActions(goal.number)}
-        </div>
-        <h2 class="detail-title">${escapeHtml(goal.title)}</h2>
-      </header>
-      ${renderTimeline(goal.timeline)}
-      <section class="surface-section">
-        <h3 class="section-label">${goal.done_when ? "説明" : "説明と達成の条件"}</h3>
-        <p class="section-body">${linkify(goal.description || "")}</p>
-      </section>
-      ${goalTextSection("達成条件", goal.done_when)}
-      ${goalTextSection("確かめる場所", goal.verify_at)}
-      <section class="info-section">
-        <h3 class="section-label">進捗</h3>
-        <ul class="goal-progress">${progressHtml}</ul>
-      </section>
-      <section class="surface-section">
-        <h3 class="section-label">紐付くカード</h3>
-        ${linkedHtml}
-      </section>
-      ${goal.status === "active" ? renderGoalClose(goal) : ""}
-    `;
+    els.detailContent.innerHTML = goalView.renderDetail(goal, {
+      userCards: userCardsOf(goal),
+      headActions: renderRefCopyActions(goal.number),
+      closeHtml: goal.status === "active" ? renderGoalClose(goal) : "",
+    });
     bindRefCopyEvents();
     for (const btn of els.detailContent.querySelectorAll(".goal-card-list .card-item")) {
       btn.addEventListener("click", () => openLinkedCard(btn.dataset.key, btn.dataset.number));
@@ -733,14 +735,12 @@
         : "";
     return `
       ${failed}
-      <section class="decision-panel" aria-label="ゴールを閉じる">
-        <h3 class="section-label">ゴールを閉じる</h3>
+      ${foldHtml(`${goal.key}:close`, req && req.state === "delivered" ? `「${req.label}」を送り済み` : "このゴールを閉じる", `
         <p class="send-hint">${escapeHtml(hint)}</p>
         <div class="action-row">
-          <button type="button" class="btn btn-primary" data-close-option="complete" ${disabled}>完了にする</button>
+          <button type="button" class="btn btn-secondary" data-close-option="complete" ${disabled}>完了にする</button>
           <button type="button" class="btn btn-secondary" data-close-option="cancel" ${disabled}>やめる</button>
-        </div>
-      </section>
+        </div>`)}
     `;
   }
 
@@ -778,6 +778,16 @@
     }
   }
 
+  const CONTEXT_LINES_SHOWN = 9;
+
+  function renderContext(card) {
+    const lines = card.context.split("\n").length;
+    const isLong = lines > CONTEXT_LINES_SHOWN + 3 || card.context.length > 420;
+    const isClamped = isLong && !state.openFolds.has(`${card.key}:context`);
+    return `<p class="section-body${isClamped ? " is-clamped" : ""}">${linkify(card.context)}</p>
+      ${isClamped ? `<button type="button" class="more-btn" data-context-more>続きを読む（全部で${lines}行）</button>` : ""}`;
+  }
+
   function renderSubIssue(sub) {
     if (typeof sub === "string") {
       return `<li>${escapeHtml(sub)}</li>`;
@@ -803,7 +813,8 @@
 
   function detailSignature() {
     const item = getSelectedCard();
-    return JSON.stringify(item ? [item, item.partial && fullItemErrorOf(item)] : detailEmptyText());
+    const userCards = item?.isGoal ? userCardsOf(item).map((c) => [c.key, c.title]) : null;
+    return JSON.stringify(item ? [item, item.partial && fullItemErrorOf(item), userCards] : detailEmptyText());
   }
 
   function detailEmptyText() {
@@ -919,8 +930,8 @@
       card.media && card.media.length > 0
         ? `
           <section class="surface-section">
-            <h3 class="section-label">画像・動画</h3>
-            <div class="media-list">
+            <h3 class="section-label">画像・動画 ${card.media.length}件</h3>
+            <div class="media-list${card.media.length > 1 ? " is-strip" : ""}">
               ${card.media
                 .map((m) => {
                   const url = escapeHtml(m.url);
@@ -1008,12 +1019,8 @@
           ${renderRefCopyActions(card.number)}
         </div>
         <h2 class="detail-title">${escapeHtml(card.title)}</h2>
-        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}">${escapeHtml(detailGoalLabel)}</button>` : ""}
-        <div class="detail-submeta">
-          <span>起票: ${escapeHtml(card.created_by)}</span>
-          <span>返送先: ${escapeHtml(replyLabel)}</span>
-          ${issueLinkHtml}
-        </div>
+        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}"><span>${escapeHtml(detailGoalLabel)}</span>${
+          goal.status === "active" && goal.deadline ? `<b class="${goalView.daysLabel(goal).className}">${goalView.daysLabel(goal).text}</b>` : ""}</button>` : ""}
       </header>
 
       ${card.state === "failed" ? stateSectionHtml : ""}
@@ -1027,14 +1034,16 @@
           : ""
       }
 
-      <section class="surface-section">
-        <h3 class="section-label">何の話か</h3>
-        <p class="section-body">${linkify(card.context)}</p>
-      </section>
-
       <section class="${kindOf(card).recClass}">
         <h3 class="section-label">${kindOf(card).recLabel}</h3>
         <p class="section-body">${linkify(card.recommendation)}</p>
+      </section>
+
+      ${card.state !== "failed" ? stateSectionHtml : ""}
+
+      <section class="surface-section">
+        <h3 class="section-label">何の話か</h3>
+        ${renderContext(card)}
       </section>
 
       ${mediaHtml}
@@ -1050,9 +1059,21 @@
 
       ${outbound.sectionHtml(card)}
       ${sourcesHtml}
-      ${card.state !== "failed" ? stateSectionHtml : ""}
+      ${foldHtml(`${card.key}:record`, "起票と返送先", `<div class="detail-submeta">
+          <span>起票: ${escapeHtml(card.created_by)}</span>
+          <span>返送先: ${escapeHtml(replyLabel)}</span>
+          ${issueLinkHtml}
+        </div>`)}
     `;
 
+    const contextMore = els.detailContent.querySelector("[data-context-more]");
+    if (contextMore) {
+      contextMore.addEventListener("click", () => {
+        state.openFolds.add(`${card.key}:context`);
+        contextMore.previousElementSibling.classList.remove("is-clamped");
+        contextMore.remove();
+      });
+    }
     const goalLink = els.detailContent.querySelector(".detail-goal-link");
     if (goalLink) {
       goalLink.addEventListener("click", async () => {
@@ -1370,7 +1391,8 @@
     const order = [...prevKeys.slice(idx + 1), ...prevKeys.slice(0, idx).reverse()];
     const present = order.map((key) => byKey.get(key)).filter(Boolean);
     const open = present.find((c) => c.state === "open" && isDecision(c));
-    return (open || present[0] || {}).key || null;
+    // 判断待ちが無くなったら一覧へ戻す。ゴールや作業の詳細へは進めない
+    return (open || (isOneList() ? null : present[0]) || {}).key || null;
   }
 
   function listPath() {
@@ -1631,9 +1653,26 @@
 
   els.laneTabs.addEventListener("click", (e) => {
     const tab = e.target.closest(".lane-tab");
-    if (!tab || tab.dataset.lane === state.lane) return;
-    showLane(state.tab, tab.dataset.lane);
+    if (!tab) return;
+    if (isOneList()) jumpToSection(tab.dataset.lane);
+    else if (tab.dataset.lane !== state.lane) showLane(state.tab, tab.dataset.lane);
   });
+
+  els.cardList.addEventListener("scroll", () => {
+    if (!isOneList() || isJumping || isListHidden()) return;
+    const lane = currentSection()?.dataset.section;
+    if (!lane || lane === state.lane) return;
+    state.lane = lane;
+    renderLaneTabs();
+  }, { passive: true });
+
+  // toggle は親へ伝わらないので、キャプチャで受ける
+  document.addEventListener("toggle", (e) => {
+    const key = e.target.dataset?.fold;
+    if (!key) return;
+    if (e.target.open) state.openFolds.add(key);
+    else state.openFolds.delete(key);
+  }, true);
 
   els.mobileBackBtn.addEventListener("click", () => {
     state.directItem = null;

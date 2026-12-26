@@ -47,14 +47,14 @@
           <select id="project-select" class="project-select" aria-label="プロジェクトで絞る" hidden></select>
         </div>
         <div id="lane-tabs" class="lane-tabs" role="tablist" aria-label="ボールの種類">
-          <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="goal">
-            ゴール<span class="lane-count" data-lane-count="goal">–</span>
-          </button>
           <button type="button" role="tab" class="lane-tab is-active" aria-selected="true" data-lane="decision">
             判断待ち<span class="lane-count" data-lane-count="decision">–</span>
           </button>
+          <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="goal">
+            ゴール<span class="lane-count" data-lane-count="goal">–</span>
+          </button>
           <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="work">
-            進行中<span class="lane-count" data-lane-count="work">–</span>
+            ほかの作業<span class="lane-count" data-lane-count="work">–</span>
           </button>
           <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="closed" hidden>
             カード<span class="lane-count" data-lane-count="closed">–</span>
@@ -147,6 +147,7 @@
   <script src="/static/attachments.js" onerror="showScriptError()"></script>
   <script src="/static/outbound.js" onerror="showScriptError()"></script>
   <script src="/static/timeline.js" onerror="showScriptError()"></script>
+  <script src="/static/goals.js" onerror="showScriptError()"></script>
   <script src="/static/app.js" onerror="showScriptError()"></script>
 </body>
 </html>

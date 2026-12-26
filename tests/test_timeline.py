@@ -96,6 +96,13 @@ class TimelineViewTest(StepCase):
         self.step("set", "g1", "1", "--next-check", day(1))
         self.assert_row("planned", None)
 
+    def test_board_shows_a_segment_per_step_and_marks_the_users_turn(self) -> None:
+        self.add("架空の資料を出す", "--at", day(1), "--next-check", day(1))
+        self.add("架空の承認をもらう", "--at", day(2), "--next-check", day(2))
+        self.set_step(2, needs_user=1)
+        self.step("done", "g1", "1", "出した")
+        self.assertEqual(self.summary()["track"], [{"state": "done", "needs_user": False}, {"state": "planned", "needs_user": True}])
+
     def test_overdue_boundaries_for_day_and_minute(self) -> None:
         self.add("架空の作業", "--at", day(-1), "--next-check", day(5))
         for at, state, problem in ((day(0), "planned", None), (day(-1), "stopped", "overdue"), (minute(minutes=-50), "planned", None),
@@ -414,6 +421,47 @@ class TimelineScriptTest(unittest.TestCase):
             out = subprocess.run(["node", "-e", script, str(ROOT / "static" / "timeline.js")], check=True, text=True,
                                  capture_output=True, env={**os.environ, "TZ": tz}).stdout
             self.assertEqual(json.loads(out), ["12/28（月） 10:00", "1/25（月）", "あと3日", "今日", "遅れ", "2日遅れ"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node が必要")
+class GoalScriptTest(unittest.TestCase):
+    def run_js(self, script: str) -> object:
+        paths = [str(ROOT / "static" / name) for name in ("goals.js", "timeline.js")]
+        out = subprocess.run(["node", "-e", script, *paths], check=True, text=True, capture_output=True).stdout
+        return json.loads(out)
+
+    def test_goal_lacking_deadline_or_next_step_names_what_is_missing(self) -> None:
+        got = self.run_js("const {missingParts: m} = require(process.argv[1]); const next = {at: '2027-01-08'};"
+                          "console.log(JSON.stringify([m({}), m({done_when: 'x', deadline: '2027-01-08'}),"
+                          "m({done_when: 'x', deadline: '2027-01-08', timeline: {next}})]))")
+        self.assertEqual(got, [["完了の条件", "期限", "次の工程"], ["次の工程"], []])
+
+    def test_report_drops_only_the_date_it_was_recorded_on(self) -> None:
+        got = self.run_js("const {reportText: r} = require(process.argv[1]); const at = '2026-12-26T12:00:00';"
+                          "console.log(JSON.stringify(['12/26 1:08 直した', '12/25 送った', '12/26', '直した']"
+                          ".map((text) => r({at, text}))))")
+        self.assertEqual(got, ["直した", "12/25 送った", "12/26", "直した"])
+
+    def test_only_agreed_deadlines_count_as_late(self) -> None:
+        got = self.run_js(
+            "globalThis.window = globalThis; require(process.argv[2]); const id = String;"
+            "const view = require(process.argv[1]).create({escapeHtml: id, linkify: id, formatItemId: id, timeline: {},"
+            " idBadgeHtml: () => '', statusBadge: () => '', fold: () => '', renderCardItem: () => ''});"
+            "console.log(JSON.stringify(['fixed', 'agreed', 'tentative', null].map((deadline_kind) => view.renderListItem("
+            "{key: 'g', title: 't', status: 'active', deadline: '2020-01-08', deadline_kind}, {userCards: []}))))")
+        for html, is_agreed in zip(got, (True, True, False, False)):
+            self.assertEqual("日遅れ" in html, is_agreed)
+            self.assertEqual("仮の目標" in html, not is_agreed)
+
+    def test_steps_after_the_deadline_come_after_the_goal_row(self) -> None:
+        got = self.run_js(
+            "const t = require(process.argv[2]).create({escapeHtml: String, linkify: String, formatItemId: String});"
+            "const row = (title, at) => ({title, at, state: 'planned', notes: [], links: [], card: null, problem: null});"
+            "const html = t.renderTimeline({past: [], upcoming: [row('前の作業', '2027-01-05'), row('後の作業', '2027-01-13'),"
+            " row('未定の作業', null)]}, {end: {deadline: '2027-01-08', doneWhen: '渡した'}});"
+            "console.log(JSON.stringify(['前の作業', '未定の作業', '渡した', '後の作業'].map((x) => html.indexOf(x))))")
+        self.assertEqual(got, sorted(got))
+        self.assertGreater(got[0], 0)
 
 
 if __name__ == "__main__":

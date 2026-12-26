@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from app.numbers import allocate_item_number, init_item_numbers
-from app.steps import (STEPS_SCHEMA_SQL, change_step, delete_step, insert_step, iso_date, parse_step,
+from app.steps import (STEPS_ADDED_COLUMNS, STEPS_SCHEMA_SQL, change_step, delete_step, insert_step, iso_date, parse_step,
                        pending_steps, steps_by_goal)
 from app.store import (ConflictError, NotFoundError, ValidationError, local_now, long_line_errors, now_iso,
                        parse_reply_to)
@@ -55,7 +55,10 @@ ADDED_COLUMNS = (
     ("done_when", "TEXT"),
     ("verify_at", "TEXT"),
     ("next_check", "TEXT"),
+    ("deadline_kind", "TEXT"),
 )
+# 動かせない期限・利用者と合意した期限・担当が仮に置いた目標時期。未登録（NULL）は合意の記録が無いので、画面では仮として出す
+DEADLINE_KINDS = ("fixed", "agreed", "tentative")
 
 
 def _one_line(field: str, value: Any, errors: list[str], required: bool) -> str | None:
@@ -89,10 +92,11 @@ class GoalStore:
         self._lock = threading.RLock()
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL + STEPS_SCHEMA_SQL)
-            existing = {row["name"] for row in conn.execute("PRAGMA table_info(goals)")}
-            for name, decl in ADDED_COLUMNS:
-                if name not in existing:
-                    conn.execute(f"ALTER TABLE goals ADD COLUMN {name} {decl}")
+            for table, added in (("goals", ADDED_COLUMNS), ("goal_steps", STEPS_ADDED_COLUMNS)):
+                existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                for name, decl in added:
+                    if name not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
             init_item_numbers(conn)
 
     @contextlib.contextmanager
@@ -129,6 +133,7 @@ class GoalStore:
             "description": row["description"],
             "status": row["status"],
             "deadline": row["deadline"],
+            "deadline_kind": row["deadline_kind"],
             "done_when": row["done_when"],
             "verify_at": row["verify_at"],
             "next_check": row["next_check"],
@@ -193,7 +198,7 @@ class GoalStore:
     def _to_summary(cls, row: sqlite3.Row) -> dict[str, Any]:
         latest = row["latest_progress_json"]
         return {
-            **{name: row[name] for name in ("key", "number", "title", "status", "deadline", "next_check", "updated_at", "completed_at",
+            **{name: row[name] for name in ("key", "number", "title", "status", "deadline", "deadline_kind", "done_when", "next_check", "updated_at", "completed_at",
                                             "open_card_count", "cards_updated_at")},
             "latest_progress": json.loads(latest) if latest else None,
             "card_keys": json.loads(row["card_keys_json"]),
@@ -214,6 +219,10 @@ class GoalStore:
             fields["description"] = _optional_text("description", payload["description"], errors) or ""
         if "deadline" in payload:
             fields["deadline"] = iso_date("deadline", payload["deadline"], errors)
+        if "deadline_kind" in payload:
+            fields["deadline_kind"] = payload["deadline_kind"]
+            if payload["deadline_kind"] not in (None, *DEADLINE_KINDS):
+                errors.append(f"deadline_kind は {', '.join(DEADLINE_KINDS)} のどれかで指定してください")
         for name in ("done_when", "verify_at"):
             if name in payload:
                 fields[name] = _optional_text(name, payload[name], errors)

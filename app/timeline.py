@@ -109,7 +109,7 @@ def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any]
 
 def _row(**fields: Any) -> dict[str, Any]:
     return {"step_id": None, "at": None, "next_check": None, "schedule_at": None, "notes": [], "problem": None,
-            "links": [], "card": None, **fields, "state_label": STATE_LABELS[fields["state"]]}
+            "links": [], "card": None, "needs_user": False, **fields, "state_label": STATE_LABELS[fields["state"]]}
 
 
 def _card_ref(card: dict[str, Any]) -> dict[str, Any]:
@@ -119,7 +119,7 @@ def _card_ref(card: dict[str, Any]) -> dict[str, Any]:
 def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict[str, Schedule | None] | None,
               now: dt.datetime) -> dict[str, Any]:
     common = {"step_id": step["id"], "title": step["title"], "links": [_link(url) for url in step["links"]],
-              "card": _card_ref(card) if card else None}
+              "card": _card_ref(card) if card else None, "needs_user": bool(step["needs_user"]) and (card is None or card["state"] == "open")}
     if step["status"] == "done":
         return _row(**common, state="done", at=step["done_at"], notes=[step["result"]])
     schedule = _schedule_of(step, schedules, now)
@@ -135,7 +135,7 @@ def _card_row(card: dict[str, Any]) -> dict[str, Any] | None:
     is_decision = card["owner"] == "human"
     if card["state"] == "open":
         note = "判断待ち" if is_decision else f"{card['waiting_on']}の返事待ち" if card["waiting_on"] else card["next_action"]
-        return _row(**common, state="doing", at=card["deadline"], notes=[note])
+        return _row(**common, state="doing", at=card["deadline"], notes=[note], needs_user=is_decision)
     if card["state"] == "failed":
         return _row(**common, state="stopped", at=card["deadline"], notes=[CARD_NOTES["failed"]])
     if card["state"] == "withdrawn":
@@ -172,6 +172,22 @@ def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
             "is_every_step_dated": bool(pending) and all(_due(row) for row in pending)}
 
 
+def _brief(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    return row and {"title": row["title"], "at": _due(row), "needs_user": row["needs_user"]}
+
+
+def summarize(timeline: dict[str, Any]) -> dict[str, Any]:
+    """一覧の1行に出す分だけにする。"""
+    problems = [row["problem"] for row in timeline["upcoming"] if row["problem"]]
+    alert_count = sum(problem["is_alert"] for problem in problems)
+    steps = [row for row in [*reversed(timeline["past"]), *timeline["upcoming"]] if row["step_id"]]
+    pending = [row for row in steps if row["state"] != "done"]
+    return {"next": timeline["next"], "digest": hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest(),
+            "problem_count": alert_count, "check_today_count": len(problems) - alert_count,
+            "track": [{"state": row["state"], "needs_user": row["needs_user"]} for row in steps],
+            "doing": _brief(next((row for row in pending if row["state"] == "doing"), None))}
+
+
 def _without_alerts(timeline: dict[str, Any]) -> dict[str, Any]:
     return {**timeline, "upcoming": [{**row, "problem": None} for row in timeline["upcoming"]], "next": None}
 
@@ -199,10 +215,6 @@ def attach_timelines(goals: list[dict[str, Any]], goal_store: GoalStore, cards: 
         if goal["status"] != "active":
             timeline = _without_alerts(timeline)
         if goal.get("partial"):
-            digest = hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest()
-            problems = [row["problem"] for row in timeline["upcoming"] if row["problem"]]
-            alert_count = sum(problem["is_alert"] for problem in problems)
-            timeline = {"next": timeline["next"], "digest": digest, "problem_count": alert_count,
-                        "check_today_count": len(problems) - alert_count}
+            timeline = summarize(timeline)
         result.append({**goal, "timeline": timeline})
     return result
