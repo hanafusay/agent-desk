@@ -328,7 +328,9 @@ class GoalCliFieldsTest(DeskCase):
             self.assertNotEqual(put(*GOAL_PARTS[:-1], next_step_at).returncode, 0)
         self.assertEqual(self.board.goals.list(), [])
         self.assertEqual(put(*GOAL_PARTS).returncode, 0)
-        self.assertIn("下書きを見せる", self.run_cli("t-1", "goal", "step", "list", "g1").stdout)
+        steps = self.run_cli("t-1", "goal", "step", "list", "g1").stdout
+        self.assertIn("下書きを見せる", steps)
+        self.assertNotIn("要確認", steps)
         self.assertEqual(put(*GOAL_PARTS).returncode, 0)
         self.assertEqual(self.run_cli("t-1", "goal", "step", "list", "g1").stdout.count("下書きを見せる"), 1)
         self.assertIn("step add", put("--next-step", "もう1つ", "--next-step-at", "2099-01-20").stderr)

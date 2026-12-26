@@ -1051,7 +1051,8 @@ def write_goal(conn, sess, args) -> None:
                                  "上書きしたことを report blocked で orchestrator に知らせる。")
             set_goal_owner(conn, args.key, own)
         if needs_first_step:
-            g = goal_call("POST", goal_path(args.key, "steps"), {"title": args.next_step, "at": args.next_step_at})
+            g = goal_call("POST", goal_path(args.key, "steps"), {"title": args.next_step, "at": args.next_step_at,
+                           "next_check": args.next_step_at[:10]})
     elif args.goal_cmd == "assign":
         g = assign_goal(conn, sess, args.key, args.owner, actor)
     elif args.goal_cmd == "next-check":
