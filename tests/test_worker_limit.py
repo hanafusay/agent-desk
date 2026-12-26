@@ -176,6 +176,20 @@ class WorkerLimitTest(DeskCase):
         self.tick()
         self.assertEqual(self.started(), ["エンジニア1", "調査1", "調査2"])
 
+    def test_queued_and_waiting_for_input_do_not_hold_slots(self):
+        self.fill()
+        self.running()
+        rows = [{"threadId": "t-2", "status": "queued", "waitingForInput": False},
+                {"threadId": "t-3", "status": "running", "waitingForInput": True}]
+        (self.tmp / "t3.log.list").write_text(json.dumps(rows))
+        self.assertNotIn("待ち行列", self.spawn("調査2", "調べる").stdout)
+
+    def test_the_folder_a_worker_was_spawned_in_is_listed(self):
+        repo = str(self.git_repo("app-b"))
+        self.spawn("調査1", "調べる", "--project", repo)
+        self.spawn("調査2", "調べる")
+        self.assertIn(repo, (self.tmp / "t3.log.listed").read_text().split())
+
     def test_only_plain_spawns_open_the_edit_tools_when_t3_cannot_be_read(self):
         (self.tmp / "t3.log.down").touch()
         self.spawn("調査1", "調べる", "--model", "opus")

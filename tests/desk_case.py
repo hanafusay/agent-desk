@@ -38,6 +38,7 @@ if [ "$2" = "show" ]; then
   exit 0
 fi
 if [ "$2" = "list" ]; then
+  echo "$4" >> "$log.listed"
   if [ -e "$log.list" ]; then cat "$log.list"; exit 0; fi
   exit 1
 fi

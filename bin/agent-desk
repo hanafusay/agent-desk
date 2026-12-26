@@ -207,8 +207,8 @@ QUEUE_BUDGET_SECONDS = 25
 QUEUE_STALE_START_SECONDS = 180
 T3_READS_AT_ONCE = 8
 WORKER_T3_TIMEOUT = 10
-# この状態のスレッドは AI が動いていない。知らない状態は動いていると数え、上限を超えて始めない
-IDLE_THREAD_STATUSES = {"completed", "idle", "waiting", "failed", "interrupted", "cancelled"}
+IDLE_THREAD_STATUSES = {"completed", "idle", "waiting", "queued", "failed", "interrupted", "cancelled",
+                        "rolled_back"}
 
 
 # ---------- 保存 ----------
@@ -481,6 +481,10 @@ def takes_worker_slot(info: dict | None) -> bool:
     return bool(info and info.get("activeRunId") and not info.get("pendingRequestCount"))
 
 
+def listed_takes_worker_slot(row: dict) -> bool:
+    return row.get("status") not in IDLE_THREAD_STATUSES and not row.get("waitingForInput")
+
+
 def parse_iso_ts(value: str | None) -> float | None:
     if not value or not isinstance(value, str):
         return None
@@ -529,9 +533,13 @@ def try_queue_lock(deadline: float):
         yield locked
 
 
-def read_worker(thread_id: str) -> dict | None:
+def read_timeout(deadline: float | None) -> float:
+    return WORKER_T3_TIMEOUT if deadline is None else min(WORKER_T3_TIMEOUT, max(deadline - time.time(), 0.1))
+
+
+def read_worker(thread_id: str, deadline: float | None = None) -> dict | None:
     try:
-        return t3_thread_info(thread_id, timeout=WORKER_T3_TIMEOUT)
+        return t3_thread_info(thread_id, timeout=read_timeout(deadline))
     except subprocess.SubprocessError:
         return None
 
@@ -540,13 +548,13 @@ def has_active_run(thread_id: str) -> bool:
     return bool((read_worker(thread_id) or {}).get("activeRunId"))
 
 
-def list_t3_threads(path: str) -> list[dict]:
-    """T3 のプロジェクトのスレッドを1回で読む。読めなければ空にし、呼んだ側が1件ずつ読む。"""
+def list_t3_threads(path: str, deadline: float) -> list[dict]:
     try:
         proc = subprocess.run([T3_BIN, "thread", "list", "--project", path, "--json"], stdin=subprocess.DEVNULL,
-                              text=True, capture_output=True, timeout=WORKER_T3_TIMEOUT)
+                              text=True, capture_output=True, timeout=read_timeout(deadline))
         rows = json.loads(proc.stdout)
-    except (subprocess.SubprocessError, json.JSONDecodeError):
+    except (subprocess.SubprocessError, json.JSONDecodeError) as e:
+        print(f"T3 のスレッド一覧を読めない（{path}）: {e}", file=sys.stderr)
         return []
     return [r for r in rows if isinstance(r, dict) and r.get("threadId")] if isinstance(rows, list) else []
 
@@ -554,13 +562,14 @@ def list_t3_threads(path: str) -> list[dict]:
 def worker_paths(conn) -> set[str]:
     paths = {r[0] for r in conn.execute(
         "SELECT project FROM desks WHERE closed_at IS NULL "
-        "UNION SELECT t3_path FROM sessions WHERE closed_at IS NULL")}
-    for project in conn.execute("SELECT * FROM projects"):
+        "UNION SELECT t3_path FROM sessions s JOIN desks d ON d.id=s.desk_id "
+        "WHERE s.closed_at IS NULL AND d.closed_at IS NULL")}
+    for project in conn.execute("SELECT p.* FROM projects p JOIN desks d ON d.id=p.desk_id WHERE d.closed_at IS NULL"):
         paths.update(project_paths(project))
     return {p for p in paths if p}
 
 
-def count_running_up_to(conn, limit: int) -> int:
+def count_running_up_to(conn, limit: int, deadline: float) -> int:
     threads = [r["thread_id"] for r in conn.execute(
         "SELECT thread_id, (SELECT MAX(id) FROM events e WHERE e.desk_id=s.desk_id AND e.actor='worker:'||s.name) AS last "
         "FROM sessions s JOIN desks d ON d.id=s.desk_id WHERE s.role='worker' AND s.closed_at IS NULL "
@@ -569,20 +578,19 @@ def count_running_up_to(conn, limit: int) -> int:
     running = unreadable = 0
     with ThreadPoolExecutor(T3_READS_AT_ONCE) as pool:
         # 失敗で止まったスレッドは1件ずつ読むと時間切れになるため、一覧にあるものは一覧の状態で数える
-        listed = {r["threadId"]: r for rows in pool.map(list_t3_threads, worker_paths(conn)) for r in rows}
-        running = sum(listed[t].get("status") not in IDLE_THREAD_STATUSES and not listed[t].get("waitingForInput")
-                      for t in threads if t in listed)
+        lists = pool.map(lambda path: list_t3_threads(path, deadline), worker_paths(conn))
+        listed = {r["threadId"]: r for rows in lists for r in rows}
+        running = sum(listed_takes_worker_slot(listed[t]) for t in threads if t in listed)
         if running >= limit:
             return running
-        total = len(threads)
-        threads = [t for t in threads if t not in listed]
-        for i in range(0, len(threads), T3_READS_AT_ONCE):
-            infos = list(pool.map(read_worker, threads[i:i + T3_READS_AT_ONCE]))
+        unlisted = [t for t in threads if t not in listed]
+        for i in range(0, len(unlisted), T3_READS_AT_ONCE):
+            infos = list(pool.map(lambda t: read_worker(t, deadline), unlisted[i:i + T3_READS_AT_ONCE]))
             unreadable += infos.count(None)
             running += sum(map(takes_worker_slot, infos))
             if running >= limit:
                 return running
-    if total and unreadable == total:
+    if threads and unreadable == len(threads):
         raise SystemExit("T3 で worker の状態を読めず、動いている数が分からない")
     return running + unreadable
 
@@ -660,7 +668,7 @@ def start_waiting(conn, deadline: float) -> None:
     with try_queue_lock(deadline) as locked:
         if not locked:
             return
-        running = count_running_up_to(conn, limit) if limit else 0
+        running = count_running_up_to(conn, limit, deadline) if limit else 0
         while (not limit or running < limit) and time.time() < deadline and (items := waiting_items(conn)):
             start_item(conn, items[0]["id"])
             running += 1
@@ -1700,11 +1708,12 @@ def cmd_tick(args) -> None:
     failed = False
     started_at = time.time()
     with connect() as conn:
-        # desk ごとの確認は T3 の応答が遅いと長引く。後に回すと、待ち行列の時間が残らない
-        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
-        for d in conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall():
-            now = time.time()
+        desks = conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall()
+        for d in desks:
             failed |= not run_step(d["id"], wake_if_due, conn, d["id"])
+        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
+        for d in desks:
+            now = time.time()
             for step in (check_projects, cleanup_if_due, report_failed_starts):
                 run_step(d["id"], step, conn, d["id"], now)
     if failed:
@@ -2428,6 +2437,8 @@ def cmd_spawn(args) -> None:
         if name_used(conn, desk["id"], args.name):
             raise SystemExit(f"名前 {args.name} はこの desk で使用済み。")
         project = args.project or (own["path"] if own else desk["project"])
+        if os.path.isdir(project):
+            project = os.path.abspath(project)
         check_spawn_owner(conn, desk["id"], own, project)
         check_spawn_target(project, args.reads, text)
         item = enqueue_or_append(conn, desk["id"], args.name, text, own["name"] if own else None, args.urgent,
