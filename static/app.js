@@ -39,7 +39,7 @@
     counts: {},
   };
 
-  const DEFAULT_PAGE_TITLE = "私のボール — decision-inbox";
+  const DEFAULT_PAGE_TITLE = "判断ボード — decision-inbox";
   const { api, requireList, isValidItemNumber, formatItemId, itemPath, parseItemNumber } = window.DecisionInboxApi;
   const attachments = window.DecisionInboxAttachments.create({ api, showToast });
 
@@ -165,7 +165,7 @@
     const hasNum = selected && isValidItemNumber(selected.number);
     const targetPath = hasNum ? itemPath(selected.number) : "/";
     const targetTitle = hasNum
-      ? `${formatItemId(selected.number)} ${selected.title} — 私のボール`
+      ? `${formatItemId(selected.number)} ${selected.title} — 判断ボード`
       : DEFAULT_PAGE_TITLE;
 
     if (document.title !== targetTitle) {
