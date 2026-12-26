@@ -3097,10 +3097,13 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
         if agy:
             print("{}")
         return
-    prompt = agy_prompt(payload.get("lastUserInput") or "") if agy else (payload.get("prompt") or "").strip()
+    raw = (payload.get("lastUserInput") if agy else payload.get("prompt")) or ""
+    # Antigravity は T3 の前置きを外してから比べるので、道具からの発言かは外す前に見る
+    from_tool = "[T3 Code:" in raw
+    prompt = agy_prompt(raw) if agy else raw.strip()
     with connect() as conn:
         sess = session_of(conn, thread_id)
-        if prompt == "agent-desk front" and not sess:
+        if prompt == "agent-desk front" and not sess and not from_tool:
             desk_id = new_desk_id(conn)
             conn.execute("INSERT INTO desks(id,front_thread,project,created_at) VALUES(?,?,?,?)",
                          (desk_id, thread_id, payload.get("cwd") or os.getcwd(), time.time()))
@@ -3112,7 +3115,7 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
                         "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"), agy=agy)
             return
         if not sess:
-            if prompt.startswith("[T3 Code:") and prompt.splitlines()[-1].strip() == "agent-desk front":
+            if from_tool and prompt.splitlines()[-1].strip() == "agent-desk front":
                 hook_output("UserPromptSubmit", "このスレッドは agent-desk の front に登録していない。"
                             "T3 Code の道具や t3 CLI から送った発言では登録しない。利用者に、T3 Code のチャットで "
                             "agent-desk front とだけ打って送るように伝える。", agy=agy)

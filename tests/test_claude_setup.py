@@ -37,6 +37,11 @@ class ClaudeSetupTest(DeskCase):
         out = self.hook("th-tool", "user-prompt", {"prompt": T3_PREFIX + "agent-desk front"})
         self.assertIn("登録していない", out["additionalContext"])
 
+    def test_antigravity_tool_message_does_not_register_front(self):
+        out = self.agy_hook("agy-tool", "user-prompt",
+                            {"lastUserInput": T3_PREFIX + "agent-desk front", "invocationNum": 0}, thread_id="th-agy")
+        self.assertIn("登録していない", json.dumps(out, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()
