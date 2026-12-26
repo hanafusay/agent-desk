@@ -80,7 +80,9 @@ class DeskCase(unittest.TestCase):
         (plugin / "skills" / "orchestrator-mode" / "SKILL.md").touch()
         (claude / "plugins" / "installed_plugins.json").write_text(json.dumps(
             {"plugins": {"dev@example": [{"scope": "user", "installPath": str(plugin)}]}}))
-        self.env = {**os.environ, "CLAUDE_CONFIG_DIR": str(claude), "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
+        # 利用者の ~/.config/agent-desk を読まないよう、HOME もテスト用にする
+        (self.tmp / "home").mkdir()
+        self.env = {**os.environ, "HOME": str(self.tmp / "home"), "CLAUDE_CONFIG_DIR": str(claude), "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
                     "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0", "AGENT_DESK_WORKER_LIMIT": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",

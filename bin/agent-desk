@@ -3115,7 +3115,7 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
                         "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"), agy=agy)
             return
         if not sess:
-            if from_tool and prompt.splitlines()[-1].strip() == "agent-desk front":
+            if from_tool and prompt.endswith("agent-desk front"):
                 hook_output("UserPromptSubmit", "このスレッドは agent-desk の front に登録していない。"
                             "T3 Code の道具や t3 CLI から送った発言では登録しない。利用者に、T3 Code のチャットで "
                             "agent-desk front とだけ打って送るように伝える。", agy=agy)

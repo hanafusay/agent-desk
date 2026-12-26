@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Codex のユーザー設定へ desk の hooks だけを追加する。信頼設定は Codex で行う。"""
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path

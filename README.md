@@ -697,14 +697,14 @@ DB を開けないときと DB のファイルが消えたときの宛先は、�
 
 ### 始め方（Claude Code）
 
-T3 Code と、ログイン済みの Claude Code が要る。
+macOS、Python 3.10 以降、T3 Code、ログイン済みの Claude Code が要る。
 リポジトリのルートで順に実行する。
 
 1. 2つの CLI を PATH の通った場所へリンクする。
 
    ```sh
    mkdir -p ~/.local/bin
-   ln -s "$PWD/bin/agent-desk" "$PWD/bin/decision-inbox" ~/.local/bin/
+   ln -sfn "$PWD/bin/agent-desk" "$PWD/bin/decision-inbox" ~/.local/bin/
    ```
 
 2. `~/.local/bin` が PATH に無ければ足して、T3 Code を起動し直す。
@@ -724,6 +724,29 @@ T3 Code と、ログイン済みの Claude Code が要る。
    既存の hooks は残し、同じコマンドは重ねて登録しない。
 
 4. 確かめる。`agent-desk --help` の1行目に `usage: agent-desk` と出ればよい。
+
+5. 判断ボードを起動する（「起動」の節）。
+
+   ```sh
+   python3 serve.py
+   ```
+
+6. `agent-desk tick` を毎分動かす。
+   front が返事中だった知らせの再送、待っている worker の開始、片付けの通知は tick が行う。
+   [jobd](https://github.com/hanafusay/jobd) を使う場合は、次を `~/.config/jobd/jobs.d/agent-desk.yaml` に置き、`jobctl reload` で読み込む。
+   パスは agent-desk を置いた場所に置き換える。
+
+   ```yaml
+   - kind: scheduled
+     id: agent-desk:tick
+     title: agent-desk の起こし判定（毎分）
+     enabled: true
+     schedule: {type: interval, everySeconds: 60}
+     timeoutSeconds: 50
+     exec:
+       command: [/Users/you/agent-desk/bin/agent-desk, tick]
+       resultProtocol: exit-code
+   ```
 
 orchestrator を起こすときの最初の行には、`~/.config/agent-desk/orchestrator-command` に書いたコマンドを置く。
 ファイルが無ければ、`dev` プラグインの `orchestrator-mode` をユーザー単位で入れている場合だけ `/dev:orchestrator-mode` を置く。
