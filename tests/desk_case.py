@@ -73,7 +73,14 @@ class DeskCase(unittest.TestCase):
         fake.chmod(0o755)
         self.log = self.tmp / "t3.log"
         self.log.touch()
-        self.env = {**os.environ, "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
+        claude = self.tmp / "claude"
+        plugin = claude / "plugins" / "dev"
+        (plugin / "skills" / "orchestrator-mode").mkdir(parents=True)
+        (plugin / "skills" / "orchestrator-mode" / "SKILL.md").touch()
+        (claude / "plugins" / "installed_plugins.json").write_text(json.dumps(
+            {"plugins": {"dev@example": [{"scope": "user", "installPath": str(plugin)}]}}))
+        (self.tmp / "home").mkdir()
+        self.env = {**os.environ, "HOME": str(self.tmp / "home"), "CLAUDE_CONFIG_DIR": str(claude), "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),
                     "AGENT_DESK_CLEANUP_IDLE_SECONDS": "0", "AGENT_DESK_WORKER_LIMIT": "0",
                     "AGENT_DESK_STALE_BLOCKED_SECONDS": "0", "AGENT_DESK_CLEANUP_INTERVAL_SECONDS": "0",

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+
+
+def install(path: Path) -> bool:
+    loader = importlib.machinery.SourceFileLoader(
+        "install_codex_hooks", str(Path(__file__).resolve().with_name("install-codex-hooks")))
+    codex = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(codex)
+    return codex.install(path, matchers={"SessionStart": "compact"})
+
+
+if __name__ == "__main__":
+    destination = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "settings.json"
+    changed = install(destination)
+    print(f"{destination}: " + ("3種類の hook を登録しました。" if changed else "登録済みです。"))

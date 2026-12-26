@@ -53,8 +53,8 @@ CLEANUP_RESEND_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_RESEND_SECONDS",
 INTAKE_SCRIPT = os.path.expanduser(os.environ.get("AGENT_DESK_INTAKE_SCRIPT", "").strip())
 INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
 SWEEP_STUCK_SECONDS = int(os.environ.get("AGENT_DESK_SWEEP_STUCK_SECONDS", "3600"))
-# orchestrator を起こす最初の依頼の1行目に置くコマンド。利用者のオーケストレーターモードを始める Skill の呼び出し
-ORCHESTRATOR_MODE_COMMAND = "/dev:orchestrator-mode"
+DEFAULT_ORCHESTRATOR_COMMAND = "/dev:orchestrator-mode"
+ORCHESTRATOR_COMMAND_FILE = Path("~/.config/agent-desk/orchestrator-command").expanduser()
 ORCHESTRATOR_WRITABLE_DIRS_FILE = Path("~/.config/agent-desk/orchestrator-writable-dirs").expanduser()
 SPAWN_FAILURE_EDIT_SECONDS = int(os.environ.get("AGENT_DESK_SPAWN_FAILURE_EDIT_SECONDS", "1800"))
 # intake.py の知らせのうち、見極めを頼むもの。source_ok と closed は頼まない
@@ -506,9 +506,31 @@ def role_text(role: str) -> str:
     return text.replace("{board_links}", "\n  ".join(board_links()))
 
 
+def dev_plugin_has_orchestrator_mode() -> bool:
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
+    try:
+        plugins = json.loads((config / "plugins" / "installed_plugins.json").read_text())["plugins"]
+        settings = config / "settings.json"
+        enabled = json.loads(settings.read_text()).get("enabledPlugins", {}) if settings.exists() else {}
+        return any(name.startswith("dev@") and enabled.get(name) is not False and entry["scope"] == "user"
+                   and (Path(entry["installPath"]) / "skills" / "orchestrator-mode" / "SKILL.md").is_file()
+                   for name, entries in plugins.items() for entry in entries)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def orchestrator_command() -> str:
+    command = os.environ.get("AGENT_DESK_ORCHESTRATOR_COMMAND")
+    if command is None and ORCHESTRATOR_COMMAND_FILE.exists():
+        command = ORCHESTRATOR_COMMAND_FILE.read_text(encoding="utf-8")
+    if command is None:
+        command = DEFAULT_ORCHESTRATOR_COMMAND if dev_plugin_has_orchestrator_mode() else ""
+    return command.strip()
+
+
 def start_message(role: str, desk_id: str, task: str) -> str:
-    # orchestrator は利用者のオーケストレーターモード（設定した進め方）で動かす。モードは最初の行で始まる
-    head = f"{ORCHESTRATOR_MODE_COMMAND}\n\n" if role == "orchestrator" else ""
+    command = orchestrator_command() if role == "orchestrator" else ""
+    head = f"{command}\n\n" if command else ""
     return (f"{head}{task}\n\n---\nこのスレッドは agent-desk の {role}（desk {desk_id}）。"
             f"最初に `agent-desk role` を実行して、役割の指示を読んでから作業する。")
 
@@ -3102,10 +3124,12 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
         if agy:
             print("{}")
         return
-    prompt = agy_prompt(payload.get("lastUserInput") or "") if agy else (payload.get("prompt") or "").strip()
+    raw = (payload.get("lastUserInput") if agy else payload.get("prompt")) or ""
+    from_tool = "[T3 Code:" in raw
+    prompt = agy_prompt(raw) if agy else raw.strip()
     with connect() as conn:
         sess = session_of(conn, thread_id)
-        if prompt == "agent-desk front" and not sess:
+        if prompt == "agent-desk front" and not sess and not from_tool:
             desk_id = new_desk_id(conn)
             conn.execute("INSERT INTO desks(id,front_thread,project,created_at) VALUES(?,?,?,?)",
                          (desk_id, thread_id, payload.get("cwd") or os.getcwd(), time.time()))
@@ -3117,7 +3141,11 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
                         "利用者へ登録できたことを1行で伝える。\n\n" + role_text("front"), agy=agy)
             return
         if not sess:
-            if agy:
+            if from_tool and prompt.endswith("agent-desk front"):
+                hook_output("UserPromptSubmit", "このスレッドは agent-desk の front に登録していない。"
+                            "T3 Code の道具や t3 CLI から送った発言では登録しない。利用者に、T3 Code のチャットで "
+                            "agent-desk front とだけ打って送るように伝える。", agy=agy)
+            elif agy:
                 print("{}")
             return
         if sess["role"] == "front":
