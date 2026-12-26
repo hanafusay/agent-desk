@@ -3,11 +3,10 @@
 
   // ゴールに要る3つ。足りないものは一覧の下にまとめる
   function missingParts(goal) {
-    const hasNextStep = Boolean(goal.timeline && (goal.timeline.next || (goal.timeline.upcoming || []).some((row) => row.step_id && (row.at || row.next_check))));
     return [
       [goal.done_when, "達成条件"],
       [goal.deadline, "期限"],
-      [hasNextStep, "次の工程"],
+      [goal.timeline?.next, "次の工程"],
     ].filter(([has]) => !has).map(([, name]) => name);
   }
 
@@ -44,17 +43,17 @@
         <span class="goal-deadline">${escapeHtml(formatDay(goal.deadline))}</span>`;
     }
 
-    // 先に見るべきゴールだけに理由を返す。あなたの番、遅れ、今日の順に1つだけ選ぶ
-    function attentionOf(goal, userCards) {
+    // 先に見るべきゴールだけに理由を返す。あなたの番、遅れと止まり、今日の順に1つだけ選ぶ
+    function attentionOf(goal) {
       const line = goal.timeline;
-      if (userCards.length) {
-        const more = userCards.length > 1 ? `（ほか${userCards.length - 1}件）` : "";
-        return { icon: "user", label: "あなたの番", text: `${userCards[0].title}${more}` };
+      if (line?.user_turn) {
+        const { title, count } = line.user_turn;
+        return { icon: "user", label: "あなたの番", text: `${title}${count > 1 ? `（ほか${count - 1}件）` : ""}`, isUserTurn: true };
       }
-      if (line?.doing?.needs_user) return { icon: "user", label: "あなたの番", text: line.doing.title };
+      if (line?.blocked) return { icon: "alert", label: line.blocked.label, text: line.blocked.title };
       const days = goal.deadline && isAgreed(goal) ? daysUntil(goal.deadline) : null;
       const next = line?.next;
-      if (next?.is_late || days < 0) return { icon: "alert", label: "遅れ", text: next?.title || "" };
+      if (days < 0) return { icon: "alert", label: "遅れ", text: next?.title || "" };
       if (next?.days_left === 0 || line?.check_today_count || days === 0) return { icon: "today", label: "今日", text: next?.title || "" };
       return null;
     }
@@ -65,9 +64,9 @@
       return next ? { icon: icon("planned", "次の工程"), label: formatDay(next.at), text: next.title } : null;
     }
 
-    function renderListItem(goal, { isSelected, userCards }) {
+    function renderListItem(goal, { isSelected }) {
       const isActive = goal.status === "active";
-      const attention = isActive ? attentionOf(goal, userCards) : null;
+      const attention = isActive ? attentionOf(goal) : null;
       const step = attention || (isActive ? nextOf(goal) : null);
       const missing = isActive ? missingParts(goal) : [];
       return `
@@ -81,9 +80,9 @@
         </button>`;
     }
 
-    function renderUserTurn(goal, userCards) {
-      const cardKeys = new Set(userCards.map((card) => card.key));
-      const steps = (goal.timeline?.upcoming || []).filter((row) => row.needs_user && row.state === "doing" && !cardKeys.has(row.card?.key));
+    function renderUserTurn(goal) {
+      const userCards = (goal.cards || []).filter((card) => card.owner === "human" && card.state === "open");
+      const steps = (goal.timeline?.upcoming || []).filter((row) => row.is_user_turn && !row.card);
       if (!userCards.length && !steps.length) return "";
       return `<section class="user-turn">
         <h3 class="user-turn-title">${icon("user")}あなたの番</h3>
@@ -102,10 +101,11 @@
         ? `<h4 class="section-label">関係するカード ${cards.length}件</h4><div class="goal-card-list">${cards.map((c) => renderCardItem(c, { hideGoal: true })).join("")}</div>`
         : "";
       return fold("background", "背景と記録", `${part("説明", goal.description)}
-        ${goal.status === "active" ? "" : part("達成条件", goal.done_when)}${part("確かめる場所", goal.verify_at)}${cardList}`);
+        ${goal.status === "active" ? "" : part("達成条件", goal.done_when)}${part("確かめる場所", goal.verify_at)}
+        ${part("次に確かめる日", goal.next_check && formatDay(goal.next_check))}${cardList}`);
     }
 
-    function renderDetail(goal, { userCards, closeHtml, headActions }) {
+    function renderDetail(goal, { closeHtml, headActions }) {
       const isActive = goal.status === "active";
       const missing = isActive ? missingParts(goal) : [];
       const steps = goal.timeline ? view.stepsOf(goal.timeline) : [];
@@ -120,7 +120,7 @@
           ${steps.length ? `<div class="track-row is-large">${view.renderTrack(steps)}</div>` : ""}
           ${missing.length ? `<p class="goal-missing">足りないもの: ${missing.join("、")}</p>` : ""}
         </header>
-        ${isActive ? renderUserTurn(goal, userCards) : ""}
+        ${isActive ? renderUserTurn(goal) : ""}
         ${view.renderTimeline(goal.timeline, {
           end: isActive ? { deadline: goal.deadline, doneWhen: goal.done_when, isTentative: !isAgreed(goal) } : null,
           reports: (goal.progress || []).map((report) => ({ at: report.at, text: reportText(report) })),

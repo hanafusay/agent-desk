@@ -39,13 +39,13 @@
   function create({ escapeHtml, linkify, formatItemId }) {
     const { icon } = root.DecisionInboxIcons;
 
-    // track: [{state, needs_user}]。工程1つを1区切りで示す。狭い所（isCompact）では、続く同じ状態を1つにまとめる
-    function renderTrack(track, { isCompact = false } = {}) {
+    // track: [{state, needs_user}]。サーバーを再起動するまでは届かない。工程1つを1区切りで示す。狭い所（isCompact）では、続く同じ状態を1つにまとめる
+    function renderTrack(track = [], { isCompact = false } = {}) {
       if (!track.length) return "";
       const done = track.filter((step) => step.state === "done").length;
       const runs = [];
       for (const { state, needs_user: needsUser } of track) {
-        const className = `track-${state}${needsUser && state !== "done" ? " track-user" : ""}`;
+        const className = `track-${state}${needsUser ? " track-user" : ""}`;
         const last = runs[runs.length - 1];
         if (isCompact && last?.className === className) last.size += 1;
         else runs.push({ className, size: 1 });
@@ -71,7 +71,7 @@
 
     function renderNode(row) {
       if (row.problem?.is_alert) return icon("alert", "要確認");
-      if (row.needs_user && row.state !== "done") return icon("user", "あなたの番");
+      if (row.needs_user) return icon("user", "あなたの番");
       return icon(...NODES[row.state]);
     }
 
@@ -87,7 +87,7 @@
       const day = row.at ? formatDay(row.at) : "日時は未定";
       const isSameDay = previous && (previous.at ? formatDay(previous.at) : "日時は未定") === day;
       const time = row.at && row.at.length > 10 ? row.at.slice(11, 16) : "";
-      return `<li class="timeline-row timeline-row-${row.state}${alert ? " has-problem" : ""}">
+      return `<li class="timeline-row timeline-row-${row.state}">
         <div class="timeline-when">
           <span class="${isSameDay ? "visually-hidden" : "timeline-day"}">${escapeHtml(day)}</span>
           ${time ? `<span class="timeline-time">${escapeHtml(time)}</span>` : ""}

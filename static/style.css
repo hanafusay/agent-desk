@@ -390,7 +390,8 @@ textarea {
   justify-content: center;
   gap: 6px;
   min-height: 40px;
-  padding: 8px 12px;
+  padding: 8px 6px;
+  white-space: nowrap;
   border: none;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
@@ -1494,36 +1495,50 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   }
 }
 
+.card-item-goal,
+.detail-goal-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--brand-primary);
+}
+
 .card-item-goal {
   font-size: 12px;
-  color: var(--brand-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .detail-goal-link {
   appearance: none;
   align-self: flex-start;
-  margin: 0 0 8px;
-  padding: 2px 8px;
-  border: 1px solid var(--brand-primary);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--brand-primary);
+  max-width: 100%;
+  margin: 0;
+  padding: 6px 0;
+  border: none;
+  background: none;
   font: inherit;
   font-size: 13px;
+  text-align: left;
   cursor: pointer;
+}
+
+.card-item-goal .icon,
+.detail-goal-link .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.card-item-goal span,
+.detail-goal-link span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .goal-card-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.goal-empty {
-  color: var(--text-muted);
 }
 
 .timeline {
@@ -1594,29 +1609,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   cursor: pointer;
 }
 
-.timeline-older {
-  margin-top: 14px;
-}
-
-.timeline-older summary {
-  padding: 8px 0;
-  color: var(--action-primary);
-  font-size: 14px;
-  cursor: pointer;
-}
-
 @media (max-width: 859px) {
-  .timeline-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
-
-  .timeline-when {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-  }
-
   .timeline-link {
     padding: 8px 12px;
   }
@@ -1672,13 +1665,25 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 
 /* ゴールの1行 */
 .goal-days {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 16px;
   font-weight: 600;
   white-space: nowrap;
 }
 
+.goal-days .icon {
+  width: 1em;
+  height: 1em;
+  stroke-width: 2;
+}
+
 .goal-days.is-late {
   color: var(--error-text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
 }
 
 .goal-days.is-missing {
@@ -1709,6 +1714,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 .track {
   flex: 1;
   display: flex;
+  align-items: center;
   gap: 2px;
 }
 
@@ -1729,6 +1735,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 .goal-now b {
   flex: none;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .goal-now > span {
@@ -1794,11 +1801,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   padding-left: 0;
 }
 
-.lane-tab {
-  padding-inline: 6px;
-  white-space: nowrap;
-}
-
 /* カードの詳細 */
 .section-body.is-clamped {
   max-height: calc(1.7em * 9);
@@ -1839,25 +1841,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   object-fit: contain;
 }
 
-.detail-goal-link {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  max-width: 100%;
-  margin: 0;
-  padding: 6px 0;
-  border: none;
-  background: none;
-  text-align: left;
-}
-
-.detail-goal-link span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .detail-goal-link b {
   flex: none;
   font-weight: 600;
@@ -1883,12 +1866,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   .media-list.is-strip {
     margin: 0 -16px;
     padding: 0 16px 6px;
-  }
-
-  .timeline-when {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0;
   }
 
   .app-shell[data-view="detail"] .tab-group {
@@ -1931,7 +1908,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   white-space: nowrap;
 }
 
-.ref-copy-btn {
+.icon-btn {
   display: inline-grid;
   place-items: center;
   width: 32px;
@@ -2083,28 +2060,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   color: var(--text-muted);
 }
 
-.goal-now b {
-  font-variant-numeric: tabular-nums;
-}
-
-.goal-days {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.goal-days .icon {
-  width: 1em;
-  height: 1em;
-  stroke-width: 2;
-}
-
-.goal-days.is-late {
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 4px;
-}
-
 .goal-days.is-tentative,
 .detail-goal-link b.is-tentative {
   padding: 0 6px;
@@ -2121,10 +2076,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 }
 
 /* 工程の進み。終わりは塗り、進行中は半分、止まりは縞、あなたの番は中抜き、予定は細い線 */
-.track {
-  align-items: center;
-}
-
 .track i {
   --cell: 8px;
   flex: 1;
@@ -2292,26 +2243,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   padding-top: 8px;
 }
 
-.card-item-goal,
-.detail-goal-link {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.card-item-goal .icon,
-.detail-goal-link .icon {
-  width: 14px;
-  height: 14px;
-}
-
-.card-item-goal span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @media (max-width: 859px) {
   .goal-done-when span {
     -webkit-line-clamp: 2;
@@ -2322,7 +2253,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
     column-gap: 10px;
   }
 
-  .ref-copy-btn {
+  .icon-btn {
     width: 40px;
     height: 40px;
   }

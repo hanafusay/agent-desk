@@ -529,7 +529,7 @@ echo 'https://my-mac.example.ts.net:18780' > ~/.config/agent-desk/board-public-u
 - `goal put` で省いた説明・期限・達成条件・確かめる場所は、登録済みの値が残る。説明と確かめる場所は空文字を渡すと消える。期限と達成条件は消せない。
 - 保存先は判断ボードの SQLite（`goals`）で、desk ごとに分けない。desk を作り直しても残る。
 - hook は、front には毎ターン、orchestrator とプロジェクト別オーケストレーターには依頼や報告が届くたびに、active のゴールを渡す。プロジェクト別オーケストレーターに渡すのは、自分の担当だけ。
-- 判断ボードの「ゴール」の「進行中」は、「要対応・今日」（あなたの番・遅れ・今日）と「順調」に分ける。達成条件・期限・次の工程のどれかが無いゴールは折りたたむ。「完了・取消」には completed・cancelled のゴールが並ぶ。カードには属するゴールの名前が出る。
+- 判断ボードの「ゴール」の「進行中」は、「要対応・今日」（あなたの番・遅れ・止まり・今日）と「順調」に分ける。「あなたの番」は、判断待ちのカードがあるか、`--needs-user yes` の工程がその日になるか進行中のときに出る。達成条件・期限・次の工程のどれかが無いゴールは折りたたむ。「完了・取消」には completed・cancelled のゴールが並ぶ。カードには属するゴールの名前が出る。
 - ゴールの「完了にする」「やめる」は、判断と同じ猶予の後に `reply_to` へ閉じる依頼を送るだけで、ゴールは閉じない。
 - ゴールの担当は desk の DB（`goal_owners`）に残す。記録の無いゴールは orchestrator の担当。閉じる依頼の返送先は、担当のスレッドにする。
 - プロジェクト別オーケストレーターが書けるのは、自分で作ったゴールと、`agent-desk goal assign <key> <プロジェクト名>` で渡されたゴールだけ。orchestrator はすべてのゴールに書ける。orchestrator が `goal put` しても担当は変わらない。
@@ -547,7 +547,7 @@ echo 'https://my-mac.example.ts.net:18780' > ~/.config/agent-desk/board-public-u
 agent-desk goal step add <goal> "架空商事へ完了を連絡する" --schedule <scheduledTaskId>
 # 判断カードの答えを待つ作業。カードがゴールに付いていなければ、一緒に付ける
 agent-desk goal step add <goal> "控えを消す" --at 2027-01-25 --card <card>
-# 利用者の承認や操作が要る作業。画面に「あなたの番」と出る
+# 利用者の承認や操作が要る作業。その日になるか、--status doing にすると、画面に「あなたの番」と出る
 agent-desk goal step add <goal> "本番に出す日を決めてもらう" --at 2027-01-06 --needs-user yes
 # 外の人の作業。次に確かめる日が必須
 agent-desk goal step add <goal> "データの写しを消してもらう" --waiting-on 架空商事 --next-check 2027-01-05

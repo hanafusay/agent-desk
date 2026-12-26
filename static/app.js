@@ -115,8 +115,8 @@
     const urlText = fullItemUrl(number);
     return `
       <span class="detail-ref-actions">
-        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(idText)}" data-copy-label="${escapeHtml(idText)} をコピーしました" title="${escapeHtml(idText)} をコピー" aria-label="${escapeHtml(idText)} をコピー">${icon("hash")}</button>
-        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(urlText)}" data-copy-label="URLをコピーしました" title="このページのURLをコピー" aria-label="このページのURLをコピー">${icon("link")}</button>
+        <button type="button" class="ref-copy-btn icon-btn" data-copy-text="${escapeHtml(idText)}" data-copy-label="${escapeHtml(idText)} をコピーしました" title="${escapeHtml(idText)} をコピー" aria-label="${escapeHtml(idText)} をコピー">${icon("hash")}</button>
+        <button type="button" class="ref-copy-btn icon-btn" data-copy-text="${escapeHtml(urlText)}" data-copy-label="URLをコピーしました" title="このページのURLをコピー" aria-label="このページのURLをコピー">${icon("link")}</button>
       </span>
     `;
   }
@@ -374,22 +374,20 @@
 
   function visibleCards() {
     const items = itemsIn(state.tab, state.lane);
-    return isActiveGoals()
-      ? [...readyGoals(items).flat(), ...items.filter((goal) => missingParts(goal).length)]
-      : items;
+    if (!isActiveGoals()) return items;
+    const { attention, onTrack, incomplete } = groupGoals(items);
+    return [...attention, ...onTrack, ...incomplete];
   }
 
-  // [先に見るもの, 順調なもの]
-  function readyGoals(goals) {
-    const ready = goals.filter((goal) => !missingParts(goal).length);
-    const needsAttention = (goal) => Boolean(goalView.attentionOf(goal, userCardsOf(goal)));
-    const isUserTurn = (goal) => goalView.attentionOf(goal, userCardsOf(goal)).icon === "user";
-    const attention = ready.filter(needsAttention);
-    return [[...attention.filter(isUserTurn), ...attention.filter((goal) => !isUserTurn(goal))], ready.filter((goal) => !needsAttention(goal))];
-  }
-
-  function userCardsOf(goal) {
-    return state.cards.filter((c) => c.state === "open" && isDecision(c) && goalOf(c.key)?.key === (goal.goalKey || goal.key));
+  // attention は先に見るもの（あなたの番が先頭）、incomplete は期限か工程がそろっていないもの
+  function groupGoals(goals) {
+    const groups = { userTurn: [], waiting: [], onTrack: [], incomplete: [] };
+    for (const goal of goals) {
+      const attention = goalView.attentionOf(goal);
+      const name = missingParts(goal).length ? "incomplete" : attention?.isUserTurn ? "userTurn" : attention ? "waiting" : "onTrack";
+      groups[name].push(goal);
+    }
+    return { attention: [...groups.userTurn, ...groups.waiting], onTrack: groups.onTrack, incomplete: groups.incomplete };
   }
 
   function foldHtml(key, summary, body) {
@@ -404,7 +402,7 @@
     state.lane = lane;
   }
 
-  // 絞り込み中は当てはまる件数。ふだんは、まだ読んでいない範囲の件数を出さない
+  // 絞り込み中は、そろっていないゴールも含めて当てはまる件数。ふだんは、まだ読んでいない範囲の件数を出さない
   function countOf({ tab, lane }) {
     if (!isFiltering()) return state.counts[`${tab}/${lane}`] ?? null;
     return state.loaded ? itemsIn(tab, lane).length : null;
@@ -429,10 +427,8 @@
         count === null ? "" : `<span class="tab-count">${count}</span>`}</button>`;
     const view = currentView();
     const replaceTabs = (el, html) => {
-      if (el.dataset.html === html) return;
       const focused = [...el.children].indexOf(document.activeElement);
-      el.innerHTML = html;
-      el.dataset.html = html;
+      replaceHtmlIfChanged(el, html);
       if (focused >= 0) el.children[focused]?.focus({ preventScroll: true });
     };
     replaceTabs(els.viewTabs, Object.entries(VIEWS).map(([name, { label, places }]) => {
@@ -645,20 +641,18 @@
 
   function renderListItem(item) {
     return item.isGoal
-      ? goalView.renderListItem(item, { isSelected: item.key === state.selectedKey, userCards: userCardsOf(item) })
+      ? goalView.renderListItem(item, { isSelected: item.key === state.selectedKey })
       : renderCardItem(item);
   }
 
   function renderActiveGoals() {
-    const goals = itemsIn("active", "goal");
-    const [attention, onTrack] = readyGoals(goals);
+    const { attention, onTrack, incomplete } = groupGoals(itemsIn("active", "goal"));
     const group = (label, className, items) => items.length
       ? `<div class="goal-group ${className}" role="group" aria-label="${label}"><h3 class="goal-group-title">${label}<span>${items.length}</span></h3>
           <div class="goal-group-items">${items.map(renderListItem).join("")}</div></div>`
       : "";
     const goalsHtml = group("要対応・今日", "is-attention", attention) + group("順調", "is-on-track", onTrack)
       || `<p class="list-note">期限と工程がそろったゴールはありません</p>`;
-    const incomplete = goals.filter((goal) => missingParts(goal).length);
     if (incomplete.some((goal) => goal.key === state.selectedKey)) state.openFolds.add("incomplete-goals");
     return goalsHtml + (incomplete.length
       ? foldHtml("incomplete-goals", `期限か工程がそろっていないゴール ${incomplete.length}件`, incomplete.map(renderListItem).join(""))
@@ -720,7 +714,6 @@
 
   function renderGoalDetail(goal) {
     els.detailContent.innerHTML = goalView.renderDetail(goal, {
-      userCards: userCardsOf(goal),
       headActions: renderRefCopyActions(goal.number),
       closeHtml: goal.status === "active" ? renderGoalClose(goal) : "",
     });
@@ -843,8 +836,7 @@
 
   function detailSignature() {
     const item = getSelectedCard();
-    const userCards = item?.isGoal ? userCardsOf(item).map((c) => [c.key, c.title]) : null;
-    return JSON.stringify(item ? [item, item.partial && fullItemErrorOf(item), userCards] : detailEmptyText());
+    return JSON.stringify(item ? [item, item.partial && fullItemErrorOf(item)] : detailEmptyText());
   }
 
   function detailEmptyText() {
@@ -1847,7 +1839,7 @@
           document.getElementById("note-error").hidden = true;
         }
       }
-    } else if (e.key === "Enter" && !document.activeElement?.closest("#skip-btn, .outbound-card")) {
+    } else if (e.key === "Enter" && !document.activeElement?.closest("#skip-btn, .outbound-card, .detail-scroll :is(a, summary, button:not(.option-btn))")) {
       const card = getSelectedCard();
       if (card && card.state === "open" && isDecision(card)) {
         e.preventDefault();

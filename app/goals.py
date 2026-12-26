@@ -55,9 +55,9 @@ ADDED_COLUMNS = (
     ("done_when", "TEXT"),
     ("verify_at", "TEXT"),
     ("next_check", "TEXT"),
-    ("deadline_kind", "TEXT"),
+    ("deadline_kind", "TEXT NOT NULL DEFAULT 'tentative'"),
 )
-# 動かせない期限・利用者と合意した期限・担当が仮に置いた目標時期。未登録（NULL）は合意の記録が無いので、画面では仮として出す
+# 動かせない期限・利用者と合意した期限・担当が仮に置いた目標時期
 DEADLINE_KINDS = ("fixed", "agreed", "tentative")
 
 
@@ -221,7 +221,7 @@ class GoalStore:
             fields["deadline"] = iso_date("deadline", payload["deadline"], errors)
         if "deadline_kind" in payload:
             fields["deadline_kind"] = payload["deadline_kind"]
-            if payload["deadline_kind"] not in (None, *DEADLINE_KINDS):
+            if payload["deadline_kind"] not in DEADLINE_KINDS:
                 errors.append(f"deadline_kind は {', '.join(DEADLINE_KINDS)} のどれかで指定してください")
         for name in ("done_when", "verify_at"):
             if name in payload:
@@ -238,7 +238,7 @@ class GoalStore:
             if exists:
                 # 合意した日を動かしたら、合意は取り直しになる。種類を書かずに日だけ変えたら、仮に戻す
                 if "deadline" in fields and "deadline_kind" not in fields and fields["deadline"] != self._row(conn, key)["deadline"]:
-                    fields["deadline_kind"] = None
+                    fields["deadline_kind"] = "tentative"
                 sets = ", ".join(f"{name} = ?" for name in fields)
                 conn.execute(f"UPDATE goals SET {sets} WHERE key = ?", (*fields.values(), key))
             else:
