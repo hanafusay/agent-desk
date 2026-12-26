@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from desk_case import BIN, DeskCase  # noqa: E402
+from desk_case import BIN, GOAL_PARTS, DeskCase  # noqa: E402
 
 
 def days_ago(n: int) -> str:
@@ -44,8 +44,13 @@ class GoalReviewTest(DeskCase):
             conn.execute(sql, args)
 
     def goal(self, key: str, *, created_days_ago: int = 0, last_progress_days_ago: int | None = None, cards: tuple[str, ...] = (),
-             **fields) -> None:
+             complete: bool = True, **fields) -> None:
+        """complete は完了条件・期限・次の工程がそろったゴール。工程は日を持たせず、動きの条件を見られるようにする。"""
+        if complete:
+            fields = {"done_when": "公開を確認できる", "deadline": day(30), **fields}
         self.board.goals.upsert(key, {"title": f"架空の目的 {key}", "created_by": "orchestrator-test", **fields})
+        if complete:
+            self.board.goals.add_step(key, {"title": "下書きを見せる"})
         self.board_db("UPDATE goals SET created_at=? WHERE key=?", days_ago(created_days_ago), key)
         if last_progress_days_ago is not None:
             progress = [{"at": days_ago(last_progress_days_ago), "text": f"{key} の進捗"}]
@@ -55,7 +60,7 @@ class GoalReviewTest(DeskCase):
             card_key = f"card-{self.n_cards}"
             self.put_card(card_key)
             self.board.goals.link_card(key, card_key)
-            self.board_db("UPDATE cards SET state=? WHERE key=?", state, card_key)
+            self.board_db("UPDATE cards SET state=?, decided_at=updated_at WHERE key=?", state, card_key)
 
     def run_review(self, check: bool = True) -> subprocess.CompletedProcess:
         return self.run_cli("x", "goal-review", check=check, via_hook=False)
@@ -115,7 +120,7 @@ class GoalReviewTest(DeskCase):
         self.goal("g1", created_days_ago=9, last_progress_days_ago=5, deadline=day(-2), cards=("delivered", "open", "withdrawn"),
                   done_when="公開を確認できる\n関係者が見られる", verify_at="架空の管理画面",
                   description="資料を出す。\n公開まで見る。")
-        self.goal("g2", created_days_ago=9, last_progress_days_ago=4)
+        self.goal("g2", created_days_ago=9, last_progress_days_ago=4, complete=False)
         self.run_review()
         body = self.picked()
         self.assertTrue(body.startswith("これは判断ボードの記載だけを並べた材料で、ゴールを達成したかは判定していない。"))
@@ -128,6 +133,7 @@ class GoalReviewTest(DeskCase):
         self.assertIn("カード: 開いている card-2（open） / 閉じた 2枚", body)
         self.assertIn(f"最新の進捗: {day(-5)} g1 の進捗", body)
         self.assertIn("達成条件: 未記入\n   確かめる場所: 未記入", body)
+        self.assertIn("当たった条件: 完了条件・期限・次の工程が無い（書き足すか、ゴールから外す）／", body)
         self.assertEqual(self.review_events()[0]["kind"], "request")
 
     def test_next_check_in_the_future_is_excluded_and_listed_today_is_back(self) -> None:
@@ -148,6 +154,18 @@ class GoalReviewTest(DeskCase):
         self.assertIn(f"架空の目的 later（次に確かめる日 {day(30)}）", deferred_part)
         self.assertNotIn("架空の目的 today", deferred_part)
         self.assertIn("対象 1件", body)
+
+    def test_goal_without_parts_is_picked_even_before_next_check(self) -> None:
+        self.ready()
+        self.mark_full_done()
+        self.goal("complete")
+        self.goal("bare", complete=False)
+        for key in ("complete", "bare"):
+            self.board.goals.set_next_check(key, {"next_check": day(9)})
+        self.run_review()
+        body = self.picked()
+        self.assertIn("対象 1件", body)
+        self.assertIn("当たった条件: 完了条件・期限・次の工程が無い", body)
 
     def test_first_run_of_the_month_is_full_then_weekly(self) -> None:
         self.ready()
@@ -266,6 +284,7 @@ class GoalCliFieldsTest(DeskCase):
         return self.board.goals.get("g1")
 
     def test_put_options_next_check_and_list(self) -> None:
+        self.seed_goal("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--done-when", "公開を確認できる", "--verify-at", "架空の画面")
         self.run_cli("t-1", "goal", "next-check", "g1", day(7))
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的を直した")
@@ -277,24 +296,45 @@ class GoalCliFieldsTest(DeskCase):
         self.assertIn("確かめる場所: 架空の画面", listed)
         self.assertIn(f"次に確かめる日: {day(7)}", listed)
         self.assertNotIn("達成条件", self.hook("front", "user-prompt", {"prompt": "どう？"})["additionalContext"])
-        self.run_cli("t-1", "goal", "put", "g1", "架空の目的を直した", "--done-when", "")
+        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的を直した", "--done-when", "", check=False)
+        self.assertIn("消せない", p.stderr)
         self.run_cli("t-1", "goal", "next-check", "g1", "none")
         goal = self.stored()
-        self.assertEqual((goal["done_when"], goal["verify_at"], goal["next_check"]), (None, "架空の画面", None))
-        self.assertNotIn("達成条件", self.run_cli("front", "goal", "list").stdout)
+        self.assertEqual((goal["done_when"], goal["verify_at"], goal["next_check"]), ("公開を確認できる", "架空の画面", None))
 
     def test_adding_only_done_when_keeps_description_and_deadline(self) -> None:
+        self.seed_goal("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--description", "架空の要点", "--deadline", day(5))
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--done-when", "公開を確認できる")
         goal = self.stored()
         self.assertEqual((goal["description"], goal["deadline"], goal["done_when"]),
                          ("架空の要点", day(5), "公開を確認できる"))
         self.assertIn("説明: 架空の要点", self.run_cli("front", "goal", "list").stdout)
-        self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--description", "", "--deadline", "")
+        p = self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--deadline", "", check=False)
+        self.assertIn("消せない", p.stderr)
+        self.run_cli("t-1", "goal", "put", "g1", "架空の目的", "--description", "")
         goal = self.stored()
-        self.assertEqual((goal["description"], goal["deadline"], goal["done_when"]), ("", None, "公開を確認できる"))
+        self.assertEqual((goal["description"], goal["deadline"], goal["done_when"]), ("", day(5), "公開を確認できる"))
+
+    def test_new_goal_needs_done_when_deadline_and_a_next_step(self) -> None:
+        def put(*args):
+            return self.run_cli("t-1", "goal", "put", "g1", "架空の目的", *args, check=False)
+
+        for i in range(0, len(GOAL_PARTS), 2):
+            p = put(*GOAL_PARTS[:i], *GOAL_PARTS[i + 2:])
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn(f"{GOAL_PARTS[i]} が無い", p.stderr)
+        for next_step_at in ("2099-02-01", "1/10"):
+            self.assertNotEqual(put(*GOAL_PARTS[:-1], next_step_at).returncode, 0)
+        self.assertEqual(self.board.goals.list(), [])
+        self.assertEqual(put(*GOAL_PARTS).returncode, 0)
+        self.assertIn("下書きを見せる", self.run_cli("t-1", "goal", "step", "list", "g1").stdout)
+        self.assertEqual(put(*GOAL_PARTS).returncode, 0)
+        self.assertEqual(self.run_cli("t-1", "goal", "step", "list", "g1").stdout.count("下書きを見せる"), 1)
+        self.assertIn("step add", put("--next-step", "もう1つ", "--next-step-at", "2099-01-20").stderr)
 
     def test_next_check_rejects_impossible_date_and_non_orchestrator(self) -> None:
+        self.seed_goal("g1", "架空の目的")
         self.run_cli("t-1", "goal", "put", "g1", "架空の目的")
         p = self.run_cli("t-1", "goal", "next-check", "g1", "2026-02-31", check=False)
         self.assertNotEqual(p.returncode, 0)

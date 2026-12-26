@@ -56,6 +56,8 @@ fi
 
 
 ALLOW = {"decision": "allow"}
+GOAL_PARTS = ("--done-when", "公開を確認できる", "--deadline", "2099-01-31",
+              "--next-step", "下書きを見せる", "--next-step-at", "2099-01-10")
 
 
 class DeskCase(unittest.TestCase):
@@ -91,6 +93,10 @@ class DeskCase(unittest.TestCase):
         self.board = DecisionInboxServer(("127.0.0.1", 0), store, delivery)
         threading.Thread(target=self.board.serve_forever, daemon=True).start()
         self.env["DECISION_INBOX_URL"] = f"http://127.0.0.1:{self.board.server_address[1]}"
+
+    def seed_goal(self, key, title):
+        """作成時の検査より前からあるゴール。完了条件・期限・工程を持たない。"""
+        self.board.goals.upsert(key, {"title": title, "created_by": "orchestrator-test"})
 
     def board_call(self, method, key, action=None, payload=None):
         path = "/api/cards/" + urllib.parse.quote(key, safe="") + (f"/{action}" if action else "")

@@ -4,7 +4,7 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
-from tests.desk_case import DeskCase
+from tests.desk_case import GOAL_PARTS, DeskCase
 
 
 class BoardProjectsTest(DeskCase):
@@ -30,7 +30,8 @@ class BoardProjectsTest(DeskCase):
         return {c["key"] for c in res["cards"]}, set(res["matched_goal_keys"])
 
     def test_items_belong_to_the_reply_thread_or_the_goal_owner(self) -> None:
-        self.run_cli("proj", "goal", "put", "own", "架空の一覧を直す")
+        self.run_cli("proj", "goal", "put", "own", "架空の一覧を直す", *GOAL_PARTS)
+        self.seed_goal("shared", "架空の資料を出す")
         self.run_cli("t-1", "goal", "put", "shared", "架空の資料を出す")
         self.put_card_to("by-thread", "proj")
         self.put_card_to("by-goal", "t-1", goal="own")

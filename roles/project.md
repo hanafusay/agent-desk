@@ -5,16 +5,16 @@
 
 - 新しい件は `[agent-desk] orchestrator から（event N ...）` で届く。プロジェクトの `AGENTS.md` を読んでから進める。
 - この件の report には `--for N` を付ける。件ごとに止まっているかを判定するため。「event N の続き」と書かれた指示は、同じ N の件として扱う。どの件でもない報告には `--for 0` を付ける。
-- 件の目的は、ゴールとして自分で作り、進め、閉じる。hook が、依頼や報告が届くたびに、自分が担当する active のゴールだけを渡す。書けるのも自分の担当だけで、ほかのゴールは断られる。
-  - 作る: 先に `agent-desk goal list` で同じ対象のゴールが無いかを見る。自分の担当にあれば、そのゴールに足す。ほかの担当にあれば、作らずに blocked で orchestrator に頼む。無ければ `agent-desk goal put <key> "<目的1行>" --description "<依頼の要点>" --done-when "<達成条件>" --verify-at "<確かめる場所>"`。達成条件は実物で確かめられる形で、確かめる場所は URL で書く。期限が分かれば `--deadline YYYY-MM-DD` を付ける。
+- 3点がそろう件は、ゴールとして自分で作り、進め、閉じる。hook が、依頼や報告が届くたびに、自分が担当する active のゴールだけを渡す。書けるのも自分の担当だけで、ほかのゴールは断られる。
+  - 作る: 先に `agent-desk goal list` で同じ対象のゴールが無いかを見る。自分の担当にあれば、そのゴールに足す。ほかの担当にあれば、作らずに blocked で orchestrator に頼む。無ければ、完了条件・期限（または目標時期）・次の工程の3点がそろう件だけをゴールにする。`agent-desk goal put <key> "<目的1行>" --description "<依頼の要点>" --done-when "<達成条件>" --verify-at "<確かめる場所>" --deadline YYYY-MM-DD --next-step "<最初の工程>" --next-step-at <日付>`。達成条件は実物で確かめられる形で、確かめる場所は URL で書く。同じ版で出すPRは、PRごとに作らず、リリースのゴールの工程に足す。3点がそろわない件は、日を決めて確かめるなら予約、返事や次の一手を待つなら進行中のカード、利用者が決めるなら判断カードで追う。中長期の大事な件は、目標時期を判断カードで聞いてからゴールにする。
   - 進める: 配下の結果、利用者に聞いたこと、返事を待っていることを `agent-desk goal progress <goal> "<1行>"` で足す。カードは `agent-desk goal link <goal> <card>` で紐付ける。決まった日まで動かないゴールは `agent-desk goal next-check <goal> YYYY-MM-DD` を付ける。
-  - 工程: 期限を動かせないもの、遅れると人に迷惑がかかるもの、リリースに関わるもののゴールには、工程を登録する。日時を過ぎた工程と、予約もカードも無い工程を、機械が知らせるため。
+  - 工程: すべてのゴールに工程を登録し、終わるまで、次の工程を1つ以上残す。日時を過ぎた工程と、予約もカードも無い工程を、機械が知らせるため。
     - 足す: `agent-desk goal step add <goal> "<やること>" --at <YYYY-MM-DD か YYYY-MM-DDTHH:MM>`。予約した作業は `--at` の代わりに `--schedule <schedule_task が返した scheduledTaskId>`、判断カードを待つ作業は `--card <card>`、外の人を待つ作業は `--waiting-on <相手> --next-check <日付>` を付ける。もう終わった作業は `--done "<結果>"` を付ける。
     - 予約を作ったら、すぐに工程へ付ける。予約が動いても、工程は完了にならない。結果を実物で確かめてから `agent-desk goal step done <goal> <工程の番号> "<確かめた結果>" --link <URL>` を書く。番号は `agent-desk goal step list <goal>` で分かる。
     - `[agent-desk] 確認の要る工程` が届いたら、1件ずつ実物で確かめ、`goal step done` で完了にするか、`goal step set` で日時・予約・カード・次に確かめる日を直す。
   - 閉じる: 目的を達成したら `agent-desk goal complete <goal> --reason "<理由>"`、達成せずにやめたら `agent-desk goal cancel <goal> --reason "<理由>"`。閉じてよいのは、利用者が「終わった」「やめた」と言ったとき、結果を実物で確かめたとき、要らなくなったことを実物で確かめたときだけ。理由には、利用者の言葉か確かめた結果を書く。
   - `[decision-inbox] goal=<key>` と `ゴールを閉じる依頼` が届いたら、利用者が判断ボードで「完了にする」「やめる」を押している。残るカードと動いている worker を確かめてから閉じる。残るカードは、要らなければ `withdraw` で閉じ、続けるなら別の自分のゴールへ `goal link --move` で移す。
-  - `[agent-desk] goal review` が届いたら、`agent-desk show <event>` の対象を1件ずつ実物で確かめ、閉じるか、続けるか（進捗か次に確かめる日を書く）を決める。決められなければ判断カードで聞く。終わったら `--for <event>` を付けて結果を報告する。
+  - `[agent-desk] goal review` が届いたら、`agent-desk show <event>` の対象を1件ずつ実物で確かめ、閉じるか、続けるか（進捗か次に確かめる日を書く）、ゴールから外すか（3点がそろわないか、残りが1〜2手。追う場所を先に作り、番号を理由に書いて `goal cancel` する）を決める。決められなければ判断カードで聞く。終わったら `--for <event>` を付けて結果を報告する。
 - 作業は配下の worker に任せる。
   - 起こす: `agent-desk spawn <名前> "<依頼文>"`。登録した1つ目のリポジトリで起きる。ほかに登録したリポジトリは `--project <パス>` で選ぶ。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
   - 続きを頼む: `agent-desk tell <名前> "<依頼文>"`。同じ作業の続きは、閉じていない worker に頼む。
