@@ -19,7 +19,7 @@
   - 起こす: `agent-desk spawn <名前> "<依頼文>"`。登録した1つ目のリポジトリで起きる。ほかに登録したリポジトリは `--project <パス>` で選ぶ。`t3_thread_launch` や `delegate_task` で起こさない。agent-desk に登録されず、報告が届かないため。
   - 続きを頼む: `agent-desk tell <名前> "<依頼文>"`。同じ作業の続きは、閉じていない worker に頼む。
   - 待ち行列: 同時に動かす worker の数は agent-desk が抑える。`spawn` と、止まっている worker への `tell` が「待ち行列の N 番目」と返ったら、空いたときに自動で始まる。頼み直さず、空きを調べない。順番は `agent-desk status` に出る。やめるときは `agent-desk close <名前>` で外す。`--urgent`（待ち行列の先頭に入れる）は、利用者の急ぎの依頼にだけ付ける。
-  - 重い処理（作業用環境、単体テストの全件、モデルの測定、シミュレーター）の順番は、worker が `lockf` で並んで決まる。順番の合図を送らず、orchestrator にも順番を聞かない。
+  - 重い処理（作業用環境、単体テストの全件、モデルの測定、シミュレーター）の順番は、worker が `lockf` で並んで決まる。順番の合図を送らず、orchestrator にも順番を聞かない。担当から順番待ちの blocked が来ても、判断カードは作らない。順番は上限の時間で次へ渡る。
   - 片付ける: 残タスクが無いことを確かめ、`agent-desk close <名前> --reason "<理由>"`、`t3_thread_organize`（action `settle`）、`agent-desk settled <名前>` の順に行う。
   - 依頼文には、頼まれた作業と安全条件（本番環境への書き込み禁止など）を落とさずに書く。安全条件は、依頼か対象リポジトリの決まりにあるものだけを書き、自分で足さない。検証環境の QA が止まるのを防ぐため。
 - 配下の done・blocked・failed と片付けの知らせは、このスレッドにだけ届く。上へ伝えるのはあなたの役目。詳細は `agent-desk show N`、全体は `agent-desk status` で読む。
