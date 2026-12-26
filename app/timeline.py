@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
@@ -15,6 +16,13 @@ OVERDUE_GRACE = dt.timedelta(hours=1)
 STATE_LABELS = {"done": "完了", "doing": "進行中", "scheduled": "予約済み", "stopped": "止まり", "planned": "予定"}
 CARD_NOTES = {"open": "判断待ち", "decided": "判断済み。結果の報告待ち", "delivered": "判断済み。結果の報告待ち",
               "failed": "判断の返送に失敗"}
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+ISSUE_KEY = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
+GITHUB_PAGES = {"pull": "PR", "issues": "Issue"}
+GOOGLE_FILES = {"spreadsheets": "スプレッドシート", "presentation": "スライド", "document": "ドキュメント"}
+SITE_LABELS = (("slack.com", "Slack"), ("notion.so", "Notion"), ("notion.site", "Notion"), ("drive.google.com", "Google ドライブ"),
+               ("figma.com", "Figma"), ("pages.dev", "共有ページ"))
 
 
 class ScheduleView(NamedTuple):
@@ -41,14 +49,22 @@ def _is_past(at: str, now: dt.datetime) -> bool:
     return dt.datetime.fromisoformat(at) <= now - OVERDUE_GRACE
 
 
-def _link(url: str) -> dict[str, str]:
+def _link_label(url: str) -> str:
     parts = urlsplit(url)
     host, path = parts.hostname or "", parts.path.strip("/").split("/")
-    if host == "github.com" and len(path) >= 4 and path[2] == "pull":
-        return {"label": f"PR #{path[3]}", "url": url}
-    if host.endswith(".slack.com"):
-        return {"label": "Slack", "url": url}
-    return {"label": host, "url": url}
+    if host == "github.com" and len(path) >= 4 and path[2] in GITHUB_PAGES:
+        return f"{GITHUB_PAGES[path[2]]} #{path[3]}"
+    if host in LOOPBACK_HOSTS or host.endswith(".ts.net"):
+        return f"判断ボード #{path[1]}" if path[0] == "items" and len(path) == 2 else "手元の画面" if path[0] else "判断ボード"
+    if host.endswith(".atlassian.net"):
+        return "Confluence" if path[0] == "wiki" else path[-1] if ISSUE_KEY.match(path[-1]) else "Jira"
+    if host == "docs.google.com":
+        return GOOGLE_FILES.get(path[0], "Google ドライブ")
+    return next((label for suffix, label in SITE_LABELS if host == suffix or host.endswith(f".{suffix}")), host)
+
+
+def _link(url: str) -> dict[str, str]:
+    return {"label": _link_label(url), "url": url}
 
 
 def _schedule_of(step: dict[str, Any], schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> Schedule | None:
@@ -96,11 +112,11 @@ def _state(step: dict[str, Any], schedule: Schedule | None, has_card: bool, prob
     return "doing" if has_card else step["status"]
 
 
-def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any] | None) -> list[str]:
+def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any] | None, is_overdue: bool) -> list[str]:
     notes: list[str | None] = [step["note"]]
     if step["waiting_on"]:
         notes.append(f"{step['waiting_on']}の作業を待っている")
-    if schedule:
+    if schedule and not is_overdue:
         notes.append(SCHEDULE_VIEWS[schedule.state].note)
     if card:
         notes.append(CARD_NOTES.get(card["state"], "カードは閉じた"))
@@ -109,11 +125,15 @@ def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any]
 
 def _row(**fields: Any) -> dict[str, Any]:
     return {"step_id": None, "at": None, "next_check": None, "schedule_at": None, "notes": [], "problem": None,
-            "links": [], "card": None, **fields, "state_label": STATE_LABELS[fields["state"]]}
+            "links": [], "card": None, "needs_user": False, **fields, "state_label": STATE_LABELS[fields["state"]]}
 
 
 def _card_ref(card: dict[str, Any]) -> dict[str, Any]:
-    return {"key": card["key"], "number": card["number"]}
+    return {"key": card["key"], "number": card["number"], "is_open_decision": _is_open_decision(card)}
+
+
+def _is_open_decision(card: dict[str, Any]) -> bool:
+    return card["owner"] == "human" and card["state"] == "open"
 
 
 def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict[str, Schedule | None] | None,
@@ -127,7 +147,9 @@ def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict
     has_card = card is not None and card["state"] != "withdrawn"
     problem = _problem(step, at, schedule, has_card, now)
     return _row(**common, state=_state(step, schedule, has_card, problem), at=at, next_check=step["next_check"],
-                schedule_at=schedule.run_at if schedule else None, notes=_notes(step, schedule, card), problem=problem)
+                schedule_at=schedule.run_at if schedule else None, problem=problem,
+                needs_user=bool(step["needs_user"]) or bool(card and _is_open_decision(card)),
+                notes=_notes(step, schedule, card, bool(problem) and problem["kind"] == "overdue"))
 
 
 def _card_row(card: dict[str, Any]) -> dict[str, Any] | None:
@@ -135,7 +157,7 @@ def _card_row(card: dict[str, Any]) -> dict[str, Any] | None:
     is_decision = card["owner"] == "human"
     if card["state"] == "open":
         note = "判断待ち" if is_decision else f"{card['waiting_on']}の返事待ち" if card["waiting_on"] else card["next_action"]
-        return _row(**common, state="doing", at=card["deadline"], notes=[note])
+        return _row(**common, state="doing", at=card["deadline"], notes=[note], needs_user=is_decision)
     if card["state"] == "failed":
         return _row(**common, state="stopped", at=card["deadline"], notes=[CARD_NOTES["failed"]])
     if card["state"] == "withdrawn":
@@ -158,6 +180,12 @@ def _next_step(upcoming: list[dict[str, Any]], today: dt.date) -> dict[str, Any]
             "days_left": (dt.date.fromisoformat(due[:10]) - today).days}
 
 
+def _is_user_turn(row: dict[str, Any], today: str) -> bool:
+    due = _due(row)
+    has_question = bool(row["card"] and row["card"]["is_open_decision"])
+    return has_question or row["needs_user"] and (row["state"] in ("doing", "stopped") or bool(due and due[:10] <= today))
+
+
 def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
                    schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> dict[str, Any]:
     by_key = {card["key"]: card for card in cards}
@@ -165,11 +193,38 @@ def build_timeline(steps: list[dict[str, Any]], cards: list[dict[str, Any]],
                 if step["status"] != "done" or by_key.get(step["card_key"], {}).get("state") not in ("open", "failed")}
     rows = [_step_row(step, by_key.get(step["card_key"]), schedules, now) for step in steps]
     rows += [row for card in cards if card["key"] not in in_steps and (row := _card_row(card))]
+    today = now.date()
+    rows = [{**row, "is_user_turn": _is_user_turn(row, today.isoformat())} for row in rows]
     upcoming = sorted((row for row in rows if row["state"] != "done"), key=lambda row: _due(row) or "9999")
     past = sorted((row for row in rows if row["state"] == "done"), key=lambda row: row["at"], reverse=True)
     pending = [row for row in upcoming if row["step_id"]]
-    return {"upcoming": upcoming, "past": past, "next": _next_step(upcoming, now.date()),
+    return {"upcoming": upcoming, "past": past, "next": _next_step(upcoming, today),
             "is_every_step_dated": bool(pending) and all(_due(row) for row in pending)}
+
+
+def _blocked_label(row: dict[str, Any], today: str) -> str | None:
+    kind = row["problem"]["kind"] if row["problem"] and row["problem"]["is_alert"] else None
+    if kind in ("overdue", "check_overdue"):
+        return "遅れ"
+    is_left_to_agent = kind == "uncovered"
+    if kind and not is_left_to_agent:
+        return "止まり"
+    is_waiting = row["next_check"] is not None and row["next_check"] > today
+    return "止まり" if row["state"] == "stopped" and not is_waiting else None
+
+
+def summarize(timeline: dict[str, Any], today: str) -> dict[str, Any]:
+    problems = [row["problem"] for row in timeline["upcoming"] if row["problem"]]
+    alert_count = sum(problem["is_alert"] for problem in problems)
+    steps = [row for row in [*reversed(timeline["past"]), *timeline["upcoming"]] if row["step_id"]]
+    turns = [row["title"] for row in timeline["upcoming"] if row["is_user_turn"]]
+    blocked = [{"label": label, "title": row["title"]} for row in timeline["upcoming"] if (label := _blocked_label(row, today))]
+    doing = [{"title": row["title"]} for row in steps if row["state"] == "doing"]
+    return {"next": timeline["next"], "digest": hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest(),
+            "problem_count": alert_count, "check_today_count": len(problems) - alert_count,
+            "track": [{"state": row["state"], "needs_user": row["needs_user"]} for row in steps],
+            "user_turn": {"title": turns[0], "count": len(turns)} if turns else None,
+            "blocked": blocked[0] if blocked else None, "doing": doing[0] if doing else None}
 
 
 def _without_alerts(timeline: dict[str, Any]) -> dict[str, Any]:
@@ -199,10 +254,6 @@ def attach_timelines(goals: list[dict[str, Any]], goal_store: GoalStore, cards: 
         if goal["status"] != "active":
             timeline = _without_alerts(timeline)
         if goal.get("partial"):
-            digest = hashlib.sha256(json.dumps(timeline, sort_keys=True).encode()).hexdigest()
-            problems = [row["problem"] for row in timeline["upcoming"] if row["problem"]]
-            alert_count = sum(problem["is_alert"] for problem in problems)
-            timeline = {"next": timeline["next"], "digest": digest, "problem_count": alert_count,
-                        "check_today_count": len(problems) - alert_count}
+            timeline = summarize(timeline, now.date().isoformat())
         result.append({**goal, "timeline": timeline})
     return result

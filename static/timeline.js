@@ -1,52 +1,61 @@
 (function (root) {
   "use strict";
 
-  const RECENT_PAST = 5;
   const WEEKDAYS = "日月火水木金土";
-  const STATE_CLASS = {
-    done: "timeline-state-done",
-    doing: "timeline-state-doing",
-    scheduled: "timeline-state-scheduled",
-    stopped: "timeline-state-stopped",
-    planned: "timeline-state-planned",
+  const DAY_MS = 86400000;
+  const PAST_SHOWN = 3;
+  const NODES = {
+    done: ["done", "完了"],
+    doing: ["doing", "進行中"],
+    scheduled: ["scheduled", "予約済み"],
+    stopped: ["alert", "止まっている"],
+    planned: ["planned", "予定"],
+    report: ["report", "報告"],
   };
 
-  function formatDay(at) {
+  function utcDay(at) {
     const [year, month, day] = at.slice(0, 10).split("-").map(Number);
-    return `${month}/${day}（${WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()]}）`;
+    return Date.UTC(year, month - 1, day);
+  }
+
+  function formatDay(at) {
+    const [, month, day] = at.slice(0, 10).split("-").map(Number);
+    return `${month}/${day}（${WEEKDAYS[new Date(utcDay(at)).getUTCDay()]}）`;
   }
 
   function formatWhen(at) {
     return at.length > 10 ? `${formatDay(at)} ${at.slice(11, 16)}` : formatDay(at);
   }
 
-  function formatDaysLeft(next) {
-    const days = next.days_left;
-    if (next.is_late || days < 0) return days < 0 ? `${-days}日遅れ` : "遅れ";
-    return days === 0 ? "今日" : `あと${days}日`;
+  function localToday(now = new Date()) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+
+  function daysUntil(day, today = localToday()) {
+    return Math.round((utcDay(day) - utcDay(today)) / DAY_MS);
   }
 
   function create({ escapeHtml, linkify, formatItemId }) {
-    function renderNext(timeline) {
-      if (!timeline) return "";
-      const { next, problem_count: problemCount, check_today_count: checkTodayCount } = timeline;
-      const badge = (problemCount ? `<span class="badge badge-danger">要確認 ${problemCount}</span>` : "")
-        + (checkTodayCount ? `<span class="badge badge-neutral">今日確かめる ${checkTodayCount}</span>` : "");
-      if (!next) return badge ? `<div class="card-item-next">${badge}</div>` : "";
-      const label = next.is_check ? "次に確かめる" : "次";
-      return `<div class="card-item-next${next.is_late ? " is-late" : ""}">
-        <span class="card-item-next-when">${label} ${escapeHtml(formatWhen(next.at))}<b>${escapeHtml(formatDaysLeft(next))}</b></span>
-        ${badge}
-        <span class="card-item-next-title">${escapeHtml(next.title)}</span>
-      </div>`;
+    const { icon } = root.DecisionInboxIcons;
+
+    function renderTrack(track = [], { isCompact = false } = {}) {
+      if (!track.length) return "";
+      const done = track.filter((step) => step.state === "done").length;
+      const runs = [];
+      for (const { state, needs_user: needsUser } of track) {
+        const className = `track-${state}${needsUser ? " track-user" : ""}`;
+        const last = runs[runs.length - 1];
+        if (isCompact && last?.className === className) last.size += 1;
+        else runs.push({ className, size: 1 });
+      }
+      const cells = runs.map(({ className, size }) => `<i class="${className}" style="flex-grow:${size}"></i>`).join("");
+      return `<span class="track" role="img" aria-label="工程${track.length}件のうち${done}件が完了">${cells}</span>
+        ${isCompact ? `<span class="track-count">${done}/${track.length}</span>` : ""}`;
     }
 
-    function renderWhen(row) {
-      const time = row.at && row.at.length > 10 ? `<span class="timeline-time">${escapeHtml(row.at.slice(11, 16))}</span>` : "";
-      return `<div class="timeline-when">
-        <span class="timeline-day">${row.at ? escapeHtml(formatDay(row.at)) : "日時は未定"}</span>${time}
-        <span class="timeline-state ${STATE_CLASS[row.state] || ""}">${escapeHtml(row.state_label)}</span>
-      </div>`;
+    function stepsOf(timeline) {
+      return [...timeline.past].reverse().concat(timeline.upcoming).filter((row) => row.step_id);
     }
 
     function renderLinks(row) {
@@ -59,46 +68,78 @@
       return cardLink || links.length ? `<div class="timeline-links">${cardLink}${links.join("")}</div>` : "";
     }
 
-    function renderRow(row) {
+    function renderNode(row) {
+      if (row.problem?.is_alert) return icon("alert", "要確認");
+      if (row.needs_user) return icon("user", "あなたの番");
+      return icon(...NODES[row.state]);
+    }
+
+    function renderRow(row, previous) {
       const alert = row.problem?.is_alert ? row.problem : null;
       const notes = [...row.notes];
       if (row.problem && !alert) notes.unshift(row.problem.text);
       if (row.schedule_at && row.schedule_at !== row.at) notes.push(`予約は ${formatWhen(row.schedule_at)}`);
-      if (row.next_check && row.problem?.kind !== "check_due") notes.push(`次に確かめる日は ${formatWhen(row.next_check)}`);
-      return `<li class="timeline-row${alert ? " has-problem" : ""}">
-        ${renderWhen(row)}
+      const checksOnTheDay = row.at && row.next_check === row.at.slice(0, 10);
+      if (row.next_check && row.problem?.kind !== "check_due" && !checksOnTheDay) {
+        notes.push(`次に確かめる日は ${formatWhen(row.next_check)}`);
+      }
+      const day = row.at ? formatDay(row.at) : "日時は未定";
+      const isSameDay = previous && (previous.at ? formatDay(previous.at) : "日時は未定") === day;
+      const time = row.at && row.at.length > 10 ? row.at.slice(11, 16) : "";
+      return `<li class="timeline-row timeline-row-${row.state}">
+        <div class="timeline-when">
+          <span class="${isSameDay ? "visually-hidden" : "timeline-day"}">${escapeHtml(day)}</span>
+          ${time ? `<span class="timeline-time">${escapeHtml(time)}</span>` : ""}
+        </div>
+        <span class="timeline-node">${renderNode(row)}</span>
         <div class="timeline-body">
           <p class="timeline-title">${linkify(row.title)}</p>
-          ${alert ? `<p class="timeline-problem">要確認: ${escapeHtml(alert.text)}</p>` : ""}
+          ${alert ? `<p class="timeline-problem">${escapeHtml(alert.text)}</p>` : ""}
           ${notes.map((note) => `<p class="timeline-note">${linkify(note)}</p>`).join("")}
           ${renderLinks(row)}
         </div>
       </li>`;
     }
 
-    function renderRows(rows) {
-      return `<ol class="timeline">${rows.map(renderRow).join("")}</ol>`;
+    function renderRows(rows, tail = "") {
+      return `<ol class="timeline">${rows.map((row, i) => renderRow(row, rows[i - 1])).join("")}${tail}</ol>`;
     }
 
-    function renderTimeline(timeline) {
-      if (!timeline) return "";
-      const { upcoming, past } = timeline;
-      const older = past.slice(RECENT_PAST);
-      return `<section class="surface-section">
-        <h3 class="section-label">これから</h3>
-        ${upcoming.length ? renderRows(upcoming) : `<p class="section-body goal-empty">残りの工程はありません。</p>`}
-      </section>
-      ${past.length ? `<section class="surface-section">
-        <h3 class="section-label">これまで（新しい順）</h3>
-        ${renderRows(past.slice(0, RECENT_PAST))}
-        ${older.length ? `<details class="timeline-older"><summary>以前の${older.length}件を表示</summary>${renderRows(older)}</details>` : ""}
-      </section>` : ""}`;
+    function historyOf(past, reports) {
+      const rows = reports.map(({ at, text }) => ({ state: "report", at: at.slice(0, 16), title: text, notes: [], links: [], card: null, problem: null }));
+      return [...past, ...rows].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
     }
 
-    return { renderNext, renderTimeline };
+    function renderTimeline(timeline, { end = null, reports = [], fold = (_name, summary, body) => `${summary}${body}` } = {}) {
+      const { upcoming, past } = timeline || { upcoming: [], past: [] };
+      const isAfterEnd = (row) => Boolean(end?.deadline && row.at && row.at.slice(0, 10) > end.deadline);
+      const beforeEnd = upcoming.filter((row) => !isAfterEnd(row));
+      const afterEnd = upcoming.filter(isAfterEnd);
+      const goalRow = end
+        ? `<li class="timeline-row timeline-row-goal">
+            <div class="timeline-when"><span class="timeline-day${end.isTentative ? " is-tentative" : ""}">${end.deadline ? escapeHtml(formatDay(end.deadline)) : "期限は未定"}</span></div>
+            <span class="timeline-node">${icon("goal", "達成条件")}</span>
+            <div class="timeline-body"><p class="timeline-title">${end.doneWhen ? linkify(end.doneWhen) : "達成条件は未登録"}</p></div>
+          </li>`
+        : "";
+      const history = historyOf(past, reports);
+      const older = history.slice(PAST_SHOWN);
+      const next = upcoming.length || goalRow
+        ? `<h3 class="timeline-heading">これから</h3>
+          ${renderRows(beforeEnd, goalRow + afterEnd.map((row, i) => renderRow(row, afterEnd[i - 1])).join(""))}`
+        : "";
+      const before = history.length
+        ? `<h3 class="timeline-heading">これまで</h3>
+          ${renderRows(history.slice(0, PAST_SHOWN))}
+          ${older.length ? fold("past", `以前の${older.length}件`, renderRows(older)) : ""}`
+        : "";
+      return next || before ? `<section class="surface-section timeline-section">${next}${before}</section>` : "";
+    }
+
+    return { renderTrack, stepsOf, renderTimeline };
   }
 
-  const exported = { create, formatWhen, formatDaysLeft };
+  const exported = { create, formatDay, formatWhen, localToday, daysUntil };
   root.DecisionInboxTimeline = exported;
   if (typeof module !== "undefined" && module.exports) {
     module.exports = exported;

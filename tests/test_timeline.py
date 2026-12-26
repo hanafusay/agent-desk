@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from desk_case import ROOT, DeskCase  # noqa: E402
+from app.timeline import _link_label  # noqa: E402
 
 GOAL = "架空の目的"
 TASK = "scheduled-task:test:1"
@@ -96,6 +97,14 @@ class TimelineViewTest(StepCase):
         self.assert_row("planned", "uncovered")
         self.step("set", "g1", "1", "--next-check", day(1))
         self.assert_row("planned", None)
+
+    def test_board_shows_a_segment_per_step_and_marks_the_users_turn(self) -> None:
+        self.add("架空の資料を出す", "--at", day(1), "--next-check", day(1))
+        self.add("架空の承認をもらう", "--at", day(2), "--next-check", day(2))
+        self.step("set", "g1", "2", "--needs-user", "yes")
+        self.assertIn("利用者の番", self.step("list", "g1").stdout)
+        self.step("done", "g1", "1", "出した")
+        self.assertEqual(self.summary()["track"], [{"state": "done", "needs_user": False}, {"state": "planned", "needs_user": True}])
 
     def test_overdue_boundaries_for_day_and_minute(self) -> None:
         self.add("架空の作業", "--at", day(-1), "--next-check", day(5))
@@ -324,6 +333,73 @@ class StepWriteTest(StepCase):
         self.assertNotEqual(self.step("done", "g1", "1", "確かめた", thread="t-2", check=False).returncode, 0)
 
 
+class ListSummaryTest(StepCase):
+    def summary(self) -> dict:
+        return next(g for g in self.board_get("/api/board?tab=active")[1]["goals"] if g["key"] == "g1")["timeline"]
+
+    def turn(self) -> str | None:
+        turn = self.summary()["user_turn"]
+        return turn and turn["title"]
+
+    def test_users_step_waits_for_its_day_and_stays_after_it_passes(self) -> None:
+        self.add("架空の承認", "--at", day(3), "--needs-user", "yes")
+        self.assertIsNone(self.turn())
+        for at in (day(0), day(-1)):
+            self.set_step(1, at=at)
+            self.assertEqual(self.turn(), "架空の承認")
+        self.set_step(1, at=day(3), status="doing")
+        self.assertEqual(self.turn(), "架空の承認")
+        self.step("done", "g1", "1", "承認した")
+        self.assertIsNone(self.turn())
+        self.assertNotIn("利用者の番", self.step("list", "g1").stdout)
+
+    def test_users_step_is_found_behind_another_step_in_progress(self) -> None:
+        self.add("担当の作業", "--at", day(1), "--status", "doing")
+        self.add("架空の承認", "--at", day(2), "--status", "doing", "--needs-user", "yes")
+        self.assertEqual(self.turn(), "架空の承認")
+
+    def test_users_work_remains_after_the_linked_card_is_answered(self) -> None:
+        self.board_request("PUT", "/api/cards/c1", {
+            "project": "架空", "context": "架空の判断", "recommendation": "進める", "issues": [{"question": "進めるか"}],
+            "options": [{"id": "go", "label": "進める", "effect": "続ける"}], "reply_to": {"kind": "t3", "thread_id": "t-1"},
+            "created_by": "demo", "goal": "g1"})
+        self.add("架空の会議で話す", "--card", "c1")
+        self.assertEqual(self.turn(), "架空の会議で話す")
+        with sqlite3.connect(self.tmp / "board.sqlite3") as conn:
+            conn.execute("UPDATE cards SET state = 'delivered', decided_at = updated_at WHERE key = 'c1'")
+        self.assertIsNone(self.turn())
+        self.step("set", "g1", "1", "--needs-user", "yes")
+        self.assertEqual(self.turn(), "架空の会議で話す")
+
+    def test_stopped_and_lost_schedule_are_not_called_on_track(self) -> None:
+        self.add("架空の作業", "--at", day(2))
+        self.assertIsNone(self.summary()["blocked"])
+        self.set_step(1, status="stopped")
+        self.assertEqual(self.summary()["blocked"], {"label": "止まり", "title": "架空の作業"})
+        self.set_step(1, next_check=day(1))
+        self.assertIsNone(self.summary()["blocked"])
+        self.set_step(1, status="planned", next_check=None, schedule_id=TASK, schedule_at=minute(days=1))
+        self.schedule(minute(days=1), last_run_status="never")
+        self.assertIsNone(self.summary()["blocked"])
+        self.delete_schedule()
+        self.assertEqual(self.summary()["blocked"]["label"], "止まり")
+        self.set_step(1, schedule_id=None, schedule_at=None, at=day(-1))
+        self.assertEqual(self.summary()["blocked"]["label"], "遅れ")
+
+
+class DeadlineKindTest(StepCase):
+    def kind(self) -> str:
+        return self.board_get("/api/goals/g1")[1]["goal"]["deadline_kind"]
+
+    def test_moving_an_agreed_deadline_needs_a_new_agreement(self) -> None:
+        self.run_cli("t-1", "goal", "put", "g1", GOAL, "--deadline", day(5), "--deadline-kind", "agreed")
+        self.assertIn("期限の種類: 合意済み", self.run_cli("t-1", "goal", "list").stdout)
+        self.run_cli("t-1", "goal", "put", "g1", GOAL, "--deadline", day(5))
+        self.assertEqual(self.kind(), "agreed")
+        self.run_cli("t-1", "goal", "put", "g1", GOAL, "--deadline", day(9))
+        self.assertEqual(self.kind(), "tentative")
+
+
 class StepReminderTest(StepCase):
     def tick(self) -> None:
         self.run_cli("x", "tick", via_hook=False)
@@ -393,31 +469,109 @@ class StepReminderTest(StepCase):
 @unittest.skipUnless(shutil.which("node"), "node が必要")
 class TimelineScriptTest(unittest.TestCase):
     def test_only_alerts_are_shown_as_needing_attention(self) -> None:
-        script = ("const t = require(process.argv[1]).create({escapeHtml: String, linkify: String, formatItemId: String});"
+        script = ("require(process.argv[2]); const t = require(process.argv[1]).create({escapeHtml: String, linkify: String, formatItemId: String});"
                   "const row = (problem) => ({at: null, next_check: '2026-12-26', state: 'planned', state_label: '予定',"
                   " title: '架空の作業', notes: [], links: [], card: null, problem});"
                   "console.log(JSON.stringify([{kind: 'check_due', text: '今日確かめる', is_alert: false},"
                   " {kind: 'check_overdue', text: '確かめる日を過ぎた', is_alert: true}]"
                   ".map((problem) => t.renderTimeline({upcoming: [row(problem)], past: []}))));")
-        out = subprocess.run(["node", "-e", script, str(ROOT / "static" / "timeline.js")], check=True, text=True,
-                             capture_output=True).stdout
+        out = subprocess.run(["node", "-e", script, str(ROOT / "static" / "timeline.js"), str(ROOT / "static" / "icons.js")],
+                             check=True, text=True, capture_output=True).stdout
         today, late = json.loads(out)
         self.assertIn("今日確かめる", today)
         self.assertNotIn("要確認", today)
-        self.assertNotIn("has-problem", today)
         self.assertNotIn("次に確かめる日", today)
-        self.assertIn("要確認: 確かめる日を過ぎた", late)
-        self.assertIn("has-problem", late)
+        self.assertIn("確かめる日を過ぎた", late)
+        self.assertIn("要確認", late)
 
     def test_times_are_shown_as_written_in_any_time_zone(self) -> None:
         script = ("const t = require(process.argv[1]);"
-                  "console.log(JSON.stringify([t.formatWhen('2026-12-28T10:00'), t.formatWhen('2027-01-25'),"
-                  "t.formatDaysLeft({days_left: 3}), t.formatDaysLeft({days_left: 0}),"
-                  "t.formatDaysLeft({days_left: 0, is_late: true}), t.formatDaysLeft({days_left: -2, is_late: true})]))")
+                  "console.log(JSON.stringify([t.formatWhen('2026-12-28T10:00'), t.formatWhen('2027-01-25')]))")
         for tz in ("Asia/Tokyo", "America/Los_Angeles"):
             out = subprocess.run(["node", "-e", script, str(ROOT / "static" / "timeline.js")], check=True, text=True,
                                  capture_output=True, env={**os.environ, "TZ": tz}).stdout
-            self.assertEqual(json.loads(out), ["12/28（月） 10:00", "1/25（月）", "あと3日", "今日", "遅れ", "2日遅れ"])
+            self.assertEqual(json.loads(out), ["12/28（月） 10:00", "1/25（月）"])
+
+
+class LinkLabelTest(unittest.TestCase):
+    def test_links_are_named_after_what_they_open(self) -> None:
+        labels = {
+            "http://127.0.0.1:18780/items/12": "判断ボード #12",
+            "http://127.0.0.1:18780/": "判断ボード",
+            "https://mac.example.ts.net/items/12": "判断ボード #12",
+            "http://localhost:3000/orders": "手元の画面",
+            "https://github.com/example/app/pull/1209": "PR #1209",
+            "https://example.atlassian.net/browse/DEMO-7": "DEMO-7",
+            "https://docs.google.com/spreadsheets/d/abc": "スプレッドシート",
+            "https://example.com/a": "example.com",
+        }
+        self.assertEqual({url: _link_label(url) for url in labels}, labels)
+
+
+@unittest.skipUnless(shutil.which("node"), "node が必要")
+class GoalScriptTest(unittest.TestCase):
+    def run_js(self, script: str) -> object:
+        paths = [str(ROOT / "static" / name) for name in ("goals.js", "timeline.js", "icons.js")]
+        out = subprocess.run(["node", "-e", script, *paths], check=True, text=True, capture_output=True).stdout
+        return json.loads(out)
+
+    def test_goal_lacking_deadline_or_next_step_names_what_is_missing(self) -> None:
+        got = self.run_js("const {missingParts: m} = require(process.argv[1]); const next = {at: '2027-01-08'};"
+                          "console.log(JSON.stringify([m({}), m({done_when: 'x', deadline: '2027-01-08'}),"
+                          "m({done_when: 'x', deadline: '2027-01-08', timeline: {next}})]))")
+        self.assertEqual(got, [["達成条件", "期限", "次の工程"], ["次の工程"], []])
+
+    def test_report_drops_only_the_date_it_was_recorded_on(self) -> None:
+        got = self.run_js("const {dropRecordedDate: r} = require(process.argv[1]); const at = '2026-12-26T12:00:00';"
+                          "console.log(JSON.stringify(['12/26 1:08 直した', '12/25 送った', '12/26', '直した']"
+                          ".map((text) => r({at, text}))))")
+        self.assertEqual(got, ["直した", "12/25 送った", "12/26", "直した"])
+
+    def test_only_agreed_deadlines_count_as_late(self) -> None:
+        got = self.run_js(
+            "require(process.argv[2]); require(process.argv[3]); const id = String;"
+            "const view = require(process.argv[1]).create({escapeHtml: id, linkify: id, formatItemId: id, timeline: {},"
+            " idBadgeHtml: () => '', statusBadge: () => '', fold: () => '', renderCardItem: () => ''});"
+            "console.log(JSON.stringify(['fixed', 'agreed', 'tentative', null].map((deadline_kind) => view.renderListItem("
+            "{key: 'g', title: 't', status: 'active', deadline: '2020-01-08', deadline_kind}, {}))))")
+        for html, is_agreed in zip(got, (True, True, False, False)):
+            self.assertEqual("日遅れ" in html, is_agreed)
+            self.assertEqual("仮 " in html, not is_agreed)
+
+    def test_only_the_users_turn_late_stopped_and_today_come_first(self) -> None:
+        got = self.run_js(
+            "require(process.argv[2]); require(process.argv[3]);"
+            "const view = require(process.argv[1]).create({});"
+            "const next = {title: '架空の作業', days_left: 3};"
+            "const goal = (timeline, more) => ({status: 'active', timeline: {next, ...timeline}, ...more});"
+            "const blocked = {title: 'x', label: '止まり'};"
+            "console.log(JSON.stringify([goal({user_turn: {title: '架空の判断', count: 2}, blocked}), goal({blocked}),"
+            " goal({}, {deadline: '2020-01-08', deadline_kind: 'agreed'}), goal({next: {...next, days_left: 0}}),"
+            " goal({}), goal({}, {deadline: '2020-01-08', deadline_kind: 'tentative'})]"
+            ".map((g) => { const a = view.attentionOf(g); return a && `${a.label} ${a.text}`; })))")
+        self.assertEqual(got, ["あなたの番 架空の判断（ほか1件）", "止まり x", "遅れ 架空の作業", "今日 架空の作業", None, None])
+
+    def test_history_mixes_steps_and_reports_and_folds_all_but_three(self) -> None:
+        got = self.run_js(
+            "require(process.argv[3]); const t = require(process.argv[2]).create({escapeHtml: String, linkify: String, formatItemId: String});"
+            "const step = (title, at) => ({title, at, state: 'done', notes: [], links: [], card: null, problem: null});"
+            "const html = t.renderTimeline({upcoming: [], past: [step('工程D', '2027-01-04'), step('工程B', '2027-01-02')]},"
+            " {reports: [{at: '2027-01-03T10:00:00.000+09:00', text: '報告C'}, {at: '2027-01-01T10:00:00.000+09:00', text: '報告A'}],"
+            " fold: (name, label) => `[${label}]`});"
+            "console.log(JSON.stringify(['工程D', '報告C', '工程B', '[以前の1件]', '報告A'].map((x) => html.indexOf(x))))")
+        self.assertEqual(got[:4], sorted(got[:4]))
+        self.assertGreater(got[0], 0)
+        self.assertEqual(got[4], -1)
+
+    def test_steps_after_the_deadline_come_after_the_goal_row(self) -> None:
+        got = self.run_js(
+            "require(process.argv[3]); const t = require(process.argv[2]).create({escapeHtml: String, linkify: String, formatItemId: String});"
+            "const row = (title, at) => ({title, at, state: 'planned', notes: [], links: [], card: null, problem: null});"
+            "const html = t.renderTimeline({past: [], upcoming: [row('前の作業', '2027-01-05'), row('後の作業', '2027-01-13'),"
+            " row('未定の作業', null)]}, {end: {deadline: '2027-01-08', doneWhen: '渡した'}});"
+            "console.log(JSON.stringify(['前の作業', '未定の作業', '渡した', '後の作業'].map((x) => html.indexOf(x))))")
+        self.assertEqual(got, sorted(got))
+        self.assertGreater(got[0], 0)
 
 
 if __name__ == "__main__":
