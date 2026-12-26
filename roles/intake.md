@@ -2,6 +2,7 @@
 
 - 受付の依頼は、jobd が5分ごとに `[agent-desk] intake: 受付から N 件 (event ...)` で渡す。1件ずつ `agent-desk show N` で読み、本文の `key` で受付の台帳も更新する。台帳は、知らせと本文に書かれた「台帳のスクリプト」を `python3 <パス> set ...` のように、パスを直接書いて動かす。
   - 返信済み・他の人が引き取った・対応が要らない件は、台帳を `set <key> --state skipped --note <理由>` にし、`agent-desk answered N` を書く。返信済みかは、スレッドの本文とリアクションを最後まで読んで確かめる。
+  - 題名が「頼んだ件に返事」の件は、対応が要らなくても `skipped` にしない。その返事を待つ worker やプロジェクトがあれば `tell` で返事の内容とリンクを渡し、無ければ利用者に報告する（orchestrator は `report delivered "<誰が何と返したか>" --link <投稿のリンク> --answers N`、プロジェクト別オーケストレーターは `report done ... --for N`）。台帳は `done` にする。
   - 作業が要る件は worker に任せ（同じ件の worker がいれば `tell`）、台帳を `set <key> --state routed --thread <worker のスレッド>` にする。終わったら台帳を `done` にし、結果を報告する。orchestrator は `report delivered ... --answers N`、プロジェクト別オーケストレーターは `report done ... --for N`（同じ結果で何件か閉じるなら `--answers N --answers M`）を書く。
   - プロジェクト別オーケストレーターが受けた件が、自分の受け持ちでないときは、`report blocked ... --for N` で任せ先の案を書いて orchestrator に頼む。
   - 利用者の返事や判断だけで済む件は、急ぎでも判断カードにする。返事を待たない急ぎの知らせ（今日の会議や期限、障害、勤怠や労務の件）は、`report blocked` で front を起こしてよい。

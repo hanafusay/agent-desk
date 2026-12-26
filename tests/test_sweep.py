@@ -212,9 +212,25 @@ class SweepWaitTest(SweepCase):
         self.sweep("answered", THREAD)
         self.assertNotIn(THREAD, self.sweep("waits").stdout)
 
-    def test_old_wait_drops_off(self) -> None:
+    def test_answered_wait_does_not_come_back(self) -> None:
+        self.assertIn("まだ1件も", self.sweep("waits").stdout)
         self.sweep("wait", THREAD, "--what", "レビューを依頼")
+        self.sweep("answered", THREAD)
+        self.sweep("wait", THREAD, "--what", "レビューを依頼")
+        self.assertEqual(self.sweep("waits").stdout.strip(), "返事待ちの投稿は無い。")
+
+    def test_wait_is_read_in_full_until_a_sweep_finishes(self) -> None:
+        self.sweep("wait", THREAD, "--what", "レビューを依頼")
+        self.assertIn("全部読む", self.sweep("waits").stdout)
+        self.sweep("done", "新着0件")
+        self.assertNotIn("全部読む", self.sweep("waits").stdout)
+
+    def test_old_wait_is_shown_once_more_then_drops_off(self) -> None:
+        self.sweep("wait", THREAD, "--what", "レビューを依頼")
+        self.sweep("done", "新着0件")
         self.db("UPDATE sweep_waits SET added_at=?", time.time() - 15 * 86400)
+        self.assertIn("期限切れ", self.sweep("waits").stdout)
+        self.sweep("done", "新着0件")
         self.assertNotIn(THREAD, self.sweep("waits").stdout)
 
     def test_only_a_slack_link_and_only_the_sweeper(self) -> None:
@@ -345,6 +361,14 @@ class SweepCardTest(SweepCase):
         self.run_cli("t-3", "sweep", "tell", "work", "--post", self.reply, "--reason", "承認したと返信している")
         self.assertEqual(len([s for s in self.sends_to("proj") if "承認したと返信している" in s]), 1)
         self.assertEqual(self.card("work")["state"], "open")
+
+    def test_each_new_reaction_on_the_same_post_is_told(self) -> None:
+        self.put("work", owner="external", waiting_on="架空商事", next_action="返事を待つ")
+        for reaction, reason in (("eyes:U1", "見ると反応した"), ("done:U1", "終わったと反応した"), ("done:U1", "二度目")):
+            self.run_cli("t-3", "sweep", "tell", "work", "--post", self.reply, "--reaction", reaction, "--reason", reason)
+        told = "".join(self.sends_to("proj"))
+        self.assertIn("終わったと反応した", told)
+        self.assertNotIn("二度目", told)
 
     def test_workers_cannot_run_the_card_commands_directly(self) -> None:
         for thread in ("t-2", "t-3"):
