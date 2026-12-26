@@ -53,7 +53,6 @@ CLEANUP_RESEND_SECONDS = int(os.environ.get("AGENT_DESK_CLEANUP_RESEND_SECONDS",
 INTAKE_SCRIPT = os.path.expanduser(os.environ.get("AGENT_DESK_INTAKE_SCRIPT", "").strip())
 INTAKE_SWEEP_SECONDS = int(os.environ.get("AGENT_DESK_INTAKE_SWEEP_SECONDS", "1800"))
 SWEEP_STUCK_SECONDS = int(os.environ.get("AGENT_DESK_SWEEP_STUCK_SECONDS", "3600"))
-# orchestrator の最初の行に置くコマンド。指定が無ければ、この Skill があるときだけ使う
 DEFAULT_ORCHESTRATOR_COMMAND = "/dev:orchestrator-mode"
 ORCHESTRATOR_COMMAND_FILE = Path("~/.config/agent-desk/orchestrator-command").expanduser()
 ORCHESTRATOR_WRITABLE_DIRS_FILE = Path("~/.config/agent-desk/orchestrator-writable-dirs").expanduser()
@@ -501,8 +500,7 @@ def role_text(role: str) -> str:
     return text.replace("{board_links}", "\n  ".join(board_links()))
 
 
-def has_default_orchestrator_command() -> bool:
-    """dev プラグインをユーザー単位で入れていて、orchestrator-mode の Skill があるか。"""
+def dev_plugin_has_orchestrator_mode() -> bool:
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
     try:
         plugins = json.loads((config / "plugins" / "installed_plugins.json").read_text())["plugins"]
@@ -520,7 +518,7 @@ def orchestrator_command() -> str:
     if command is None and ORCHESTRATOR_COMMAND_FILE.exists():
         command = ORCHESTRATOR_COMMAND_FILE.read_text(encoding="utf-8")
     if command is None:
-        command = DEFAULT_ORCHESTRATOR_COMMAND if has_default_orchestrator_command() else ""
+        command = DEFAULT_ORCHESTRATOR_COMMAND if dev_plugin_has_orchestrator_mode() else ""
     return command.strip()
 
 
@@ -3098,7 +3096,6 @@ def hook_user_prompt(payload: dict, agy: bool = False) -> None:
             print("{}")
         return
     raw = (payload.get("lastUserInput") if agy else payload.get("prompt")) or ""
-    # Antigravity は T3 の前置きを外してから比べるので、道具からの発言かは外す前に見る
     from_tool = "[T3 Code:" in raw
     prompt = agy_prompt(raw) if agy else raw.strip()
     with connect() as conn:

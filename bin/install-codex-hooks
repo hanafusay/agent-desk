@@ -10,6 +10,7 @@ import tempfile
 
 
 def install(path: Path, matchers: dict | None = None) -> bool:
+    path = path.resolve()
     data = json.loads(path.read_text()) if path.exists() else {}
     hooks = data.setdefault("hooks", {})
     executable = shlex.quote(str(Path(__file__).resolve().with_name("agent-desk")))

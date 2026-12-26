@@ -1,4 +1,3 @@
-"""Claude Code の導入と、front の登録の条件。"""
 import json
 import subprocess
 import sys

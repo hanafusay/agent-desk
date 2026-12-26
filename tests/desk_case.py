@@ -73,14 +73,12 @@ class DeskCase(unittest.TestCase):
         fake.chmod(0o755)
         self.log = self.tmp / "t3.log"
         self.log.touch()
-        # orchestrator の最初の行は入れているプラグインで変わるので、テスト用の Claude の設定を置く
         claude = self.tmp / "claude"
         plugin = claude / "plugins" / "dev"
         (plugin / "skills" / "orchestrator-mode").mkdir(parents=True)
         (plugin / "skills" / "orchestrator-mode" / "SKILL.md").touch()
         (claude / "plugins" / "installed_plugins.json").write_text(json.dumps(
             {"plugins": {"dev@example": [{"scope": "user", "installPath": str(plugin)}]}}))
-        # 利用者の ~/.config/agent-desk を読まないよう、HOME もテスト用にする
         (self.tmp / "home").mkdir()
         self.env = {**os.environ, "HOME": str(self.tmp / "home"), "CLAUDE_CONFIG_DIR": str(claude), "AGENT_DESK_DB": str(self.tmp / "desk.sqlite3"),
                     "AGENT_DESK_T3": str(fake), "FAKE_T3_LOG": str(self.log),

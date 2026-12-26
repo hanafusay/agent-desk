@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Claude Code のユーザー設定へ desk の hooks だけを追加する。"""
 import importlib.machinery
 import importlib.util
 import os
@@ -11,8 +10,7 @@ def install(path: Path) -> bool:
         "install_codex_hooks", str(Path(__file__).resolve().with_name("install-codex-hooks")))
     codex = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(codex)
-    # session-start は会話の圧縮後に役割を渡し直す hook。リンクの settings.json は実体を書き換える
-    return codex.install(path.resolve(), matchers={"SessionStart": "compact"})
+    return codex.install(path, matchers={"SessionStart": "compact"})
 
 
 if __name__ == "__main__":
