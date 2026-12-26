@@ -622,7 +622,7 @@ orchestrator は `t3_thread_organize` で settle して `agent-desk settled <名
 
 ### 受付（intake）
 
-jobd の `agent-desk:intake` が平日7〜19時に5分ごと、受付の新着を desk の依頼にして、受付を受け持つプロジェクト別オーケストレーターへ渡す。
+定期実行（jobd の `agent-desk:intake`。例: 平日7〜19時は5分ごと、平日22時と土日12時・20時は25分間）が、受付の新着を desk の依頼にして、受付を受け持つプロジェクト別オーケストレーターへ渡す。
 受け持ちがいなければ orchestrator へ渡す。受け持ちは `agent-desk project add <名前> <スレッド ID> --intake` で決め、`--no-intake` か `project remove` で外す。desk で1つだけで、別の名前に付けると移る。
 受付のスクリプト（出どころの実行と、重複を除く台帳を扱う `intake.py` など）は、環境変数 `AGENT_DESK_INTAKE_SCRIPT` で指定する。未設定のときは `agent-desk intake` だけが使えず、他のコマンドはそのまま動く。
 
