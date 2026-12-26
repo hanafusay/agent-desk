@@ -115,7 +115,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   archived_at REAL,
   stale_asked_event_id INTEGER NOT NULL DEFAULT 0,
   stale_asked_at REAL,
-  created_at REAL
+  created_at REAL,
+  t3_path TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -206,6 +207,8 @@ QUEUE_BUDGET_SECONDS = 25
 QUEUE_STALE_START_SECONDS = 180
 T3_READS_AT_ONCE = 8
 WORKER_T3_TIMEOUT = 10
+# この状態のスレッドは AI が動いていない。知らない状態は動いていると数え、上限を超えて始めない
+IDLE_THREAD_STATUSES = {"completed", "idle", "waiting", "failed", "interrupted", "cancelled"}
 
 
 # ---------- 保存 ----------
@@ -222,7 +225,7 @@ def connect(timeout: float = 10) -> sqlite3.Connection:
                                 "sweep_asked_at": "REAL NOT NULL DEFAULT 0", "sweep_since": "REAL NOT NULL DEFAULT 0"})
     add_columns(conn, "events", {"answered_by": "INTEGER", "reminded_at": "REAL", "request_to": "TEXT",
                                  "request_id": "INTEGER", "workers": "TEXT"})
-    add_columns(conn, "sessions", {"closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
+    add_columns(conn, "sessions", {"t3_path": "TEXT", "closed_at": "REAL", "close_reason": "TEXT", "archive_asked_at": "REAL",
                                    "archived_at": "REAL", "stale_asked_event_id": "INTEGER NOT NULL DEFAULT 0",
                                    "stale_asked_at": "REAL", "created_at": "REAL", "project": "TEXT",
                                    "cycle_at": "REAL", "cycle_failures": "INTEGER NOT NULL DEFAULT 0",
@@ -537,6 +540,26 @@ def has_active_run(thread_id: str) -> bool:
     return bool((read_worker(thread_id) or {}).get("activeRunId"))
 
 
+def list_t3_threads(path: str) -> list[dict]:
+    """T3 のプロジェクトのスレッドを1回で読む。読めなければ空にし、呼んだ側が1件ずつ読む。"""
+    try:
+        proc = subprocess.run([T3_BIN, "thread", "list", "--project", path, "--json"], stdin=subprocess.DEVNULL,
+                              text=True, capture_output=True, timeout=WORKER_T3_TIMEOUT)
+        rows = json.loads(proc.stdout)
+    except (subprocess.SubprocessError, json.JSONDecodeError):
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("threadId")] if isinstance(rows, list) else []
+
+
+def worker_paths(conn) -> set[str]:
+    paths = {r[0] for r in conn.execute(
+        "SELECT project FROM desks WHERE closed_at IS NULL "
+        "UNION SELECT t3_path FROM sessions WHERE closed_at IS NULL")}
+    for project in conn.execute("SELECT * FROM projects"):
+        paths.update(project_paths(project))
+    return {p for p in paths if p}
+
+
 def count_running_up_to(conn, limit: int) -> int:
     threads = [r["thread_id"] for r in conn.execute(
         "SELECT thread_id, (SELECT MAX(id) FROM events e WHERE e.desk_id=s.desk_id AND e.actor='worker:'||s.name) AS last "
@@ -545,13 +568,21 @@ def count_running_up_to(conn, limit: int) -> int:
         "ORDER BY last IS NOT NULL, last DESC")]
     running = unreadable = 0
     with ThreadPoolExecutor(T3_READS_AT_ONCE) as pool:
+        # 失敗で止まったスレッドは1件ずつ読むと時間切れになるため、一覧にあるものは一覧の状態で数える
+        listed = {r["threadId"]: r for rows in pool.map(list_t3_threads, worker_paths(conn)) for r in rows}
+        running = sum(listed[t].get("status") not in IDLE_THREAD_STATUSES and not listed[t].get("waitingForInput")
+                      for t in threads if t in listed)
+        if running >= limit:
+            return running
+        total = len(threads)
+        threads = [t for t in threads if t not in listed]
         for i in range(0, len(threads), T3_READS_AT_ONCE):
             infos = list(pool.map(read_worker, threads[i:i + T3_READS_AT_ONCE]))
             unreadable += infos.count(None)
             running += sum(map(takes_worker_slot, infos))
             if running >= limit:
                 return running
-    if threads and unreadable == len(threads):
+    if total and unreadable == total:
         raise SystemExit("T3 で worker の状態を読めず、動いている数が分からない")
     return running + unreadable
 
@@ -610,8 +641,9 @@ def start_worker(conn, item, spawn: dict) -> None:
         raise
     if not item["project"]:
         conn.execute("UPDATE desks SET spawn_failed_at=NULL WHERE id=?", (item["desk_id"],))
-    conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project) "
-                 "SELECT ?,desk_id,'worker',name,?,project FROM queue WHERE id=?", (tid, time.time(), item["id"]))
+    conn.execute("INSERT INTO sessions(thread_id,desk_id,role,name,created_at,project,t3_path) "
+                 "SELECT ?,desk_id,'worker',name,?,project,? FROM queue WHERE id=?",
+                 (tid, time.time(), spawn["path"], item["id"]))
     mark_member(tid, "")
 
 
@@ -1668,12 +1700,13 @@ def cmd_tick(args) -> None:
     failed = False
     started_at = time.time()
     with connect() as conn:
+        # desk ごとの確認は T3 の応答が遅いと長引く。後に回すと、待ち行列の時間が残らない
+        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
         for d in conn.execute("SELECT id FROM desks WHERE closed_at IS NULL").fetchall():
             now = time.time()
             failed |= not run_step(d["id"], wake_if_due, conn, d["id"])
             for step in (check_projects, cleanup_if_due, report_failed_starts):
                 run_step(d["id"], step, conn, d["id"], now)
-        failed |= not run_step("全体", start_waiting, conn, started_at + QUEUE_BUDGET_SECONDS)
     if failed:
         raise SystemExit(1)
 

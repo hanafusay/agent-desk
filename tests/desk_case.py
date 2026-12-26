@@ -37,6 +37,10 @@ if [ "$2" = "show" ]; then
   else echo '{"thread": {"activeRunId": null}}'; fi
   exit 0
 fi
+if [ "$2" = "list" ]; then
+  if [ -e "$log.list" ]; then cat "$log.list"; exit 0; fi
+  exit 1
+fi
 if [ "$2" = "configure" ]; then echo "$2 $3 $4 $5 $6 $7" >> "$log"; exit 0; fi
 body=$(cat)
 if [ "$2" = "start" ]; then
