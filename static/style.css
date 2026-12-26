@@ -104,12 +104,6 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .tab-group {
   display: inline-flex;
   background-color: var(--canvas);
@@ -139,24 +133,6 @@ textarea {
 }
 
 .tab-btn:active {
-  transform: scale(0.97);
-}
-
-.icon-btn {
-  appearance: none;
-  white-space: nowrap;
-  border: 1px solid var(--border);
-  background-color: var(--surface);
-  color: var(--text-primary);
-  border-radius: var(--radius-md);
-  padding: 6px 12px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--ease-out);
-}
-
-.icon-btn:active {
   transform: scale(0.97);
 }
 
@@ -406,11 +382,6 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
-.lane-tab[hidden],
-.lane-tabs[hidden] {
-  display: none;
-}
-
 .lane-tab {
   appearance: none;
   flex: 1;
@@ -440,15 +411,14 @@ textarea {
   outline-offset: -2px;
 }
 
-.lane-count {
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
+.lane-tab .tab-count {
+  margin-left: 0;
   padding: 1px 7px;
   border-radius: 999px;
   background-color: var(--canvas);
 }
 
-.lane-tab.is-active .lane-count {
+.lane-tab.is-active .tab-count {
   background-color: var(--selected-bg);
 }
 
@@ -1147,9 +1117,6 @@ textarea {
     background-color: var(--danger);
     color: var(--surface);
   }
-  .icon-btn:hover {
-    background-color: var(--canvas);
-  }
   .ref-copy-btn:hover {
     background-color: var(--canvas);
     color: var(--text-primary);
@@ -1433,6 +1400,10 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
     padding: 4px 16px 0;
   }
 
+  .search-bar {
+    padding-inline: 16px;
+  }
+
   .card-list {
     padding: 12px 16px 96px;
     gap: 10px;
@@ -1660,27 +1631,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   white-space: nowrap;
 }
 
-/* 一覧: 判断待ち・ゴール・ほかの作業を1つに続ける */
-.list-section {
-  display: flex;
-  flex-direction: column;
-  gap: inherit;
-}
-
-.list-section + .list-section {
-  margin-top: 18px;
-}
-
-.list-section-title {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 4px 4px 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.list-section-empty {
+.list-note {
   margin: 0 4px;
   font-size: 13px;
   color: var(--text-muted);
@@ -1944,8 +1895,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
     display: none;
   }
 }
-
-/* 仮の目標時期は、細い字と破線で、合意した期限と形でも見分けられるようにする */
 
 .icon {
   flex: none;

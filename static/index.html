@@ -20,19 +20,7 @@
           <h1 class="app-title">私のボール</h1>
           <span id="active-count-badge" class="count-badge" aria-live="polite">–</span>
         </div>
-      </div>
-      <div class="topbar-right">
-        <div class="tab-group" role="tablist" aria-label="表示切替">
-          <button type="button" role="tab" id="tab-active" class="tab-btn is-active" aria-selected="true" data-tab="active">
-            対応中<span class="tab-count" hidden></span>
-          </button>
-          <button type="button" role="tab" id="tab-history" class="tab-btn" aria-selected="false" data-tab="history">
-            閉じたもの<span class="tab-count" hidden></span>
-          </button>
-        </div>
-        <button type="button" id="refresh-btn" class="icon-btn" title="再読み込み (R)" aria-label="再読み込み">
-          更新
-        </button>
+        <div id="view-tabs" class="tab-group" role="tablist" aria-label="カードとゴールの切り替え"></div>
       </div>
     </header>
     <div id="load-error" class="load-error" role="alert" hidden>
@@ -42,23 +30,10 @@
 
     <div class="workspace">
       <aside class="list-pane" aria-label="カード一覧">
+        <div id="lane-tabs" class="lane-tabs" role="tablist" aria-label="状態で絞る"></div>
         <div class="search-bar" role="search">
           <input type="search" id="search-input" class="search-input" placeholder="言葉か番号で検索" aria-label="カードとゴールを言葉か番号で検索" autocomplete="off" enterkeyhint="search">
           <select id="project-select" class="project-select" aria-label="プロジェクトで絞る" hidden></select>
-        </div>
-        <div id="lane-tabs" class="lane-tabs" role="tablist" aria-label="ボールの種類">
-          <button type="button" role="tab" class="lane-tab is-active" aria-selected="true" data-lane="decision">
-            判断待ち<span class="lane-count" data-lane-count="decision">–</span>
-          </button>
-          <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="goal">
-            ゴール<span class="lane-count" data-lane-count="goal">–</span>
-          </button>
-          <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="work">
-            ほかの作業<span class="lane-count" data-lane-count="work">–</span>
-          </button>
-          <button type="button" role="tab" class="lane-tab" aria-selected="false" data-lane="closed" hidden>
-            カード<span class="lane-count" data-lane-count="closed">–</span>
-          </button>
         </div>
         <div id="other-tabs" class="other-tabs" role="status" hidden></div>
         <div id="card-list" class="card-list" role="listbox" aria-label="判断カード一覧"></div>
