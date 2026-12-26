@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
@@ -15,6 +16,13 @@ OVERDUE_GRACE = dt.timedelta(hours=1)
 STATE_LABELS = {"done": "完了", "doing": "進行中", "scheduled": "予約済み", "stopped": "止まり", "planned": "予定"}
 CARD_NOTES = {"open": "判断待ち", "decided": "判断済み。結果の報告待ち", "delivered": "判断済み。結果の報告待ち",
               "failed": "判断の返送に失敗"}
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+ISSUE_KEY = re.compile(r"^[A-Z][A-Z0-9_]*-\d+$")
+GITHUB_PAGES = {"pull": "PR", "issues": "Issue"}
+GOOGLE_FILES = {"spreadsheets": "スプレッドシート", "presentation": "スライド", "document": "ドキュメント"}
+SITE_LABELS = (("slack.com", "Slack"), ("notion.so", "Notion"), ("notion.site", "Notion"), ("drive.google.com", "Google ドライブ"),
+               ("figma.com", "Figma"), ("pages.dev", "共有ページ"))
 
 
 class ScheduleView(NamedTuple):
@@ -41,14 +49,23 @@ def _is_past(at: str, now: dt.datetime) -> bool:
     return dt.datetime.fromisoformat(at) <= now - OVERDUE_GRACE
 
 
-def _link(url: str) -> dict[str, str]:
+def _link_label(url: str) -> str:
+    """リンク先の中身の名前。ホスト名では何が開くか分からないため。"""
     parts = urlsplit(url)
     host, path = parts.hostname or "", parts.path.strip("/").split("/")
-    if host == "github.com" and len(path) >= 4 and path[2] == "pull":
-        return {"label": f"PR #{path[3]}", "url": url}
-    if host.endswith(".slack.com"):
-        return {"label": "Slack", "url": url}
-    return {"label": host, "url": url}
+    if host == "github.com" and len(path) >= 4 and path[2] in GITHUB_PAGES:
+        return f"{GITHUB_PAGES[path[2]]} #{path[3]}"
+    if host in LOOPBACK_HOSTS or host.endswith(".ts.net"):
+        return f"判断ボード #{path[1]}" if path[0] == "items" and len(path) == 2 else "手元の画面" if path[0] else "判断ボード"
+    if host.endswith(".atlassian.net"):
+        return "Confluence" if path[0] == "wiki" else path[-1] if ISSUE_KEY.match(path[-1]) else "Jira"
+    if host == "docs.google.com":
+        return GOOGLE_FILES.get(path[0], "Google ドライブ")
+    return next((label for suffix, label in SITE_LABELS if host == suffix or host.endswith(f".{suffix}")), host)
+
+
+def _link(url: str) -> dict[str, str]:
+    return {"label": _link_label(url), "url": url}
 
 
 def _schedule_of(step: dict[str, Any], schedules: dict[str, Schedule | None] | None, now: dt.datetime) -> Schedule | None:
@@ -96,11 +113,11 @@ def _state(step: dict[str, Any], schedule: Schedule | None, has_card: bool, prob
     return "doing" if has_card else step["status"]
 
 
-def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any] | None) -> list[str]:
+def _notes(step: dict[str, Any], schedule: Schedule | None, card: dict[str, Any] | None, is_overdue: bool) -> list[str]:
     notes: list[str | None] = [step["note"]]
     if step["waiting_on"]:
         notes.append(f"{step['waiting_on']}の作業を待っている")
-    if schedule:
+    if schedule and not is_overdue:
         notes.append(SCHEDULE_VIEWS[schedule.state].note)
     if card:
         notes.append(CARD_NOTES.get(card["state"], "カードは閉じた"))
@@ -127,7 +144,8 @@ def _step_row(step: dict[str, Any], card: dict[str, Any] | None, schedules: dict
     has_card = card is not None and card["state"] != "withdrawn"
     problem = _problem(step, at, schedule, has_card, now)
     return _row(**common, state=_state(step, schedule, has_card, problem), at=at, next_check=step["next_check"],
-                schedule_at=schedule.run_at if schedule else None, notes=_notes(step, schedule, card), problem=problem)
+                schedule_at=schedule.run_at if schedule else None, problem=problem,
+                notes=_notes(step, schedule, card, bool(problem) and problem["kind"] == "overdue"))
 
 
 def _card_row(card: dict[str, Any]) -> dict[str, Any] | None:

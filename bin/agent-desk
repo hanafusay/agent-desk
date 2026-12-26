@@ -28,6 +28,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.goals import DEADLINE_KINDS  # noqa: E402
 from app.steps import iso_date, parse_step  # noqa: E402
 from app.store import ValidationError  # noqa: E402
 
@@ -900,6 +901,7 @@ def active_goal_lines(conn, own=None) -> list[str]:
         return [f"- 読めない: {e}"]
 
 
+DEADLINE_KIND_LABELS = {"fixed": "動かせない", "agreed": "合意済み", "tentative": "仮"}
 GOAL_TEXT_FIELDS = (("説明", "description"), ("達成条件", "done_when"), ("確かめる場所", "verify_at"))
 
 
@@ -970,6 +972,8 @@ def list_goals(conn, include_closed: bool) -> None:
         for label, field in GOAL_TEXT_FIELDS:
             if g.get(field):
                 print(goal_text_line("    ", label, g[field]))
+        if g.get("deadline"):
+            print(f"    期限の種類: {DEADLINE_KIND_LABELS.get(g['deadline_kind'], '仮')}")
         if g.get("next_check"):
             print(f"    次に確かめる日: {g['next_check']}")
         for c in g.get("cards", []):
@@ -982,7 +986,7 @@ def problem_text(problem: dict) -> str:
 
 def step_line(row: dict) -> str:
     when = (row["at"] or "日時なし").replace("T", " ")
-    details = [*row["notes"], *([problem_text(row["problem"])] if row["problem"] else []),
+    details = [*(["利用者の番"] if row["needs_user"] else []), *row["notes"], *([problem_text(row["problem"])] if row["problem"] else []),
                *([f"次に確かめる日 {row['next_check']}"] if row["next_check"] else [])]
     return f"{when} [{row['state_label']}] {row['title']}" + (f"（{'、'.join(details)}）" if details else "")
 
@@ -1006,6 +1010,8 @@ def write_step(args) -> dict:
     given = {"title": args.title, "at": args.at, "schedule_id": args.schedule, "card_key": args.card,
              "waiting_on": args.waiting_on, "next_check": args.next_check, "note": args.note, "status": args.status}
     fields = {name: None if value == "none" else value for name, value in given.items() if value is not None}
+    if args.needs_user:
+        fields["needs_user"] = args.needs_user == "yes"
     if args.link:
         fields["links"] = [] if args.link == ["none"] else args.link
     if args.step_cmd == "set":
@@ -1092,7 +1098,7 @@ def write_goal(conn, sess, args) -> None:
         check_own_goal(conn, args.key, own)
     if args.goal_cmd == "put":
         description = sys.stdin.read() if args.description == "-" else args.description
-        given = {"description": description, "deadline": args.deadline,
+        given = {"description": description, "deadline": args.deadline, "deadline_kind": args.deadline_kind,
                  "done_when": args.done_when, "verify_at": args.verify_at}
         fields = {field: value for field, value in given.items() if value is not None}
         owner = own or goal_owner(conn, args.key)
@@ -3315,6 +3321,7 @@ def add_step_parsers(parser) -> None:
         sp.add_argument("--next-check", help="次に確かめる日。YYYY-MM-DD。まだ来ていない工程の日時より後にはできない")
         sp.add_argument("--note", help="補足を1行で。止まっている工程では理由")
         sp.add_argument("--status", choices=["planned", "doing", "stopped"])
+        sp.add_argument("--needs-user", choices=["yes", "no"], help="利用者の承認や操作が要る工程は yes。画面に「あなたの番」と出る")
     for sp in (add, change, done):
         sp.add_argument("--link", action="append", help="PR や Slack の URL。繰り返せる")
     add.add_argument("--done", metavar="RESULT", help="終わった工程を足すときの、確かめた結果。--at が終わった日時になる")
@@ -3439,6 +3446,8 @@ def main(argv=None) -> None:
     gp.add_argument("title", help="目的を1行で")
     gp.add_argument("--description", help="依頼の要点。- なら標準入力。省くと今の値を残し、空文字で消す")
     gp.add_argument("--deadline", help="YYYY-MM-DD。作るときに必須。省くと今の値を残す。消せない")
+    gp.add_argument("--deadline-kind", choices=DEADLINE_KINDS,
+                    help="fixed は動かせない期限、agreed は利用者と合意した期限、tentative は仮の目標時期。省くか日だけを変えると仮")
     gp.add_argument("--done-when", help="達成条件。作るときに必須。省くと今の値を残す。消せない")
     gp.add_argument("--next-step", help="作るときに必須。最初の工程1つ")
     gp.add_argument("--next-step-at", help="作るときに必須。最初の工程の日。YYYY-MM-DD か YYYY-MM-DDTHH:MM")

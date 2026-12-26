@@ -12,12 +12,12 @@
     - 人の返事や次の一手を待つもの: 進行中のカード（`owner` と `next_action`）にし、読み直す日を予約する。
     - 利用者が決めるもの: 判断カードにする。
     - 中長期の大事な件で、目標時期だけが無いもの: 単発にせず、目標時期を判断カードで聞いてからゴールにする。
-  - 作る: `agent-desk goal put <key> "<目的1行>" --description "<依頼の要点>" --done-when "<達成条件>" --verify-at "<確かめる場所>" --deadline YYYY-MM-DD --next-step "<最初の工程>" --next-step-at <日付>`。達成条件は実物で確かめられる形（例: PR がマージされている）で、確かめる場所は URL で書く。利用者と合意していない日付は、説明に「期限は仮置き」と書く。
+  - 作る: `agent-desk goal put <key> "<目的1行>" --description "<依頼の要点>" --done-when "<達成条件>" --verify-at "<確かめる場所>" --deadline YYYY-MM-DD --next-step "<最初の工程>" --next-step-at <日付>`。達成条件は実物で確かめられる形（例: PR がマージされている）で、確かめる場所は URL で書く。期限の種類は `--deadline-kind` で書く。動かせない日は `fixed`、利用者と合意した日は `agreed`、自分で置いた日は `tentative`。利用者の答えが無い日を `agreed` にしない。画面で「合意済み」と見えるため。
   - 達成条件を満たす前の続きの依頼は、既存のゴールに足す。満たした後の追加の依頼は、今のゴールを閉じて新しいゴールにする。足し続けると、達成したゴールが開いたまま残るため。
   - 終わりの無い運用（レビューの巡回など）はゴールにせず、定期実行で見守る。
   - 決まった日まで動かないゴールは `agent-desk goal next-check <goal> YYYY-MM-DD` で次に確かめる日を付ける。その日までは棚卸しの対象にならない。日付を外すときは `none` にする。
   - すべてのゴールに工程を登録し、終わるまで、次の工程を1つ以上残す。日時を過ぎた工程と、予約もカードも無い工程を、機械が知らせるため。
-    - 足す: `agent-desk goal step add <goal> "<やること>" --at <YYYY-MM-DD か YYYY-MM-DDTHH:MM>`。予約した作業は `--at` の代わりに `--schedule <schedule_task が返した scheduledTaskId>`、判断カードを待つ作業は `--card <card>`、外の人を待つ作業は `--waiting-on <相手> --next-check <日付>` を付ける。もう終わった作業は `--done "<結果>"` を付ける。
+    - 足す: `agent-desk goal step add <goal> "<やること>" --at <YYYY-MM-DD か YYYY-MM-DDTHH:MM>`。予約した作業は `--at` の代わりに `--schedule <schedule_task が返した scheduledTaskId>`、判断カードを待つ作業は `--card <card>`、外の人を待つ作業は `--waiting-on <相手> --next-check <日付>` を付ける。利用者の承認や操作が要る作業は `--needs-user yes` も付ける。画面に「あなたの番」と出るため。もう終わった作業は `--done "<結果>"` を付ける。
     - 予約を作ったら、すぐに工程へ付ける。予約が動いても、工程は完了にならない。結果を実物で確かめてから `agent-desk goal step done <goal> <工程の番号> "<確かめた結果>" --link <URL>` を書く。番号は `agent-desk goal step list <goal>` で分かる。
     - `[agent-desk] 確認の要る工程` が届いたら、1件ずつ実物で確かめ、`goal step done` で完了にするか、`goal step set` で日時・予約・カード・次に確かめる日を直す。
   - 作ったカードは `agent-desk goal link <goal> <card>` でゴールに紐付ける。別のゴールに付いたカードを付け替えるときは `--move` を付ける。

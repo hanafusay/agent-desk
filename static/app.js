@@ -46,6 +46,7 @@
   const outbound = window.DecisionInboxOutbound.create({ api, showToast, escapeHtml, onCardChanged: refreshCardKeepingSelection });
   const timelineView = window.DecisionInboxTimeline.create({ escapeHtml, linkify, formatItemId });
   const { daysUntil } = window.DecisionInboxTimeline;
+  const { icon } = window.DecisionInboxIcons;
   const { missingParts } = window.DecisionInboxGoals;
   const goalView = window.DecisionInboxGoals.create({
     escapeHtml, linkify, formatItemId, timeline: timelineView, idBadgeHtml, renderCardItem,
@@ -115,8 +116,8 @@
     const urlText = fullItemUrl(number);
     return `
       <span class="detail-ref-actions">
-        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(idText)}" data-copy-label="${escapeHtml(idText)} をコピーしました" title="${escapeHtml(idText)} をコピー">IDコピー</button>
-        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(urlText)}" data-copy-label="URLをコピーしました" title="このページのURLをコピー">URLコピー</button>
+        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(idText)}" data-copy-label="${escapeHtml(idText)} をコピーしました" title="${escapeHtml(idText)} をコピー" aria-label="${escapeHtml(idText)} をコピー">${icon("hash")}</button>
+        <button type="button" class="ref-copy-btn" data-copy-text="${escapeHtml(urlText)}" data-copy-label="URLをコピーしました" title="このページのURLをコピー" aria-label="このページのURLをコピー">${icon("link")}</button>
       </span>
     `;
   }
@@ -356,10 +357,19 @@
     const goals = itemsIn("active", "goal");
     return [
       ...itemsIn("active", "decision"),
-      ...goals.filter((goal) => !missingParts(goal).length),
+      ...readyGoals(goals).flat(),
       ...goals.filter((goal) => missingParts(goal).length),
       ...itemsIn("active", "work"),
     ];
+  }
+
+  // [先に見るもの, 順調なもの]
+  function readyGoals(goals) {
+    const ready = goals.filter((goal) => !missingParts(goal).length);
+    const needsAttention = (goal) => Boolean(goalView.attentionOf(goal, userCardsOf(goal)));
+    const isUserTurn = (goal) => goalView.attentionOf(goal, userCardsOf(goal)).icon === "user";
+    const attention = ready.filter(needsAttention);
+    return [[...attention.filter(isUserTurn), ...attention.filter((goal) => !isUserTurn(goal))], ready.filter((goal) => !needsAttention(goal))];
   }
 
   function userCardsOf(goal) {
@@ -616,19 +626,25 @@
   }
 
   function renderSections() {
-    const section = (lane, note, body) => `<section class="list-section" data-section="${lane}" role="group" aria-label="${LANE_LABELS[lane]}">
-      <h2 class="list-section-title">${LANE_LABELS[lane]}<span>${note}</span></h2>${body}</section>`;
+    const section = (lane, body) => `<section class="list-section" data-section="${lane}" role="group" aria-label="${LANE_LABELS[lane]}">
+      <h2 class="list-section-title">${LANE_LABELS[lane]}</h2>${body}</section>`;
     const list = (items, empty) => items.map(renderListItem).join("") || `<p class="list-section-empty">${empty}</p>`;
     const goals = itemsIn("active", "goal");
-    const ready = goals.filter((goal) => !missingParts(goal).length);
+    const [attention, onTrack] = readyGoals(goals);
+    const group = (label, className, items) => items.length
+      ? `<div class="goal-group ${className}" role="group" aria-label="${label}"><h3 class="goal-group-title">${label}<span>${items.length}</span></h3>
+          <div class="goal-group-items">${items.map(renderListItem).join("")}</div></div>`
+      : "";
+    const goalsHtml = group("要対応・今日", "is-attention", attention) + group("順調", "is-on-track", onTrack)
+      || `<p class="list-section-empty">期限と工程がそろったゴールはありません</p>`;
     const incomplete = goals.filter((goal) => missingParts(goal).length);
     if (incomplete.some((goal) => goal.key === state.selectedKey)) state.openFolds.add("incomplete-goals");
     const incompleteHtml = incomplete.length
       ? foldHtml("incomplete-goals", `期限か工程がそろっていないゴール ${incomplete.length}件`, incomplete.map(renderListItem).join(""))
       : "";
-    return section("decision", "あなたの答えを待っています", list(itemsIn("active", "decision"), "判断待ちはありません"))
-      + section("goal", "期限の近い順", list(ready, "期限と工程がそろったゴールはありません") + incompleteHtml)
-      + section("work", "単発の作業と、外の人の返事待ち", list(itemsIn("active", "work"), "ほかの作業はありません"));
+    return section("decision", list(itemsIn("active", "decision"), "判断待ちはありません"))
+      + section("goal", goalsHtml + incompleteHtml)
+      + section("work", list(itemsIn("active", "work"), "ほかの作業はありません"));
   }
 
   function currentSection() {
@@ -656,34 +672,48 @@
     return `推奨: ${card.recommendation}`;
   }
 
+  // 一覧の左に置く形。判断待ちは、まとまりの見出しと位置で分かるので付けない
+  function cardMark(card) {
+    if (card.state === "failed") return ["alert", "返送失敗"];
+    if (card.state === "decided") return ["doing", "返送中"];
+    if (card.state === "delivered") return ["done", "返送済み"];
+    if (card.state !== "open") return isDecision(card) ? ["planned", stateLabel(card)] : ["done", stateLabel(card)];
+    return { agent: ["doing", "エージェント作業中"], external: ["wait", "返事待ち"] }[card.owner] || null;
+  }
+
+  function cardDeadlineHtml(card) {
+    if (!card.deadline || (card.state !== "open" && card.state !== "failed")) return "";
+    const late = -daysUntil(card.deadline);
+    return late > 0
+      ? `<span class="card-item-deadline is-late">${icon("alert")}${late}日遅れ</span>`
+      : `<span class="card-item-deadline">${escapeHtml(formatDeadline(card.deadline))}</span>`;
+  }
+
   function renderCardItem(card, { hideGoal = false } = {}) {
     const isSelected = card.key === state.selectedKey;
+    const mark = cardMark(card);
     const classes = ["card-item"];
+    if (mark) classes.push("has-mark");
     if (isSelected) classes.push("is-selected");
     if (card.state === "failed") classes.push("is-failed");
-    const elapsed = card.last_activity_at
-      ? `<span class="card-item-elapsed">${escapeHtml(formatElapsed(card.last_activity_at))}</span>`
-      : "";
     const linkedGoal = !hideGoal ? goalOf(card.key) : null;
-    const goalPrefix = linkedGoal && isValidItemNumber(linkedGoal.number)
-      ? `ゴール ${formatItemId(linkedGoal.number)}: `
-      : "ゴール: ";
+    const isWaiting = card.state === "open" && card.owner === "external";
+    const isHigh = card.priority === "high" && card.state === "open";
 
     return `
       <button type="button" class="${classes.join(" ")}" role="option"
         aria-selected="${isSelected ? "true" : "false"}"
         data-key="${escapeHtml(card.key)}"
         data-number="${isValidItemNumber(card.number) ? card.number : ""}">
-        <div class="card-item-meta">
-          <span class="card-item-project-group">
-            ${idBadgeHtml(card.number)}
-            <span class="card-item-project">${escapeHtml(card.project)}</span>
-          </span>
-          <span class="card-item-badges">${renderBadges(card)}${elapsed}</span>
-        </div>
-        <div class="card-item-title">${escapeHtml(card.title)}</div>
-        <div class="card-item-rec">${escapeHtml(cardSummary(card))}</div>
-        ${linkedGoal ? `<div class="card-item-goal">${escapeHtml(goalPrefix)}${escapeHtml(linkedGoal.title)}</div>` : ""}
+        ${mark ? `<span class="item-mark is-${mark[0]}">${icon(...mark)}</span>` : ""}
+        <span class="item-head"><span class="card-item-title">${isHigh ? icon("high", "優先度が高い") : ""}${escapeHtml(card.title)}</span>${idBadgeHtml(card.number)}</span>
+        <span class="card-item-meta">
+          <span class="card-item-project">${escapeHtml(isWaiting ? card.waiting_on : card.project)}</span>
+          ${cardDeadlineHtml(card)}
+          ${card.last_activity_at ? `<span class="card-item-elapsed" title="最後の動きからの時間">${escapeHtml(formatElapsed(card.last_activity_at))}</span>` : ""}
+        </span>
+        <span class="card-item-rec">${escapeHtml(cardSummary(card))}</span>
+        ${linkedGoal ? `<span class="card-item-goal">${icon("goal", "ゴール")}<span>${escapeHtml(linkedGoal.title)}</span></span>` : ""}
       </button>
     `;
   }
@@ -1006,20 +1036,16 @@
       `;
     }
 
-    const detailGoalLabel = goal
-      ? `${isValidItemNumber(goal.number) ? `ゴール ${formatItemId(goal.number)}: ` : "ゴール: "}${goal.title}`
-      : "";
-
     els.detailContent.innerHTML = `
       <header class="detail-header">
         <div class="detail-meta-row">
           ${idBadgeHtml(card.number, "detail-item-number")}
-          <span>${escapeHtml(card.project)}</span>
+          <span class="detail-project">${escapeHtml(card.project)}</span>
           ${renderBadges(card)}
           ${renderRefCopyActions(card.number)}
         </div>
         <h2 class="detail-title">${escapeHtml(card.title)}</h2>
-        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}"><span>${escapeHtml(detailGoalLabel)}</span>${
+        ${goal ? `<button type="button" class="detail-goal-link" data-goal-key="${escapeHtml(goalItemKey(goal))}">${icon("goal", "ゴール")}<span>${escapeHtml(goal.title)}</span>${
           goal.status === "active" && goal.deadline ? `<b class="${goalView.daysLabel(goal).className}">${goalView.daysLabel(goal).text}</b>` : ""}</button>` : ""}
       </header>
 

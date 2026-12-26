@@ -236,6 +236,9 @@ class GoalStore:
             exists = conn.execute("SELECT 1 FROM goals WHERE key = ?", (key,)).fetchone() is not None
             fields["updated_at"] = ts
             if exists:
+                # 合意した日を動かしたら、合意は取り直しになる。種類を書かずに日だけ変えたら、仮に戻す
+                if "deadline" in fields and "deadline_kind" not in fields and fields["deadline"] != self._row(conn, key)["deadline"]:
+                    fields["deadline_kind"] = None
                 sets = ", ".join(f"{name} = ?" for name in fields)
                 conn.execute(f"UPDATE goals SET {sets} WHERE key = ?", (*fields.values(), key))
             else:

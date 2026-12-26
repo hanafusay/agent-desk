@@ -249,14 +249,6 @@ textarea {
   color: var(--text-muted);
 }
 
-.card-item-project-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
 .card-item-project {
   font-weight: 500;
   white-space: nowrap;
@@ -324,13 +316,6 @@ textarea {
 .ref-copy-btn:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 1px;
-}
-
-.card-item-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
 }
 
 .card-item-title {
@@ -465,20 +450,6 @@ textarea {
 
 .lane-tab.is-active .lane-count {
   background-color: var(--selected-bg);
-}
-
-.card-item-badges {
-  flex: 0 1 auto;
-  min-width: 0;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.card-item-badges .badge {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .card-item-elapsed {
@@ -1574,22 +1545,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   cursor: pointer;
 }
 
-.goal-progress {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.goal-progress-date {
-  display: inline-block;
-  min-width: 4.5em;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .goal-card-list {
   display: flex;
   flex-direction: column;
@@ -1600,68 +1555,10 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   color: var(--text-muted);
 }
 
-.card-item-next {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  margin: 2px 0;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.card-item-next-when {
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.card-item-next-when b {
-  margin-left: 8px;
-  font-weight: 600;
-  color: var(--brand-primary);
-}
-
-.card-item-next.is-late .card-item-next-when b {
-  color: var(--error-text);
-}
-
-.card-item-next-title {
-  flex: 1 1 100%;
-  min-width: 0;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .timeline {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-
-.timeline-row {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
-  gap: 14px;
-  padding: 14px 0;
-  border-top: 1px solid var(--border);
-}
-
-.timeline-row:first-child {
-  border-top: 0;
-  padding-top: 4px;
-}
-
-.timeline-row:last-child {
-  padding-bottom: 0;
-}
-
-.timeline-row.has-problem {
-  margin: 0 -10px;
-  padding: 14px 10px;
-  background-color: var(--error-bg);
-  border-radius: var(--radius-md);
 }
 
 .timeline-when {
@@ -1678,43 +1575,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 }
 
 .timeline-time {
-  color: var(--text-muted);
-}
-
-.timeline-state {
-  margin-top: 4px;
-  padding: 1px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.timeline-state-done {
-  background-color: var(--brand-primary);
-  color: var(--surface);
-}
-
-.timeline-state-doing {
-  background-color: var(--warning-bg);
-  color: var(--ink);
-}
-
-.timeline-state-scheduled {
-  background-color: var(--info-surface);
-  border-color: var(--brand-bright);
-  color: var(--brand-primary);
-}
-
-.timeline-state-stopped {
-  background-color: var(--error-text);
-  color: var(--surface);
-}
-
-.timeline-state-planned {
-  background-color: var(--surface);
-  border-color: var(--border);
   color: var(--text-muted);
 }
 
@@ -1786,10 +1646,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
     gap: 8px;
   }
 
-  .timeline-state {
-    margin-top: 0;
-  }
-
   .timeline-link {
     padding: 8px 12px;
   }
@@ -1822,12 +1678,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   margin: 4px 4px 0;
   font-size: 15px;
   font-weight: 600;
-}
-
-.list-section-title span {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-muted);
 }
 
 .list-section-empty {
@@ -1870,31 +1720,10 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 }
 
 /* ゴールの1行 */
-.goal-item-top,
-.goal-head-status {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-variant-numeric: tabular-nums;
-}
-
-.goal-item-top .item-number {
-  margin-left: auto;
-  background: none;
-  border: none;
-  padding: 0;
-  font-weight: 400;
-  color: var(--text-muted);
-}
-
 .goal-days {
   font-size: 16px;
   font-weight: 600;
   white-space: nowrap;
-}
-
-.goal-days.is-soon {
-  color: #8A5A00;
 }
 
 .goal-days.is-late {
@@ -1932,42 +1761,13 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   gap: 2px;
 }
 
-.track i {
-  flex: 1;
-  height: 6px;
-  border-radius: 1px;
-  background-color: var(--border);
-}
-
-.track-row.is-large .track i {
-  height: 10px;
-}
-
-.track i.track-done {
-  background-color: var(--brand-primary);
-}
-
-.track i.track-doing {
-  background: linear-gradient(90deg, var(--brand-primary) 50%, var(--border) 50%);
-}
-
-.track i.track-stopped {
-  background-color: var(--error-text);
-}
-
-.track i.track-user {
-  background: none;
-  box-shadow: inset 0 0 0 1.5px var(--action-primary);
-}
-
 .track-count {
   font-size: 12px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.goal-now,
-.goal-report {
+.goal-now {
   display: flex;
   gap: 8px;
   font-size: 13px;
@@ -1975,32 +1775,16 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   min-width: 0;
 }
 
-.goal-now b,
-.goal-report b {
+.goal-now b {
   flex: none;
   font-weight: 600;
 }
 
-.goal-report,
-.goal-report b {
-  font-weight: 400;
-  color: var(--text-muted);
-}
-
-.goal-now > span,
-.goal-report > span {
+.goal-now > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.goal-now.is-user b {
-  color: var(--action-primary);
-}
-
-.goal-now.is-late b {
-  color: var(--error-text);
 }
 
 .goal-missing {
@@ -2010,28 +1794,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 }
 
 /* ゴールの詳細 */
-.now-section {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 16px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.now-section .section-label {
-  margin: 0;
-}
-
-.now-section.has-user-card {
-  border-color: var(--action-primary);
-}
-
-.now-section.has-user-card .section-label {
-  color: var(--action-primary);
-}
-
 .now-card {
   appearance: none;
   width: 100%;
@@ -2073,60 +1835,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   font-weight: 500;
 }
 
-.now-rows {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.now-rows > div {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
-  gap: 14px;
-}
-
-.now-rows dt {
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-muted);
-}
-
-.now-rows dd {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.now-rows .is-late dt,
-.now-rows .is-late dd {
-  color: var(--error-text);
-}
-
-.report-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.report-list li {
-  display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
-  gap: 14px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.report-when {
-  font-size: 13px;
-  line-height: 1.85;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .surface-section > .fold {
   margin-top: 4px;
 }
@@ -2135,50 +1843,9 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   padding-left: 0;
 }
 
-.timeline-title .timeline-state {
-  display: inline-block;
-  margin: 0 8px 0 0;
-  line-height: 1.5;
-}
-
-.now-rows .is-user dt {
-  font-weight: 600;
-  color: var(--action-primary);
-}
-
 .lane-tab {
   padding-inline: 6px;
   white-space: nowrap;
-}
-
-.timeline-state-user {
-  border-color: var(--action-primary);
-  color: var(--action-primary);
-}
-
-.timeline-state-user.is-now {
-  background-color: var(--action-primary);
-  color: var(--surface);
-}
-
-.card-list .card-item-meta {
-  flex-wrap: wrap;
-}
-
-.card-list .card-item-project-group {
-  flex-basis: 170px;
-}
-
-.timeline-row-done .timeline-title {
-  font-weight: 400;
-}
-
-.timeline-row-goal {
-  border-top: 2px solid var(--text-primary);
-}
-
-.timeline-goal-text {
-  line-height: 1.65;
 }
 
 /* カードの詳細 */
@@ -2255,7 +1922,7 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
     gap: 14px;
   }
 
-  .now-section,
+  .user-turn,
   .surface-section,
   .info-section,
   .detail-content .decision-panel {
@@ -2265,17 +1932,6 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
   .media-list.is-strip {
     margin: 0 -16px;
     padding: 0 16px 6px;
-  }
-
-  .timeline-row,
-  .now-rows > div,
-  .report-list li {
-    grid-template-columns: 76px minmax(0, 1fr);
-    gap: 10px;
-  }
-
-  .timeline-row {
-    padding: 10px 0;
   }
 
   .timeline-when {
@@ -2290,30 +1946,466 @@ body:has(#load-error:not([hidden])) :is(.undo-bar, .toast) {
 }
 
 /* 仮の目標時期は、細い字と破線で、合意した期限と形でも見分けられるようにする */
-.goal-days.is-tentative,
-.detail-goal-link b.is-tentative {
+
+.icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-user,
+.icon-alert,
+.icon-done {
+  stroke: none;
+}
+
+.icon-cut {
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.icon-cut-fill {
+  fill: var(--surface);
+}
+
+.detail-project {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 170px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-copy-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+/* 一覧のゴール。先に見るものは左に大きな形を置いたカード、順調なものは線で区切った行にする */
+.goal-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 6px 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.goal-group-title span {
+  font-weight: 400;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-group.is-on-track {
+  margin-top: 10px;
+}
+
+.is-attention .goal-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.is-on-track .goal-group-items {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface);
+  overflow: hidden;
+}
+
+.is-on-track .goal-item {
+  border: 0;
+  border-radius: 0;
+}
+
+.is-on-track .goal-item + .goal-item {
+  border-top: 1px solid var(--border);
+}
+
+.is-on-track .goal-item.is-selected {
+  box-shadow: inset 0 0 0 2px var(--brand-primary);
+}
+
+.is-on-track .goal-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.goal-item.needs-attention {
+  position: relative;
+  padding-left: 56px;
+}
+
+.card-item.has-mark {
+  position: relative;
+  padding-left: 46px;
+}
+
+.has-mark .item-mark {
+  color: var(--text-muted);
+}
+
+.has-mark .item-mark .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.has-mark .item-mark.is-alert {
+  color: var(--error-text);
+}
+
+.needs-attention .card-item-title {
+  font-weight: 600;
+}
+
+.item-mark {
+  position: absolute;
+  left: 14px;
+  top: 13px;
+}
+
+.item-mark .icon {
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+
+.item-mark.is-user {
+  color: var(--action-primary);
+}
+
+.item-mark.is-alert {
+  color: var(--error-text);
+}
+
+.item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.item-head .card-item-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.item-head .item-number {
+  padding: 0;
+  border: none;
+  background: none;
   font-weight: 400;
   color: var(--text-muted);
 }
 
-.tentative-mark {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 6px;
-  border: 1px dashed var(--text-muted);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  line-height: 1.5;
+.goal-item-when,
+.goal-head-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-item-when .track-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.goal-item-when .goal-days {
+  font-size: 14px;
+}
+
+.goal-item-when .goal-deadline {
   white-space: nowrap;
+}
+
+.goal-now .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
   color: var(--text-muted);
 }
 
-.timeline-when .tentative-mark {
-  margin-left: 0;
+.goal-now b {
+  font-variant-numeric: tabular-nums;
 }
 
-.tentative-note {
+.goal-days {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.goal-days .icon {
+  width: 1em;
+  height: 1em;
+  stroke-width: 2;
+}
+
+.goal-days.is-late {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.goal-days.is-tentative,
+.detail-goal-link b.is-tentative {
+  padding: 0 6px;
+  border: 1px dashed currentColor;
+  border-radius: var(--radius-sm);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.timeline-day.is-tentative {
+  border-bottom: 1px dashed currentColor;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+/* 工程の進み。終わりは塗り、進行中は半分、止まりは縞、あなたの番は中抜き、予定は細い線 */
+.track {
+  align-items: center;
+}
+
+.track i {
+  --cell: 8px;
+  flex: 1;
+  height: var(--cell);
+  background: linear-gradient(var(--text-muted), var(--text-muted)) center / 100% 1.5px no-repeat;
+  opacity: 0.55;
+}
+
+.is-large .track i {
+  --cell: 12px;
+}
+
+.track i.track-done,
+.track i.track-doing,
+.track i.track-stopped,
+.track i.track-user {
+  opacity: 1;
+  border-radius: 1px;
+}
+
+.track i.track-done {
+  background: var(--brand-primary);
+}
+
+.track i.track-doing {
+  background:
+    linear-gradient(var(--brand-primary), var(--brand-primary)) left / 50% 100% no-repeat,
+    linear-gradient(var(--brand-primary), var(--brand-primary)) center / 100% 1.5px no-repeat;
+}
+
+.track i.track-stopped {
+  background: repeating-linear-gradient(115deg, var(--error-text) 0 2px, transparent 2px 5px);
+}
+
+.track i.track-user {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--action-primary);
+}
+
+/* ゴールの詳細 */
+.goal-done-when {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin: 0;
+  color: var(--text-muted);
+}
+
+.goal-done-when .icon {
+  margin-top: 4px;
+}
+
+.goal-done-when span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+
+.goal-steps {
+  margin-left: auto;
   font-size: 13px;
   color: var(--text-muted);
+}
+
+.goal-steps b {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.user-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px;
+  border: 2px solid var(--action-primary);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface);
+}
+
+.user-turn-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--action-primary);
+}
+
+.user-turn-title .icon {
+  width: 26px;
+  height: 26px;
+}
+
+.user-turn p {
+  margin: 0;
+}
+
+.timeline-heading {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+* + .timeline-heading {
+  margin-top: 28px;
+}
+
+.timeline-row {
+  display: grid;
+  grid-template-columns: 96px 20px minmax(0, 1fr);
+  column-gap: 14px;
+  padding-bottom: 18px;
+}
+
+.timeline-row:last-child {
+  padding-bottom: 0;
+}
+
+.timeline-node {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  padding-top: 3px;
+  color: var(--text-muted);
+}
+
+/* 工程を上から下へつなぐ線。形の上下は少し空ける */
+.timeline-row:not(:last-child) .timeline-node::after {
+  content: "";
+  position: absolute;
+  top: 25px;
+  bottom: -17px;
+  width: 1.5px;
+  background-color: var(--border);
+}
+
+.timeline-row-done .timeline-node,
+.timeline-row-doing .timeline-node,
+.timeline-row-scheduled .timeline-node {
+  color: var(--brand-primary);
+}
+
+.timeline-node .icon-user {
+  color: var(--action-primary);
+}
+
+.timeline-node .icon-alert {
+  color: var(--error-text);
+}
+
+.timeline-row-goal .timeline-node {
+  color: var(--text-primary);
+}
+
+.timeline-row-done .timeline-title,
+.timeline-row-report .timeline-title {
+  font-weight: 400;
+}
+
+.timeline-section > .fold > .fold-body {
+  padding-top: 8px;
+}
+
+.card-item-goal,
+.detail-goal-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-item-goal .icon,
+.detail-goal-link .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.card-item-goal span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 859px) {
+  .goal-done-when span {
+    -webkit-line-clamp: 2;
+  }
+
+  .timeline-row {
+    grid-template-columns: 74px 20px minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .ref-copy-btn {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+.card-item-meta .card-item-project {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-item-title .icon {
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -2px;
+  stroke-width: 2.4;
+}
+
+.card-item-deadline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-item-deadline.is-late {
+  font-weight: 600;
+  color: var(--error-text);
+}
+
+.card-item-deadline .icon {
+  width: 14px;
+  height: 14px;
 }
